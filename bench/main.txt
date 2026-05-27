@@ -1,0 +1,16 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/NSXBet/fastvuln/filter
+cpu: Apple M4 Pro
+BenchmarkMayContain_Hit-12     	42282342	        28.49 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Hit-12     	43110093	        28.59 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Hit-12     	42888478	        28.28 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Hit-12     	43376890	        27.79 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Hit-12     	43438651	        27.62 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Miss-12    	72017822	        16.93 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Miss-12    	72811296	        16.66 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Miss-12    	69605737	        16.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Miss-12    	71480334	        16.70 ns/op	       0 B/op	       0 allocs/op
+BenchmarkMayContain_Miss-12    	70968819	        17.00 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/NSXBet/fastvuln/filter	14.027s

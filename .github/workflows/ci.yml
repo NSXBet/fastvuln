@@ -27,3 +27,27 @@ jobs:
       - uses: jdx/mise-action@v2
       - run: make bootstrap
       - run: make test
+
+  bench:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: make bench
+      - name: compare against baseline
+        run: make bench-compare || true # informational on first PR; tighten when baseline lands
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-latest
+          path: bench/latest.txt
+
+  ram-proof:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: make ram-proof
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ram-report
+          path: bench/ram-report.json

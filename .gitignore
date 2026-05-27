@@ -12,6 +12,8 @@
 # Bench reports (latest run; baselines under bench/main.* are checked in)
 /bench/latest.txt
 /bench/ram-report.json
+!/bench/main.txt
+!/bench/cmd/
 
 # Editor / OS
 .DS_Store
