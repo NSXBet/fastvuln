@@ -1,0 +1,20 @@
+# Build artifacts
+/bin/
+/dist/
+/tmp/
+*.test
+*.out
+
+# Snapshots produced by tests/dev
+/testdata/tmp/
+*.snapshot.bin
+
+# Bench reports (latest run; baselines under bench/main.* are checked in)
+/bench/latest.txt
+/bench/ram-report.json
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
