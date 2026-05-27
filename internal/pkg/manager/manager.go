@@ -117,7 +117,15 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 
 	if m.current.Load() == nil {
 		if err := m.Refresh(ctx); err != nil {
-			return nil, fmt.Errorf("manager: initial refresh: %w", err)
+			// Fail-closed: install a sentinel Filter so callers stay on the slow
+			// path instead of crashing. Service stays up; observability surfaces
+			// the fact that we have no real data.
+			if shards := cfg.Build.Shards; len(shards) > 0 {
+				m.current.Store(filter.AlwaysContain(shards...))
+				logger.Warn("initial refresh failed; serving fail-closed sentinel", "err", err, "shards", shards)
+			} else {
+				return nil, fmt.Errorf("manager: initial refresh: %w", err)
+			}
 		}
 	}
 

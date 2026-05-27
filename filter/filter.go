@@ -45,6 +45,10 @@ func (f *Filter) MayContain(shard, key string) (bool, error) {
 	if s == nil {
 		return false, ErrShardNotLoaded
 	}
+	if s.bloom == nil {
+		// fail-closed sentinel (see AlwaysContain): can't prove negative.
+		return true, nil
+	}
 	return s.bloom.TestString(key), nil
 }
 
