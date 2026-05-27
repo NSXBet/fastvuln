@@ -39,16 +39,51 @@ type Config struct {
 
 // Manager owns a Filter and refreshes it in the background.
 type Manager struct {
-	cfg    Config
 	logger *slog.Logger
 
+	cfgMu sync.RWMutex
+	cfg   Config
+
 	current atomic.Pointer[filter.Filter]
+
+	revision atomic.Uint64
 
 	loopCtx    context.Context
 	loopCancel context.CancelFunc
 	loopDone   chan struct{}
 
 	refreshMu sync.Mutex // serializes Refresh calls
+}
+
+// Revision is the number of successful Refreshes since New (including the
+// initial one). E2E and operators use it to confirm reloads landed.
+func (m *Manager) Revision() uint64 { return m.revision.Load() }
+
+// SwapConfig atomically replaces the manager's Config and triggers an
+// immediate Refresh. Returns the refresh error (the swap is rolled back on
+// failure so the old config keeps serving).
+func (m *Manager) SwapConfig(ctx context.Context, next Config) error {
+	if len(next.Sources) == 0 {
+		return errors.New("manager: SwapConfig requires at least one Source")
+	}
+	m.cfgMu.Lock()
+	prev := m.cfg
+	m.cfg = next
+	m.cfgMu.Unlock()
+
+	if err := m.Refresh(ctx); err != nil {
+		m.cfgMu.Lock()
+		m.cfg = prev
+		m.cfgMu.Unlock()
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) config() Config {
+	m.cfgMu.RLock()
+	defer m.cfgMu.RUnlock()
+	return m.cfg
 }
 
 // New constructs a Manager.
@@ -67,11 +102,13 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	m := &Manager{cfg: cfg, logger: logger}
+	m := &Manager{logger: logger}
+	m.cfg = cfg
 
 	if cfg.SnapshotPath != "" {
 		if f, err := loadSnapshot(cfg.SnapshotPath); err == nil {
 			m.current.Store(f)
+			m.revision.Add(1)
 			logger.Info("warm start", "path", cfg.SnapshotPath, "shards", f.Shards())
 		} else if !errors.Is(err, os.ErrNotExist) {
 			logger.Warn("warm start failed", "path", cfg.SnapshotPath, "err", err)
@@ -102,21 +139,24 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	m.refreshMu.Lock()
 	defer m.refreshMu.Unlock()
 
+	cfg := m.config()
 	start := time.Now()
-	f, err := build.Run(ctx, m.cfg.Build, m.cfg.Sources...)
+	f, err := build.Run(ctx, cfg.Build, cfg.Sources...)
 	if err != nil {
 		m.logger.Error("refresh failed", "err", err, "elapsed", time.Since(start))
 		return err
 	}
 	m.current.Store(f)
+	m.revision.Add(1)
 	m.logger.Info("refresh ok",
+		"revision", m.revision.Load(),
 		"shards", f.Shards(),
 		"total_bytes", f.Stats().TotalBytes,
 		"elapsed", time.Since(start),
 	)
-	if m.cfg.SnapshotPath != "" {
-		if err := persistSnapshot(m.cfg.SnapshotPath, f); err != nil {
-			m.logger.Warn("snapshot persist failed", "path", m.cfg.SnapshotPath, "err", err)
+	if cfg.SnapshotPath != "" {
+		if err := persistSnapshot(cfg.SnapshotPath, f); err != nil {
+			m.logger.Warn("snapshot persist failed", "path", cfg.SnapshotPath, "err", err)
 		}
 	}
 	return nil
@@ -140,7 +180,8 @@ func (m *Manager) loop() {
 		case <-m.loopCtx.Done():
 			return
 		case <-t.C:
-			ctx, cancel := context.WithTimeout(m.loopCtx, m.cfg.RefreshInterval)
+			cfg := m.config()
+			ctx, cancel := context.WithTimeout(m.loopCtx, cfg.RefreshInterval)
 			_ = m.Refresh(ctx)
 			cancel()
 		}
