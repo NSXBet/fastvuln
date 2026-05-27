@@ -5,6 +5,7 @@ import (
 
 	"github.com/NSXBet/fastvuln/filter"
 	"github.com/NSXBet/fastvuln/internal/pkg/build"
+	"github.com/NSXBet/fastvuln/internal/pkg/manager"
 	"github.com/NSXBet/fastvuln/internal/pkg/osvhttp"
 	"github.com/NSXBet/fastvuln/internal/pkg/source"
 	"github.com/NSXBet/fastvuln/internal/pkg/static"
@@ -34,3 +35,15 @@ type StaticSource = static.Source
 // OSVHTTPSource fetches per-ecosystem all.zip from a GCS-hosted OSV bucket
 // (defaults to https://storage.googleapis.com/osv-vulnerabilities).
 type OSVHTTPSource = osvhttp.Source
+
+// Config configures a Manager.
+type Config = manager.Config
+
+// Manager owns a Filter and refreshes it in the background. Use Filter() on
+// the hot path; the returned pointer is safe to hold across calls.
+type Manager = manager.Manager
+
+// New constructs a Manager. See manager.New for semantics.
+func New(ctx context.Context, cfg Config) (*Manager, error) {
+	return manager.New(ctx, cfg)
+}
