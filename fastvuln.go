@@ -5,6 +5,7 @@ import (
 
 	"github.com/NSXBet/fastvuln/filter"
 	"github.com/NSXBet/fastvuln/internal/pkg/build"
+	"github.com/NSXBet/fastvuln/internal/pkg/osvhttp"
 	"github.com/NSXBet/fastvuln/internal/pkg/source"
 	"github.com/NSXBet/fastvuln/internal/pkg/static"
 )
@@ -29,3 +30,7 @@ func Build(ctx context.Context, cfg BuildConfig, sources ...Source) (*Filter, er
 // StaticSource reads OSV JSON from <root>/<ecosystem>/*.json. Each subdirectory
 // is one shard. Useful for tests, CI fixtures, and air-gapped builds.
 type StaticSource = static.Source
+
+// OSVHTTPSource fetches per-ecosystem all.zip from a GCS-hosted OSV bucket
+// (defaults to https://storage.googleapis.com/osv-vulnerabilities).
+type OSVHTTPSource = osvhttp.Source
