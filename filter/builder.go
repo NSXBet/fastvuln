@@ -12,6 +12,16 @@ type BuilderConfig struct {
 	SourceDigest string
 }
 
+// SetProvenance attaches a ShardProvenance to the named shard. Calling for a
+// shard that has no entries also implicitly marks it loaded.
+func (b *Builder) SetProvenance(shard string, p ShardProvenance) {
+	b.AddShard(shard)
+	if b.prov == nil {
+		b.prov = make(map[string]ShardProvenance)
+	}
+	b.prov[shard] = p
+}
+
 // Builder accumulates entries across shards and materializes a Filter.
 //
 // Build is deterministic: given the same set of Add calls and the same
@@ -20,6 +30,7 @@ type BuilderConfig struct {
 type Builder struct {
 	cfg   BuilderConfig
 	perSh map[string]map[string]struct{}
+	prov  map[string]ShardProvenance
 }
 
 // NewBuilder constructs an empty Builder.
@@ -65,5 +76,12 @@ func (b *Builder) Build() *Filter {
 	if fpr <= 0 {
 		fpr = 0.001
 	}
-	return buildFilter(perShard, b.cfg.PerShardFPR, fpr, b.cfg.SourceDigest)
+	f := buildFilter(perShard, b.cfg.PerShardFPR, fpr, b.cfg.SourceDigest)
+	if b.prov != nil {
+		f.stats.Provenance = make(map[string]ShardProvenance, len(b.prov))
+		for k, v := range b.prov {
+			f.stats.Provenance[k] = v
+		}
+	}
+	return f
 }
