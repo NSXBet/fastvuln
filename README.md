@@ -27,6 +27,45 @@ the phased implementation history.
 
 ---
 
+## Try it now
+
+```bash
+mise install
+make bootstrap
+make run-static   # offline; uses checked-in OSV fixtures (instant boot)
+# Or:
+make run          # real OSV data, downloads npm + Hex + crates.io (~30s first run)
+```
+
+Then open **http://localhost:8088/docs** for a Swagger UI you can `Try it out` from.
+Quick smoke from the shell:
+
+```bash
+# Cache hit (fast path, no upstream call)
+curl -i -X POST localhost:8088/v1/query \
+  -H 'Content-Type: application/json' \
+  -d '{"package":{"name":"zzz-not-a-real-pkg","ecosystem":"npm"}}'
+# HTTP/1.1 200 OK
+# X-Fastvuln-Path: fast
+# {"vulns":[]}
+
+# Cache miss → proxied to api.osv.dev
+curl -i -X POST localhost:8088/v1/query \
+  -H 'Content-Type: application/json' \
+  -d '{"package":{"name":"lodash","ecosystem":"npm"}}'
+# HTTP/1.1 200 OK
+# X-Fastvuln-Path: slow
+# {"vulns":[{"id":"GHSA-...","summary":"..."}, ...]}
+
+# See live counters
+curl -s localhost:8088/stats | jq
+```
+
+The `X-Fastvuln-Path` header on every response tells you which path served the
+request (`fast`, `slow`, or `unsupported`).
+
+---
+
 ## Install
 
 Library:

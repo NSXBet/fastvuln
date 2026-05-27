@@ -52,6 +52,19 @@ ram-proof:
 e2e:
 	$(GO) test -tags=e2e -count=1 -timeout=60s ./e2e/...
 
+.PHONY: run
+run:
+	@echo "Starting osv-proxy on :8088 with real OSV data (npm,Hex,crates.io)"
+	@echo "Swagger UI: http://localhost:8088/docs"
+	@echo "Stats:      http://localhost:8088/stats"
+	$(GO) run ./examples/osv-proxy --addr :8088 --shards npm,Hex,crates.io
+
+.PHONY: run-static
+run-static:
+	@echo "Starting osv-proxy on :8088 with offline static fixtures (npm,PyPI,Go)"
+	@echo "Swagger UI: http://localhost:8088/docs"
+	$(GO) run ./examples/osv-proxy --addr :8088 --shards npm,PyPI,Go --static
+
 .PHONY: snapshot
 snapshot:
 	mkdir -p tmp

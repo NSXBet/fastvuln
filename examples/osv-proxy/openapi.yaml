@@ -1,0 +1,121 @@
+openapi: 3.0.3
+info:
+  title: fastvuln OSV proxy
+  version: "1.0.0"
+  description: |
+    Mirrors the public [OSV.dev](https://api.osv.dev) query API, but with a
+    bloom-filter pre-check that short-circuits ~95% of "no known vulnerabilities"
+    answers without ever touching the upstream.
+
+    - **`fast`** path → the bloom filter proves the package is clean for the
+      loaded shards. Returns `{"vulns": []}` with zero upstream traffic.
+    - **`slow`** path → the bloom filter says "maybe". The request is proxied
+      to `https://api.osv.dev/v1/query` and the response forwarded verbatim.
+    - **`unsupported`** path → the requested shard isn't loaded in this proxy.
+      Returns 404; the caller decides whether to fall through to OSV directly.
+
+    Response headers expose which path was taken (`X-Fastvuln-Path`) so you can
+    verify cache behavior interactively.
+servers:
+  - url: http://localhost:8088
+paths:
+  /v1/query:
+    post:
+      summary: Query for vulnerabilities affecting a package.
+      description: |
+        Same request/response shape as
+        [OSV.dev's `/v1/query`](https://google.github.io/osv.dev/post-v1-query/).
+        At minimum, send a `package` object with `name` and `ecosystem`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/QueryRequest"
+            examples:
+              lodash:
+                summary: Known-vulnerable npm package
+                value:
+                  package: { name: lodash, ecosystem: npm }
+              clean:
+                summary: Likely-clean npm package
+                value:
+                  package: { name: this-package-does-not-exist-zzz, ecosystem: npm }
+              unsupported:
+                summary: Ecosystem not loaded in this proxy
+                value:
+                  package: { name: requests, ecosystem: PyPI }
+      responses:
+        "200":
+          description: OSV response (real or short-circuited).
+          headers:
+            X-Fastvuln-Path:
+              description: Which path served this request.
+              schema:
+                type: string
+                enum: [fast, slow]
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueryResponse"
+        "404":
+          description: Requested shard not loaded.
+        "400":
+          description: Malformed request.
+        "502":
+          description: Upstream OSV call failed.
+  /stats:
+    get:
+      summary: Inspect runtime state — bloom snapshot, cache counters, shards.
+      responses:
+        "200":
+          description: Stats document.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Stats"
+  /healthz:
+    get:
+      summary: Readiness probe.
+      responses:
+        "200": { description: Ready. }
+        "503": { description: No filter loaded. }
+components:
+  schemas:
+    QueryRequest:
+      type: object
+      required: [package]
+      properties:
+        package:
+          $ref: "#/components/schemas/PackageRef"
+        version:
+          type: string
+          description: Optional version; ignored by the pre-filter (package-level only).
+    PackageRef:
+      type: object
+      required: [name, ecosystem]
+      properties:
+        name: { type: string, example: lodash }
+        ecosystem: { type: string, example: npm }
+    QueryResponse:
+      type: object
+      properties:
+        vulns:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+    Stats:
+      type: object
+      properties:
+        revision: { type: integer }
+        cache_hit_clean: { type: integer }
+        cache_miss: { type: integer }
+        upstream_errors: { type: integer }
+        unsupported_shard: { type: integer }
+        shards:
+          type: array
+          items: { type: string }
+        snapshot:
+          type: object
+          additionalProperties: true
