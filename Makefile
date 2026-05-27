@@ -50,7 +50,7 @@ ram-proof:
 
 .PHONY: e2e
 e2e:
-	docker compose -f e2e/compose.yml up --abort-on-container-exit --exit-code-from runner
+	$(GO) test -tags=e2e -count=1 -timeout=60s ./e2e/...
 
 .PHONY: snapshot
 snapshot:
