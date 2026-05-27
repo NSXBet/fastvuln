@@ -1,0 +1,1 @@
+{"id":"GHSA-go-9","summary":"sample go vuln 9","affected":[{"package":{"ecosystem":"Go","name":"example.com/go-vuln-pkg-9"}}]}

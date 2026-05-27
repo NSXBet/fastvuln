@@ -64,6 +64,11 @@ func (f *Filter) Shards() []string {
 // Stats returns the snapshot's measured stats.
 func (f *Filter) Stats() Stats { return f.stats }
 
+// SetSourceDigest overrides the source digest recorded on the Filter's stats.
+// Callers that compute the digest after building (e.g. once they know the
+// canonical sorted entries) use this to bake it in.
+func (f *Filter) SetSourceDigest(d string) { f.stats.SourceDigest = d }
+
 // Pointer is an atomic Filter holder; Manager-style refresh code can swap
 // snapshots without locks on the read side.
 type Pointer struct{ v atomic.Pointer[Filter] }

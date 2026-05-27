@@ -1,0 +1,1 @@
+{"id":"GHSA-npm-12","summary":"sample npm vuln 12","affected":[{"package":{"ecosystem":"npm","name":"npm-vuln-pkg-12"}}]}
