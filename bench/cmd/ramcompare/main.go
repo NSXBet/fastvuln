@@ -18,6 +18,7 @@ package main
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,6 +80,11 @@ type modeResult struct {
 
 var allModes = []string{"baseline", "map_set", "slice_str", "blob_offsets", "fst", "front_coded", "bloom_pkg", "rawjson"}
 
+// shardModes is the smaller set we run for every ecosystem when -ecosystem all
+// is set. Each adds ~10-30s per shard, so we restrict to the candidates that
+// actually inform the design decision: probabilistic baseline + FST.
+var shardModes = []string{"fst", "bloom_pkg"}
+
 func main() {
 	mode := flag.String("mode", "all", "mode to run (or 'all', or 'list')")
 	eco := flag.String("ecosystem", "npm", "OSV ecosystem shard")
@@ -91,6 +98,19 @@ func main() {
 		for _, m := range allModes {
 			fmt.Println(m)
 		}
+		return
+	}
+
+	// Multi-shard driver doesn't need a pre-fetched dataset — it discovers
+	// shards from the ecosystem index and downloads each one.
+	if *eco == "all" && !*subprocess {
+		runMultiShard(*cacheDir, *outPath, *mdPath)
+		return
+	}
+
+	// Aggregate subprocess walks the cache; no single dataset to prefetch.
+	if *subprocess && *mode == "fst_aggregate" {
+		runAggregate(*cacheDir)
 		return
 	}
 
@@ -131,6 +151,186 @@ func main() {
 			die("write md: %v", err)
 		}
 	}
+}
+
+// listEcosystems fetches the canonical OSV ecosystem list. Cached in the
+// dataset cache directory between runs.
+func listEcosystems(cache string) ([]string, error) {
+	cached := filepath.Join(cache, "ecosystems.txt")
+	if b, err := os.ReadFile(cached); err == nil {
+		return parseEcosystems(b), nil
+	}
+	resp, err := http.Get(osvBaseURL + "/ecosystems.txt")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	_ = os.MkdirAll(cache, 0o755)
+	_ = os.WriteFile(cached, body, 0o644)
+	return parseEcosystems(body), nil
+}
+
+func parseEcosystems(b []byte) []string {
+	var out []string
+	sc := bufio.NewScanner(bytes.NewReader(b))
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.EqualFold(line, "[EMPTY]") {
+			continue
+		}
+		// OSV lists subvariants like "Debian:11"; the all.zip lives at the
+		// parent. Keep the canonical top-level names only.
+		if strings.Contains(line, ":") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
+// runMultiShard downloads every ecosystem, measures FST + bloom per shard, and
+// also runs one aggregate subprocess that loads every shard's FST into a
+// single process — the realistic production memory footprint.
+func runMultiShard(cache, outPath, mdPath string) {
+	ecos, err := listEcosystems(cache)
+	if err != nil {
+		die("list ecosystems: %v", err)
+	}
+	fmt.Fprintf(os.Stderr, "Discovered %d ecosystems\n", len(ecos))
+
+	var shards []shardRun
+	for i, eco := range ecos {
+		fmt.Fprintf(os.Stderr, "[%d/%d] %s ...\n", i+1, len(ecos), eco)
+		dir, total, err := ensureDataset(eco, cache)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "  skip %s: %v\n", eco, err)
+			continue
+		}
+		_ = dir
+		sr := shardRun{Ecosystem: eco, ZipBytes: total, Modes: map[string]modeResult{}}
+		for _, m := range shardModes {
+			r, err := runChild(m, eco, cache)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "  %s/%s failed: %v\n", eco, m, err)
+				continue
+			}
+			sr.Modes[m] = r
+			fmt.Fprintf(os.Stderr, "    %-12s entries=%d HeapAlloc=%.2f MB serialized=%.2f MB\n",
+				m, r.Entries, r.HeapAllocMB, r.SerializedMB)
+		}
+		shards = append(shards, sr)
+	}
+
+	// One process that loads every shard's FST at once.
+	fmt.Fprintln(os.Stderr, "Running fst_aggregate (all shards in one process)...")
+	agg, err := runChild("fst_aggregate", "all", cache)
+	if err != nil {
+		die("aggregate: %v", err)
+	}
+	fmt.Fprintf(os.Stderr, "  aggregate HeapAlloc=%.2f MB HeapInuse=%.2f MB serialized=%.2f MB entries=%d\n",
+		agg.HeapAllocMB, agg.HeapInuseMB, agg.SerializedMB, agg.Entries)
+
+	// Persist.
+	if outPath != "" {
+		body, _ := json.MarshalIndent(map[string]any{
+			"shards":    shards,
+			"aggregate": agg,
+		}, "", "  ")
+		if err := os.WriteFile(outPath, body, 0o644); err != nil {
+			die("write out: %v", err)
+		}
+	}
+	if mdPath != "" {
+		if err := os.WriteFile(mdPath, renderMultiShardMarkdown(shards, agg), 0o644); err != nil {
+			die("write md: %v", err)
+		}
+	}
+}
+
+// runAggregate (subprocess): walk every ecosystem in the cache, build an FST
+// per shard, keep them all live, and report combined HeapAlloc.
+func runAggregate(cache string) {
+	ecos, err := listEcosystems(cache)
+	if err != nil {
+		die("list ecosystems: %v", err)
+	}
+	type heldFST struct {
+		eco string
+		buf []byte
+		fst *vellum.FST
+		n   int
+	}
+	var fsts []heldFST
+	totalEntries := 0
+	totalSerialized := 0
+	totalZip := int64(0)
+	t0 := time.Now()
+	for _, eco := range ecos {
+		dir := filepath.Join(cache, eco, "extracted")
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		totalZip += dirSize(dir)
+		pkgs := uniqueSortedPackages(dir, eco)
+		if len(pkgs) == 0 {
+			continue
+		}
+		var buf bytes.Buffer
+		b, err := vellum.New(&buf, nil)
+		if err != nil {
+			die("vellum new %s: %v", eco, err)
+		}
+		for i, p := range pkgs {
+			if err := b.Insert([]byte(p), uint64(i)); err != nil {
+				die("vellum insert %s: %v", eco, err)
+			}
+		}
+		if err := b.Close(); err != nil {
+			die("vellum close %s: %v", eco, err)
+		}
+		body := buf.Bytes()
+		f, err := vellum.Load(body)
+		if err != nil {
+			die("vellum load %s: %v", eco, err)
+		}
+		fsts = append(fsts, heldFST{eco: eco, buf: body, fst: f, n: len(pkgs)})
+		totalEntries += len(pkgs)
+		totalSerialized += len(body)
+	}
+	buildMs := time.Since(t0).Milliseconds()
+
+	runtime.GC()
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	r := modeResult{
+		Mode:             "fst_aggregate",
+		Ecosystem:        "all",
+		Entries:          totalEntries,
+		HeapAllocMB:      float64(m.HeapAlloc) / (1 << 20),
+		HeapInuseMB:      float64(m.HeapInuse) / (1 << 20),
+		SerializedMB:     float64(totalSerialized) / (1 << 20),
+		Deterministic:    true,
+		BuildMillis:      buildMs,
+		Notes:            fmt.Sprintf("%d shards loaded simultaneously", len(fsts)),
+		GoVersion:        runtime.Version(),
+		OS:               runtime.GOOS,
+		Arch:             runtime.GOARCH,
+		DatasetSizeBytes: totalZip,
+		Timestamp:        time.Now().UTC().Format(time.RFC3339),
+	}
+	if totalEntries > 0 {
+		r.BytesPerEntry = float64(m.HeapAlloc) / float64(totalEntries)
+	}
+	body, _ := json.Marshal(r)
+	fmt.Println(string(body))
+
+	runtime.KeepAlive(fsts)
 }
 
 func runChild(mode, eco, cache string) (modeResult, error) {
@@ -306,7 +506,12 @@ func uniqueSortedPackages(dir, eco string) []string {
 			return
 		}
 		for _, a := range r.Affected {
-			if a.Package.Ecosystem == eco || (eco == "" && a.Package.Ecosystem != "") {
+			// OSV records use compound ecosystem names for distros
+			// (e.g. "Ubuntu:22.04", "Debian:11"). Treat anything with a
+			// matching prefix as belonging to the same parent shard.
+			pkgEco := a.Package.Ecosystem
+			if pkgEco == eco || strings.HasPrefix(pkgEco, eco+":") ||
+				(eco == "" && pkgEco != "") {
 				set[a.Package.Name] = struct{}{}
 			}
 		}
@@ -398,9 +603,9 @@ func ensureDataset(eco, cache string) (dir string, total int64, err error) {
 	}
 	zipPath := filepath.Join(cache, eco, "all.zip")
 	if _, err = os.Stat(zipPath); err != nil {
-		url := fmt.Sprintf("%s/%s/all.zip", osvBaseURL, eco)
-		fmt.Fprintf(os.Stderr, "downloading %s ...\n", url)
-		if err = download(url, zipPath); err != nil {
+		u := fmt.Sprintf("%s/%s/all.zip", osvBaseURL, url.PathEscape(eco))
+		fmt.Fprintf(os.Stderr, "downloading %s ...\n", u)
+		if err = download(u, zipPath); err != nil {
 			return "", 0, fmt.Errorf("download: %w", err)
 		}
 	}
@@ -519,6 +724,74 @@ func renderMarkdown(eco string, results []modeResult) []byte {
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "CI: `.github/workflows/ram-compare.yml` runs weekly and on-demand,"+
 		" uploads this file and the JSON results as artifacts.")
+	return []byte(b.String())
+}
+
+type shardRun struct {
+	Ecosystem string                `json:"ecosystem"`
+	ZipBytes  int64                 `json:"zip_bytes"`
+	Modes     map[string]modeResult `json:"modes"`
+}
+
+func renderMultiShardMarkdown(shards []shardRun, agg modeResult) []byte {
+	// Sort shards by FST HeapAlloc descending so heaviest are at the top.
+	sort.Slice(shards, func(i, j int) bool {
+		return shards[i].Modes["fst"].HeapAllocMB > shards[j].Modes["fst"].HeapAllocMB
+	})
+
+	var b strings.Builder
+	fmt.Fprintln(&b, "# RAM comparison — all OSV ecosystems (auto-generated)")
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "> Regenerated by `make ram-compare-all`. Design rationale in"+
+		" [`bench/DESIGN.md`](DESIGN.md).")
+	fmt.Fprintln(&b)
+	fmt.Fprintf(&b, "_Go %s on %s/%s · generated %s_\n\n",
+		agg.GoVersion, agg.OS, agg.Arch, agg.Timestamp)
+
+	fmt.Fprintln(&b, "## Per-shard FST cost (sorted by HeapAlloc desc)")
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "| Shard | Pkgs (vuln) | FST HeapAlloc | FST Serialized | Bloom HeapAlloc | Bloom Serialized | Dataset (uncompressed) |")
+	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|---:|---:|")
+	var totalFSTHeap, totalFSTSer, totalBloomHeap, totalBloomSer float64
+	totalDataset := int64(0)
+	totalEntries := 0
+	for _, s := range shards {
+		fst := s.Modes["fst"]
+		bl := s.Modes["bloom_pkg"]
+		totalFSTHeap += fst.HeapAllocMB
+		totalFSTSer += fst.SerializedMB
+		totalBloomHeap += bl.HeapAllocMB
+		totalBloomSer += bl.SerializedMB
+		totalDataset += s.ZipBytes
+		totalEntries += fst.Entries
+		fmt.Fprintf(&b, "| `%s` | %d | %.2f MB | %.2f MB | %.2f MB | %.2f MB | %.1f MB |\n",
+			s.Ecosystem, fst.Entries,
+			fst.HeapAllocMB, fst.SerializedMB,
+			bl.HeapAllocMB, bl.SerializedMB,
+			float64(s.ZipBytes)/(1<<20))
+	}
+	fmt.Fprintf(&b, "| **TOTAL (sum of independent)** | **%d** | **%.2f MB** | **%.2f MB** | **%.2f MB** | **%.2f MB** | **%.1f MB** |\n",
+		totalEntries, totalFSTHeap, totalFSTSer, totalBloomHeap, totalBloomSer,
+		float64(totalDataset)/(1<<20))
+
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "## Realistic combined footprint — every shard loaded in one process")
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "This is the number that matters for a production pod: every shard's FST mmap'd into the same Go process simultaneously.")
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "| Mode | Shards loaded | Pkgs (total) | HeapAlloc | HeapInuse | Serialized | Bytes/entry |")
+	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|---:|---:|")
+	fmt.Fprintf(&b, "| `fst_aggregate` | %d | %d | **%.2f MB** | %.2f MB | %.2f MB | %.1f |\n",
+		len(shards), agg.Entries, agg.HeapAllocMB, agg.HeapInuseMB, agg.SerializedMB, agg.BytesPerEntry)
+
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "## Reproduce")
+	fmt.Fprintln(&b, "```bash")
+	fmt.Fprintln(&b, "make ram-compare-all              # download every shard, measure FST+bloom, then aggregate")
+	fmt.Fprintln(&b, "```")
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "First run downloads every OSV ecosystem zip (1-2 GB total) into `$BENCH_CACHE`. Subsequent runs reuse the cache.")
+
 	return []byte(b.String())
 }
 

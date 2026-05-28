@@ -62,6 +62,18 @@ ram-compare:
 	@echo
 	@echo "Wrote bench/RAMCOMPARE.md and bench/ramcompare-$(or $(RAMCOMPARE_ECO),npm).json"
 
+# Run FST + bloom over every OSV ecosystem, then aggregate (every shard in one
+# process — realistic prod RAM). First run downloads ~1-2 GB of zips.
+.PHONY: ram-compare-all
+ram-compare-all:
+	mkdir -p bench
+	$(GO) run ./bench/cmd/ramcompare \
+		-mode fst -ecosystem all \
+		-out bench/ramcompare-all.json \
+		-markdown bench/RAMCOMPARE-ALL.md
+	@echo
+	@echo "Wrote bench/RAMCOMPARE-ALL.md and bench/ramcompare-all.json"
+
 .PHONY: e2e
 e2e:
 	$(GO) test -tags=e2e -count=1 -timeout=60s ./e2e/...
