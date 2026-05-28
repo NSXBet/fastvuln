@@ -30,14 +30,23 @@ A global FST blocks three properties we want:
 
 ## Combined-process footprint stays small
 
-Measured across all 44 OSV ecosystems loaded into one Go process:
+Measured across all 44 OSV ecosystems loaded into one Go process —
+**pkg-name-only FST layer** (no ranges, no version eval):
 
 - 5.41 MB HeapAlloc, 6.72 MB HeapInuse, **3.26 MB serialized**.
 - Heaviest shard (`npm`): 4.25 MB heap on its own.
 - Long tail (43 other shards combined): +1.15 MB heap.
 
-The cost of "many small FSTs" instead of "one big FST" is negligible at our
-scale.
+The cost of "many small FSTs" instead of "one big FST" is negligible at this
+layer.
+
+The range-aware `fst_ranges` engine — the one that actually answers
+`(shard, pkg, version) → vulnerable?` — has only been measured per-shard
+(npm: 8.45 MB heap, 6.19 MB serialized; see
+[`benchmarks.md`](../benchmarks.md)). The all-44 aggregate in `fst_ranges`
+mode is not yet measured. We expect npm to keep dominating (it has ~10× the
+unique pkg count of the next shard), so an aggregate of 10–15 MB heap is
+plausible — but it's an extrapolation until the bench is re-run.
 
 ## Consequences
 

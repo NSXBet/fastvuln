@@ -21,13 +21,29 @@ advisories that use ranges).
 
 ## All 44 OSV ecosystems combined
 
-Realistic production view — every shard mmap'd into one Go process:
+> ⚠️ The numbers currently in [`/bench/RAMCOMPARE-ALL.md`](../bench/RAMCOMPARE-ALL.md)
+> (5.41 MB heap / 3.26 MB serialized) are for the **pkg-name-only FST** —
+> the dictionary layer in isolation, without the range blob, without the
+> version evaluator. It is the cost of holding "is this pkg in OSV at all?"
+> for every shard, not the cost of the full engine.
+>
+> The range-aware `fst_ranges` engine — the one that actually answers
+> `(shard, pkg, version)` — has only been measured **per shard** (npm:
+> 8.45 MB heap, 6.19 MB serialized, see the headline table above). The
+> all-44 aggregate in `fst_ranges` mode is not yet measured; the
+> [FST POC plan](../bench/FST-POC-PLAN.md) carries this as an open item with
+> a target of < 100 MB heap. To produce the real number, extend
+> `bench/cmd/ramcompare` to load `fst_ranges` for every shard in the
+> aggregate path and re-run `make ram-compare-all`.
 
-- **5.41 MB HeapAlloc**, 6.72 MB HeapInuse, **3.26 MB serialized**.
-- Heaviest shard: `npm` at 4.25 MB heap alone.
-- Cost of *every other shard* combined: 1.15 MB extra. The long tail is free.
+What we *do* know from the per-shard numbers above:
 
-Per-shard breakdown auto-generated in
+- npm (the heaviest, range-aware): 8.45 MB heap, 6.19 MB serialized.
+- Per the old enumerated-pairs measurement, npm dominates by ~1.5 orders of
+  magnitude over the next-heaviest shard (Red Hat). The same shape should
+  hold for `fst_ranges` — the aggregate is likely dominated by npm.
+
+Per-shard breakdown (enumerated-pairs FST, for reference) auto-generated in
 [`/bench/RAMCOMPARE-ALL.md`](../bench/RAMCOMPARE-ALL.md).
 
 ## Secondary structure (LSM mutable layer)

@@ -14,8 +14,9 @@ IsKnownVulnerable(shard, package, version) bool
 - Deterministic — zero false positives, zero false negatives within the
   snapshot's cursor.
 - Sub-µs per query, in-process, no network, no locks on the hot path.
-- 5.41 MB heap to hold **every** OSV ecosystem in one Go process; 3.26 MB
-  serialized on disk.
+- npm shard (the heaviest, 100% coverage): **8.45 MB heap, 6.19 MB
+  serialized**. All-44-ecosystems aggregate not yet measured in range-aware
+  mode — target < 100 MB heap, see [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## What it solves
 
@@ -32,14 +33,45 @@ snapshot dependency.
 ## Quick start
 
 ```go
-engine, _ := fst.OpenFromGitHubArtifact(ctx, fst.Config{
-    Repo:   "NSXBet/fastvuln",
-    Token:  os.Getenv("GITHUB_TOKEN"),
-    Shards: []string{"npm"},
-})
-defer engine.Close()
-if engine.IsKnownVulnerable("npm", "lodash", "4.17.20") { ... }
+import (
+    "context"
+    "time"
+
+    "github.com/NSXBet/fastvuln/internal/fst"
+)
+
+func main() {
+    ctx := context.Background()
+
+    engine, err := fst.Open(ctx, fst.Config{
+        Shards:          []string{"npm"},
+        RefreshInterval: 5 * time.Minute, // background goroutine, default 5m
+    }, &fst.FileBundleSource{Path: "/var/cache/fastvuln/bundle.tar"})
+    if err != nil {
+        panic(err)
+    }
+    defer engine.Close()
+
+    if engine.IsKnownVulnerable("npm", "lodash", "4.17.20") {
+        // …
+    }
+}
 ```
+
+`Open` starts a background goroutine that re-fetches the bundle every
+`RefreshInterval` and atomically swaps the snapshot — readers never block.
+The scheduler is `refreshLoop` in
+[`internal/fst/engine.go`](internal/fst/engine.go) (default 5 min, override
+via `Config.RefreshInterval`).
+
+`BundleSource` is the only swappable piece — `FileBundleSource` reads a
+local file; a `GitHubArtifactSource` for direct artifact pull is wired but
+not yet implemented (Phase 3, see [`docs/deployment.md`](docs/deployment.md)).
+Today the recommended path is: download the bundle out-of-band (CI job, sidecar,
+init container) and point `FileBundleSource` at it.
+
+> The package currently lives at `internal/fst/`; an external-import surface
+> at `github.com/NSXBet/fastvuln/fst` will land before tagging v1.
 
 ## Benchmarks
 

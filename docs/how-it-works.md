@@ -65,29 +65,69 @@ all OSV advisories are covered, not just those with enumerated versions.
 
 ## 5. How a consumer loads a snapshot
 
+`fst.Open` is the entry point. It takes a `BundleSource` (today: file on disk
+or — once Phase 3 lands — GitHub Actions artifact) and produces a ready-to-query
+`*Engine`. Code path: [`internal/fst/engine.go`](../internal/fst/engine.go).
+
 ```go
-engine, _ := fst.OpenFromGitHubArtifact(ctx, fst.Config{
-    Repo:   "NSXBet/fastvuln",
-    Token:  os.Getenv("GITHUB_TOKEN"),
-    Shards: []string{"npm"},
-})
+engine, _ := fst.Open(ctx, fst.Config{
+    Shards:          []string{"npm"},
+    RefreshInterval: 5 * time.Minute,
+}, &fst.FileBundleSource{Path: "/var/cache/fastvuln/bundle.tar"})
 defer engine.Close()
 ok := engine.IsKnownVulnerable("npm", "lodash", "4.17.20")
 ```
 
-Under the hood:
+Under the hood (`engine.go:62-83`):
 
-1. Download the artifact tarball (a few MB; ~3 MB for **all** OSV ecosystems
-   combined).
-2. mmap each shard's `fst.bin` + `ranges.bin`.
-3. Verify checksums against `manifest.json`.
-4. Install via atomic pointer swap. Readers never block.
-5. Background goroutine re-checks the manifest on a configurable interval and
-   hot-swaps newer snapshots.
+1. `Fetch` the tarball via the `BundleSource`.
+2. `UnpackBundle` → manifest + per-shard `fst.bin`, `ranges.bin`,
+   `versions.dict`, `advisories.dict`, optional secondary delta layer.
+3. `vellum.Load` each shard's FST (mmap-friendly, zero-copy).
+4. Verify the manifest references the shards the caller asked for.
+5. Install via `atomic.Pointer[engineState].Store`. Readers never block; the
+   old snapshot is GC'd once no goroutine still references it.
+6. Spawn the **refresh goroutine** (see §6.1).
 
-## 6. Incremental refresh (LSM)
+## 6. Refresh (auto-update on the consumer side)
 
-Vellum FSTs are immutable, so writes can't mutate the base. The runtime layers:
+### 6.1 The scheduler
+
+A single goroutine, started by `Open`, ticks on `Config.RefreshInterval`
+(default **5 minutes**) and calls `loadOnce` again — same path as the cold
+load. Implementation:
+[`internal/fst/engine.go:272-286`](../internal/fst/engine.go#L272-L286).
+
+```
+for {
+  select {
+  case <-ctx.Done():      return
+  case <-ticker.C:        loadOnce(ctx)   // re-fetch + atomic swap
+  }
+}
+```
+
+On error, the previous snapshot stays live; the loop logs and tries again next
+tick. `Engine.Close` cancels the context and waits for the goroutine to drain
+(`refreshDone` channel).
+
+### 6.2 What the goroutine actually does at each tick
+
+Re-fetches the **entire bundle** through the `BundleSource` and re-installs.
+The `BundleSource` is the swappable piece — for a file source this is cheap
+(local read); for an HTTP/GH-Releases source the source should honor
+`If-None-Match`/`ETag` to skip the body when nothing changed.
+
+The engine itself does *not* poll OSV. It only consumes pre-built bundles.
+Building those bundles (and producing deltas) is the orc's job — see
+[`deployment.md`](deployment.md).
+
+## 7. Incremental refresh on the build side (LSM)
+
+
+
+Vellum FSTs are immutable, so writes can't mutate the base. The build-side
+layering is LSM-style:
 
 ```
 query → secondary (mutable, dirty pkgs since last compaction)
@@ -101,7 +141,7 @@ is built and the secondary is drained.
 Tombstones are ignored in the POC; the weekly full rebuild handles state
 drift.
 
-## 7. Repo layout
+## 8. Repo layout
 
 ```
 internal/fst/        FST engine (builder, bundle, engine, ranges, delta, version)

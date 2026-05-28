@@ -138,13 +138,18 @@ fetch a contiguous run in any order and replay in cursor order.
 
 Cold-start budget:
 
-- Total snapshot serialized for **all 44** ecosystems: 3.26 MB.
-- Download over a CDN: < 1 s.
-- mmap + CRC verify: < 50 ms per shard, < 2.2 s worst case for 44 shards.
+- Bundle size for npm shard alone (range-aware, 100% coverage): **6.19 MB
+  serialized**.
+- All-44-ecosystem aggregate in `fst_ranges` mode is not yet measured —
+  target < 100 MB, see [`benchmarks.md`](benchmarks.md). The closest existing
+  number (3.26 MB for the pkg-name-only FST across all shards) is a lower
+  bound, not the headline.
+- Download over a CDN, per-shard bundle: typically < 1 s.
+- mmap + CRC verify: < 50 ms per shard.
 - Delta apply (typical 50 ops): < 50 ms.
 
-End-to-end cold start: **~2–3 s wall** for every OSV ecosystem; sub-second
-for `npm,PyPI,Maven,Go`.
+End-to-end cold start: a few seconds wall-clock; sub-second for a small
+subset like `npm,PyPI,Maven,Go`.
 
 ### Steady-state refresh
 
@@ -189,9 +194,16 @@ ephemeral, auth-gated, and not CDN-cached — see
 
 ## Cost envelope
 
+> The single-shard column below is measured (npm @ 2026-05-28). The
+> "all 44 shards aggregate" row uses the pkg-name-only FST number (5.41 MB
+> heap, 3.26 MB serialized) as a *lower bound* — the range-aware aggregate is
+> not yet measured. Treat the row as illustrative until
+> `make ram-compare-all` is rerun in `fst_ranges` mode.
+
 | Actor | Bandwidth | RAM | CPU |
 |---|---|---|---|
-| Orc, full rebuild (every 24h) | ~7 GB raw OSV pull + ~3 MB push | ~50 MB peak | ~30 s wall |
+| Orc, full rebuild of npm (every 24h) | ~340 MB raw OSV zip + 6.19 MB bundle push | ~50 MB peak | ~14 s wall |
 | Orc, delta tick (every 5 min) | ~10 KB modified_id.csv + ~50 advisories | < 5 MB | < 1 s |
-| Pod cold start | ~3 MB total (all 44 shards) | 5.41 MB heap | < 3 s wall |
-| Pod steady state | ~5–10 MB / day | flat at 5.41 MB | negligible |
+| Pod cold start, npm only | 6.19 MB bundle pull | 8.45 MB heap | < 1 s wall |
+| Pod cold start, all 44 (lower-bound estimate) | ≥ 3.26 MB bundle pull | ≥ 5.41 MB heap | a few seconds |
+| Pod steady state | ~5–10 MB / day | flat | negligible |

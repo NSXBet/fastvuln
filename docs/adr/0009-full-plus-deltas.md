@@ -25,15 +25,17 @@ deltas since that full.
 ## Why not full-only
 
 For a v1 MVP, full-only is tempting (orc rebuilds full every N minutes; pods
-pull when sha256 changes). The bench says the full is ~3 MB serialized for
-all shards combined, so:
+pull when sha256 changes). Using the npm shard's measured size (6.19 MB
+serialized, range-aware) as a single-shard baseline:
 
-| Scenario | Bandwidth per pod |
+| Scenario | Bandwidth per pod (npm only) |
 |---|---|
-| Worst case (npm gets new advisory every 5 min) | 12 × 3 MB/hour = ~860 MB/day |
-| Realistic case (1–3 advisory changes/hour) | 3–9 MB/hour = ~70–200 MB/day |
+| Worst case (new advisory every 5 min) | 12 × 6 MB/hour = ~1.7 GB/day |
+| Realistic case (1–3 changes/hour upstream) | 6–18 MB/hour = ~150–430 MB/day |
 
-Workable for small fleets, but expensive at scale.
+(The all-44 aggregate in `fst_ranges` mode is not yet measured — the
+multipliers above grow with whatever that number turns out to be.) Workable
+for small fleets, but expensive at scale.
 
 ## Why not delta-only
 
@@ -42,13 +44,15 @@ replay the entire delta history — unbounded and slow.
 
 ## Why both wins
 
-| Phase | Bandwidth |
+| Phase | Bandwidth (npm shard) |
 |---|---|
-| Cold start | ~3 MB (one full, all shards combined) |
+| Cold start | 6.19 MB (one full) |
 | Steady state | ~5–10 MB / day per pod (deltas only) |
 
-Deltas drop steady-state bandwidth by ~10× vs full-only. Cold start stays
-constant.
+Deltas drop steady-state bandwidth by roughly an order of magnitude vs
+full-only. Cold start stays constant. The all-44 aggregate is not yet
+measured for `fst_ranges`; npm dominates so the multiplier on cold-start is
+expected to be modest.
 
 ## Consequences
 
