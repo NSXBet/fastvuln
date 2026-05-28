@@ -383,3 +383,61 @@ Optional / advisory:
 Out of scope for v1 (deferred): release pipeline (goreleaser, SBOM, cosign), Prometheus
 sub-module polish, FX adapter, `ModePackageVersion`, GHSA source, cuckoo backend,
 v0.3 multi-source aggregation.
+
+---
+
+## Phase 12 (post-v1) — Near-real-time overlay
+
+Implements [IDEA.md §4.6](./IDEA.md). Cuts the operational false-negative window
+from "refresh interval" (hours) to **~5–10 seconds**, at near-zero bandwidth.
+
+The data plane already exists (Phase 6 shipped `osvhttp.Source.Delta` and
+`FetchRecord`). What's left is the orchestration.
+
+### Deliverables
+
+- `internal/pkg/overlay/`:
+    - `Overlay` struct: `map[shard]map[key]struct{}`, guarded by `sync.RWMutex`.
+    - `Start(ctx)`: spawns one goroutine per configured shard; each ticker calls
+      `Delta(ctx, shard, cursor)` with `If-Modified-Since` + `Range` headers
+      (validated bandwidth pattern from IDEA.md §4.6), then `FetchRecord` in
+      parallel for new IDs, then adds to the exact set.
+    - Eviction loop: drops entries older than `HistoryWindow` (default 24h).
+    - Per-shard `LastPoll`, `LastErr`, `ConsecutiveFailures` exposed for
+      observability.
+- `filter.Filter.WithOverlay(o *overlay.Overlay) *Filter`: wraps `MayContain`
+  so the overlay is consulted first. Zero allocations on hot path (overlay
+  miss → bloom is the existing fast path).
+- `manager.Config.Overlay`: optional `OverlayConfig{PollInterval, PerShardInterval,
+  HistoryWindow, TTLGuard}`.
+- TTL guard wired into the `MayContain` path: if both `Filter.Stats().BuiltAt`
+  is older than `TTLGuard` *and* overlay's last successful poll is too stale,
+  force `MayContain` to return `true` (slow path) for safety.
+- `cmd/fastvuln serve` exposes `overlay_size`, `overlay_last_poll_seconds_ago`,
+  `overlay_consecutive_failures` per shard in `/stats`.
+
+### Tests
+
+- Unit: overlay add/lookup, TTL eviction at 24h boundary, `WithOverlay` wrapper
+  short-circuits on hit.
+- Property: 0 false negatives across overlay+bloom union for the same dataset.
+- Integration: stub `Source.Delta` that emits N new IDs → assert overlay grows
+  → assert `MayContain` returns true even when bloom would say false.
+- E2E (`make e2e`): mock OSV adds a new advisory mid-test; assert proxy sees
+  it via the overlay within `2 × PollInterval` (e.g. ≤ 20 s).
+- E2E-real (`make e2e-real`): no need to fake — real OSV publishes constantly;
+  observe `overlay_size` growing across a 5-minute run.
+
+### Success criteria
+
+- A test simulates "advisory added at T+0, queried at T+15s" and the proxy
+  reports `MayContain == true` via the overlay.
+- Overlay bandwidth (steady state) measured ≤ 10 KB/s for default config.
+- `make ram-proof` confirms overlay RAM ≤ 100 KB per shard.
+- Failure injection: kill the upstream → TTL guard kicks in within 5 min,
+  proxy starts forcing slow path instead of serving stale `false`.
+
+Estimate: ~200 lines code + ~150 lines tests + 1 e2e scenario. Half a day.
+
+Out of scope: push subscriptions to OSV (not available); GHSA git-events
+listener (separate `internal/pkg/ghsahook`, Phase 13 if demand emerges).

@@ -329,6 +329,169 @@ upstream, first-ever boot" — and even that fails *closed* (the filter says
 - **Refresh is idempotent**: calling `Refresh` twice in a row with no upstream changes
   is a no-op (generation numbers unchanged → skip download → no swap).
 
+### 4.6 Near-real-time overlay (the staleness mitigation)
+
+A bloom filter has **zero mathematical false negatives** for the data inside it.
+The only way the pre-filter ever misses a real vuln is **operational staleness**:
+OSV publishes a new advisory at T+0, our snapshot was built at T-1h, so for up
+to one hour the bloom reports "clean" on a package that just became unsafe.
+
+This is **not** a problem the data structure solves. It's a freshness problem
+solved by polling. The architecture below cuts the staleness window from
+"refresh interval" (hours) to **seconds**, at near-zero cost — because the
+underlying mechanics on the OSV side already support it.
+
+#### The three layers
+
+```
+                   query (shard, key)
+                          │
+                          ▼
+   ┌──────────────────────────────────────────────────┐
+   │  1. Recent-additions overlay (exact set)         │
+   │     Swiss table set                              │
+   │     Polled every 5–10s from <shard>/modified_id.csv │
+   │     Window: last 24h of advisories               │
+   │     RAM: ~1–2k entries × 40 B ≈ 60–80 KB         │
+   │     Lookup: <10 ns, zero FP                      │
+   └──────────┬───────────────────────────────────────┘
+              │ miss
+              ▼
+   ┌──────────────────────────────────────────────────┐
+   │  2. Main bloom filter (probabilistic, large)    │
+   │     ~200k entries / FPR 0.001 / ~260 KB         │
+   │     Rebuilt from <shard>/all.zip every 1h        │
+   │     Lookup: ~27 ns hit, ~17 ns miss              │
+   └──────────┬───────────────────────────────────────┘
+              │ false (proves not in snapshot)
+              ▼
+   ┌──────────────────────────────────────────────────┐
+   │  3. TTL guard                                    │
+   │     if time.Since(BuiltAt) > 5m and overlay      │
+   │       last-poll > 30s ago → force slow path      │
+   └──────────┬───────────────────────────────────────┘
+              ▼
+        fast path (no upstream call)
+```
+
+Each layer covers a hole in the one below:
+
+- The **bloom** misses new advisories until the next full rebuild.
+- The **overlay** catches those — exact set of IDs added in the last 24h,
+  polled every few seconds, so the operational FN window collapses to the
+  poll interval.
+- The **TTL guard** is the safety net: if either layer is silently broken
+  (network partition, upstream change), queries automatically degrade to
+  the slow path instead of serving stale "clean" answers.
+
+#### Why this is cheap (measured against real GCS)
+
+OSV's `<shard>/modified_id.csv` is small (a few KB to ~8 MB depending on shard
+and history) and supports every HTTP primitive needed for cheap incremental
+polling. Measured live against `storage.googleapis.com`:
+
+| Request | Status | Body | Latency |
+|---|---|---|---|
+| `GET` full (npm modified_id.csv) | 200 | 8.2 MB | ~330 ms |
+| `HEAD` | 200 | 0 | ~110 ms |
+| `If-Modified-Since` (nothing changed) | **304** | 0 | **~115 ms** |
+| `Range: bytes=0-32767` | 206 | 32 KB | ~135 ms |
+| `Range + If-Modified-Since` (no change) | **304** | 0 | **~107 ms** |
+| `Range: bytes=0-127` | 206 | 128 B | ~114 ms |
+
+The ~110 ms baseline is **almost entirely TCP/TLS + 1 RTT**. With HTTP
+keep-alive (default in `net/http`) it drops to ~10–20 ms per poll. The body
+itself adds only ~20 ms for 32 KB.
+
+**Steady-state polling cost**, 7 shards × every 5s × 95% of polls return 304:
+
+- Bandwidth: **~zero** (304 has no body)
+- Latency overhead to user queries: **zero** (polling runs in a background goroutine)
+- Worst-case bandwidth (every poll has new data): ~30 KB × 7 / 5s ≈ 40 KB/s,
+  a few MB/hour
+
+This is well below "I should monitor this" territory. We can poll more
+aggressively if needed.
+
+#### HTTP-level tricks the overlay exploits
+
+1. **`Range: bytes=0-32767`** — OSV CSV is reverse-chronologically sorted, so
+   the first 32 KB always contains the newest ~200 entries. Past the cursor
+   we don't care. Discard the trailing partial line.
+2. **`If-Modified-Since: <last-Last-Modified>`** — empty 304 when nothing
+   changed. The 95% path.
+3. **`If-Range: <ETag>`** — atomic guard against the file being rewritten
+   mid-request. If the ETag still matches → 206 with our range. If it
+   changed → 200 with the **full** new file (because our byte offsets may
+   no longer be valid). Race-free incremental polling.
+4. **GCS quirk**: multi-range (`bytes=0-49,500-549`) returns **400**, not
+   `multipart/byteranges`. Stick to single-range requests.
+
+#### Per-shard cadence (one knob per ecosystem)
+
+Different ecosystems publish at very different rates. Measured 24h of
+modifications in real OSV (live demo, this session):
+
+| Ecosystem | Advisories / 24h | Suggested poll |
+|---|---|---|
+| npm | ~29 | 5–10 s |
+| PyPI | ~26 | 5–10 s |
+| Go | ~17 | 10–30 s |
+| Hex | ~30 (but tiny corpus) | 30 s |
+| crates.io | ~2 | 60 s |
+| Maven | ~2 | 60 s |
+| RubyGems | ~0 | 5 min |
+
+Operators configure this per shard:
+
+```yaml
+overlay:
+  enabled: true
+  default_poll_interval: 10s
+  per_shard_poll_interval:
+    npm: 5s
+    crates.io: 60s
+  history_window: 24h         # how far back the overlay caches
+  ttl_guard: 5m               # force slow path if overlay+bloom both this stale
+```
+
+#### Result: staleness budget
+
+| Configuration | Worst-case FN window | Bandwidth |
+|---|---|---|
+| Daily rebuild (status quo OSV consumers) | up to 24h | 1× full dump/day |
+| `RefreshInterval: 2m` only | up to 2 min | KB/min |
+| **+ overlay polling 5s** | **up to 5–10 s** | **~zero in steady state** |
+| **+ TTL guard** | same 5–10 s, **degrades to slow path** on failure | idem |
+| Random 0.1% slow-path sampling | same, plus active divergence detection | +0.1% upstream traffic |
+
+The bottom row is essentially as good as you can get with a pull-based
+public feed. Going below ~5 s would require OSV to expose Pub/Sub or a
+webhook (they don't, as of v1) — see §8 open questions.
+
+#### Implementation hooks (already in place)
+
+The data plane needed for the overlay is **already implemented** as of v1
+(§7 plan, Phase 6). What remains is the orchestration:
+
+- `osvhttp.Source.Delta(ctx, shard, cursor) (ids, newCursor, err)` —
+  parses `modified_id.csv` and returns IDs added since cursor.
+- `osvhttp.Source.FetchRecord(ctx, shard, id) ([]source.Entry, error)` —
+  fetches a single `<shard>/<id>.json` and returns its affected packages.
+
+Missing (next phase):
+
+- `internal/pkg/overlay/` — a per-shard goroutine that runs `Delta` on a
+  ticker, calls `FetchRecord` in parallel for new IDs, and maintains a
+  `sync.Map[shard]map[key]struct{}` exact set.
+- `filter.Filter.WithOverlay(o *Overlay)` — wraps `MayContain` so the
+  overlay is consulted first.
+- `Manager.OverlayStats()` — surfaces `last_poll`, `entries`,
+  `consecutive_failures` per shard for `/stats` and metrics.
+
+This adds ~200 lines + tests; cost is well-justified by the staleness
+collapse.
+
 ---
 
 ## 5. Sizing (carried over from spec, for reference)
@@ -525,6 +688,12 @@ Branch protection on `main`: `lint`, `test`, `test-property`, `e2e`, `bench`,
    until the next cold rebuild. Mitigation: run a full cold rebuild on a slower cadence
    (e.g. 24h) in addition to incremental refreshes. Verdict: acceptable for a *pre-filter*
    (FPs hit the slow path, which has truth); revisit if observed FPR drifts above target.
+7. **Sub-second freshness.** §4.6 collapses the operational FN window to ~5–10 s using
+   `modified_id.csv` polling. Going below that would require push notifications from OSV
+   (Pub/Sub on `osv-vulnerabilities`, webhook, SSE). None exist as of v1; opened upstream
+   as a feature request. Alternative path: subscribe to `github.com/github/advisory-database`
+   commit events for ~seconds-latency on GHSA-sourced ecosystems. Out of scope for v1 core;
+   could ship as `internal/pkg/ghsahook` later.
 
 ---
 
