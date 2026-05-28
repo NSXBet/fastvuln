@@ -57,6 +57,7 @@ type proxy struct {
 	hc       *http.Client
 	c        counters
 	started  time.Time
+	overlay  *fastvuln.Overlay
 }
 
 func main() {
@@ -68,6 +69,7 @@ func main() {
 	snapPath := flag.String("snapshot", "tmp/osv-proxy.snap", "warm-start path")
 	refresh := flag.Duration("refresh", 6*time.Hour, "background refresh interval")
 	useStatic := flag.Bool("static", false, "use checked-in testdata fixtures (offline demo)")
+	overlayPoll := flag.Duration("overlay-poll", 0, "if >0, enable the near-real-time overlay polling modified_id.csv at this cadence")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -107,6 +109,20 @@ func main() {
 		Logger:          logger,
 	}
 
+	// Optional near-real-time overlay (IDEA.md §4.6). Only meaningful with the
+	// real OSV HTTP source — the static source has no Delta endpoint.
+	var ovr *fastvuln.Overlay
+	if *overlayPoll > 0 && !*useStatic {
+		hs, _ := src.(*fastvuln.OSVHTTPSource)
+		ovr = fastvuln.NewOverlay(hs, fastvuln.OverlayConfig{
+			Shards:              shards,
+			DefaultPollInterval: *overlayPoll,
+			Logger:              logger,
+		})
+		cfg.Overlay = ovr
+		logger.Info("overlay enabled", "poll_interval", *overlayPoll)
+	}
+
 	logger.Info("building initial snapshot — this may take ~30s on first run", "shards", shards)
 	t0 := time.Now()
 	mgr, err := fastvuln.New(context.Background(), cfg)
@@ -115,6 +131,10 @@ func main() {
 		os.Exit(1)
 	}
 	defer mgr.Close()
+	if ovr != nil {
+		ovr.Start(context.Background())
+		defer ovr.Close()
+	}
 	logger.Info("snapshot ready",
 		"elapsed", time.Since(t0),
 		"shards", mgr.Filter().Shards(),
@@ -127,6 +147,7 @@ func main() {
 		upstream: strings.TrimRight(*upstream, "/"),
 		hc:       &http.Client{Timeout: 10 * time.Second},
 		started:  time.Now(),
+		overlay:  ovr,
 	}
 
 	mux := http.NewServeMux()
@@ -281,6 +302,9 @@ func (p *proxy) handleStats(w http.ResponseWriter, _ *http.Request) {
 	total := p.c.totalRequests.Load()
 	if total > 0 {
 		out["cache_hit_ratio"] = float64(p.c.cacheHitClean.Load()) / float64(total)
+	}
+	if p.overlay != nil {
+		out["overlay"] = p.overlay.Stats()
 	}
 	w.Header().Set("Content-Type", "application/json")
 	enc := json.NewEncoder(w)

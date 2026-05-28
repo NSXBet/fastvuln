@@ -22,9 +22,27 @@ var ErrShardNotLoaded = errors.New("filter: shard not loaded")
 // Filter is the read side of a snapshot. Safe for concurrent reads, allocation-free
 // on the hot path. Hold the pointer in a tight loop to skip atomic loads.
 type Filter struct {
-	shards map[string]*shardEntry
-	names  []string // sorted, for stable Shards() output
-	stats  Stats
+	shards  map[string]*shardEntry
+	names   []string // sorted, for stable Shards() output
+	stats   Stats
+	overlay OverlayFunc // optional; consulted before the bloom on MayContain
+}
+
+// OverlayFunc is an optional pre-check. If it returns true, MayContain
+// short-circuits to (true, nil) without consulting the bloom — meaning the
+// caller treats the key as potentially vulnerable. Designed for the
+// "recent-additions" overlay that closes the staleness window.
+//
+// Implementations must be safe for concurrent use and allocation-free.
+type OverlayFunc func(shard, key string) bool
+
+// WithOverlay returns a copy of the Filter that consults fn before the bloom.
+// The copy shares the same underlying shards (immutable); only the overlay
+// hook differs. Pass nil to remove the overlay.
+func (f *Filter) WithOverlay(fn OverlayFunc) *Filter {
+	clone := *f
+	clone.overlay = fn
+	return &clone
 }
 
 type shardEntry struct {
@@ -41,6 +59,9 @@ type shardEntry struct {
 // The error result is the only "I don't know" signal; callers misusing the
 // shard name should observe it loudly, not silently.
 func (f *Filter) MayContain(shard, key string) (bool, error) {
+	if f.overlay != nil && f.overlay(shard, key) {
+		return true, nil
+	}
 	s := f.shards[shard]
 	if s == nil {
 		return false, ErrShardNotLoaded

@@ -7,6 +7,7 @@ import (
 	"github.com/NSXBet/fastvuln/internal/pkg/build"
 	"github.com/NSXBet/fastvuln/internal/pkg/manager"
 	"github.com/NSXBet/fastvuln/internal/pkg/osvhttp"
+	"github.com/NSXBet/fastvuln/internal/pkg/overlay"
 	"github.com/NSXBet/fastvuln/internal/pkg/source"
 	"github.com/NSXBet/fastvuln/internal/pkg/static"
 )
@@ -46,4 +47,18 @@ type Manager = manager.Manager
 // New constructs a Manager. See manager.New for semantics.
 func New(ctx context.Context, cfg Config) (*Manager, error) {
 	return manager.New(ctx, cfg)
+}
+
+// Overlay is the near-real-time staleness mitigation (IDEA.md §4.6). Polls
+// per-shard modified_id.csv on a tight cadence and maintains an exact set of
+// recently-added (shard, key) pairs that Filter consults before the bloom.
+type Overlay = overlay.Overlay
+
+// OverlayConfig configures an Overlay.
+type OverlayConfig = overlay.Config
+
+// NewOverlay constructs an Overlay backed by src. Call Start to begin polling.
+// An *OSVHTTPSource satisfies the required interface.
+func NewOverlay(src *OSVHTTPSource, cfg OverlayConfig) *Overlay {
+	return overlay.New(src, cfg)
 }

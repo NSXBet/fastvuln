@@ -92,6 +92,11 @@ What's asserted:
 - **Hot reload**: edit the YAML on disk → poll `/stats` → assert `revision`
   increments and `shards` changes — without process restart.
 - **Graceful degradation**: kill the upstream → assert old snapshot still serves.
+- **Near-real-time overlay** (`TestE2E_Overlay_CatchesNewAdvisoryWithoutRestart`):
+  boot proxy with overlay enabled (250 ms poll); publish a new advisory in the
+  mock `modified_id.csv` mid-test; assert that the same query that was `fast`
+  before becomes `slow` within a few hundred ms, **without a process restart**,
+  and that `/stats` reports `overlay.npm.Size: 1` with an advanced cursor.
 
 Runs on every push and PR (`.github/workflows/ci.yml` → `e2e` job).
 

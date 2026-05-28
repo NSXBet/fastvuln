@@ -35,6 +35,20 @@ type Config struct {
 
 	// Logger receives structured events. Nil = discard.
 	Logger *slog.Logger
+
+	// Overlay, when non-nil, is consulted via Filter.WithOverlay so recent
+	// upstream additions short-circuit the bloom and close the operational
+	// false-negative window. Construct via overlay.New + Start; Manager will
+	// take ownership of Close.
+	Overlay OverlayHook
+}
+
+// OverlayHook is the minimal contract Manager needs from an overlay: a
+// (shard, key) predicate that returns true when the key is in the recent-
+// additions set. internal/pkg/overlay.Overlay satisfies this via its
+// Contains method.
+type OverlayHook interface {
+	Contains(shard, key string) bool
 }
 
 // Manager owns a Filter and refreshes it in the background.
@@ -107,6 +121,9 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 
 	if cfg.SnapshotPath != "" {
 		if f, err := loadSnapshot(cfg.SnapshotPath); err == nil {
+			if cfg.Overlay != nil {
+				f = f.WithOverlay(cfg.Overlay.Contains)
+			}
 			m.current.Store(f)
 			m.revision.Add(1)
 			logger.Info("warm start", "path", cfg.SnapshotPath, "shards", f.Shards())
@@ -153,6 +170,9 @@ func (m *Manager) Refresh(ctx context.Context) error {
 	if err != nil {
 		m.logger.Error("refresh failed", "err", err, "elapsed", time.Since(start))
 		return err
+	}
+	if cfg.Overlay != nil {
+		f = f.WithOverlay(cfg.Overlay.Contains)
 	}
 	m.current.Store(f)
 	m.revision.Add(1)
