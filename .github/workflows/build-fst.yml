@@ -1,0 +1,28 @@
+name: build-fst-full
+on:
+  workflow_dispatch:
+    inputs:
+      ecosystems:
+        default: npm
+  schedule:
+    - cron: "0 3 * * 0"  # Sunday 03:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: make bootstrap
+      - run: |
+          go run ./cmd/fastvuln-fst build-full \
+            --ecosystems=${{ inputs.ecosystems || 'npm' }} \
+            --out=bundle.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastvuln-fst-bundle
+          path: bundle.tar.gz
+          retention-days: 30

@@ -3,6 +3,7 @@ package fst
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,8 +12,7 @@ import (
 	"github.com/blevesearch/vellum"
 )
 
-// OSVRecord is the subset of an OSV advisory the builder consumes. The full
-// schema has many fields the FST POC ignores.
+// OSVRecord is the subset of an OSV advisory the builder consumes.
 type OSVRecord struct {
 	ID       string `json:"id"`
 	Affected []struct {
@@ -20,16 +20,24 @@ type OSVRecord struct {
 			Name      string `json:"name"`
 			Ecosystem string `json:"ecosystem"`
 		} `json:"package"`
+		Ranges []struct {
+			Events []struct {
+				Introduced   string `json:"introduced,omitempty"`
+				Fixed        string `json:"fixed,omitempty"`
+				LastAffected string `json:"last_affected,omitempty"`
+			} `json:"events"`
+		} `json:"ranges"`
 		Versions []string `json:"versions,omitempty"`
 	} `json:"affected"`
 }
 
-// AdvisoryPair is one (advisory_id, pkg, version) row materialized from
-// OSV `affected[].versions[]`.
-type AdvisoryPair struct {
-	AdvisoryID string `json:"id"`
-	Package    string `json:"pkg"`
-	Version    string `json:"version"`
+// ExtractedRange is a single OSV-derived vulnerable interval for one package.
+type ExtractedRange struct {
+	Pkg   string
+	Intro string
+	Fixed string
+	Kind  uint8
+	Adv   string
 }
 
 // BuildShardResult holds everything PackBundle needs for one shard.
@@ -38,129 +46,266 @@ type BuildShardResult struct {
 	Data  *shardData
 }
 
-// BuildShardFromZip materializes a shard's FST from an OSV `all.zip` body.
-// Only `affected[]` entries whose ecosystem matches `shard` (or has a
-// colon-delimited variant prefix like "Debian:11" when shard="Debian") are
-// considered. Range-only advisories (no enumerated versions[]) are counted
-// in meta.SkippedRanges and skipped — see FST-POC-PLAN decision #3.
+// FrontCodedDict is a bucket-based front-coded string table.
+type FrontCodedDict struct {
+	body    []byte
+	anchors []uint32
+	n       int
+	bucket  int
+}
+
+func newFrontCodedDict(body []byte, anchors []uint32, n, bucket int) *FrontCodedDict {
+	return &FrontCodedDict{body: body, anchors: anchors, n: n, bucket: bucket}
+}
+
+// Lookup returns the string at position id (0-based). Returns "" if id is out of range.
+func (d *FrontCodedDict) Lookup(id int) string {
+	if d == nil || id < 0 || id >= d.n {
+		return ""
+	}
+	bucketIdx := id / d.bucket
+	pos := d.anchors[bucketIdx]
+	b := d.body[pos:]
+
+	anchorLen, n := binary.Uvarint(b)
+	if n <= 0 {
+		return ""
+	}
+	b = b[n:]
+	anchor := string(b[:anchorLen])
+	b = b[anchorLen:]
+
+	baseInBucket := bucketIdx * d.bucket
+	if id == baseInBucket {
+		return anchor
+	}
+
+	prev := anchor
+	for i := baseInBucket + 1; i <= id; i++ {
+		shared, n1 := binary.Uvarint(b)
+		if n1 <= 0 {
+			return ""
+		}
+		b = b[n1:]
+		suffLen, n2 := binary.Uvarint(b)
+		if n2 <= 0 {
+			return ""
+		}
+		b = b[n2:]
+		cur := prev[:shared] + string(b[:suffLen])
+		b = b[suffLen:]
+		if i == id {
+			return cur
+		}
+		prev = cur
+	}
+	return ""
+}
+
+func buildFrontCodedDict(keys []string, bucket int) ([]byte, []uint32) {
+	var buf bytes.Buffer
+	tmp := make([]byte, binary.MaxVarintLen64*2)
+	var prev string
+	var anchors []uint32
+	for i, k := range keys {
+		if i%bucket == 0 {
+			anchors = append(anchors, uint32(buf.Len()))
+			n := binary.PutUvarint(tmp, uint64(len(k)))
+			buf.Write(tmp[:n])
+			buf.WriteString(k)
+		} else {
+			shared := commonPrefixLen(prev, k)
+			n := binary.PutUvarint(tmp, uint64(shared))
+			n2 := binary.PutUvarint(tmp[n:], uint64(len(k)-shared))
+			buf.Write(tmp[:n+n2])
+			buf.WriteString(k[shared:])
+		}
+		prev = k
+	}
+	return buf.Bytes(), anchors
+}
+
+func commonPrefixLen(a, b string) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	for i := 0; i < n; i++ {
+		if a[i] != b[i] {
+			return i
+		}
+	}
+	return n
+}
+
+// BuildShardFromZip builds the range-aware shard index from an OSV all.zip body.
 func BuildShardFromZip(shard string, allZip []byte) (*BuildShardResult, error) {
 	zr, err := zip.NewReader(bytes.NewReader(allZip), int64(len(allZip)))
 	if err != nil {
 		return nil, fmt.Errorf("fst: open zip: %w", err)
 	}
 
-	pairs, advisoryCount, skipped, err := extractPairsFromZip(zr, shard)
+	ranges, advisoriesWithRanges, advisoryCount, err := extractRangesFromZip(zr, shard)
 	if err != nil {
 		return nil, err
 	}
 
-	// Deduplicate composite keys and sort (vellum requires sorted input).
-	keySet := make(map[string]struct{}, len(pairs))
-	for _, p := range pairs {
-		keySet[string(CompositeKey(p.Package, p.Version))] = struct{}{}
-	}
-	keys := make([]string, 0, len(keySet))
-	for k := range keySet {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	fstBytes, err := buildFST(keys)
+	data, err := BuildShardFromRanges(shard, ranges)
 	if err != nil {
 		return nil, err
 	}
-
-	advisoriesJSON, err := json.Marshal(groupByAdvisory(pairs))
-	if err != nil {
-		return nil, fmt.Errorf("fst: marshal advisories: %w", err)
-	}
-	advisoriesGZ, err := gzipBytes(advisoriesJSON)
-	if err != nil {
-		return nil, fmt.Errorf("fst: gzip advisories: %w", err)
+	data.meta.AdvisoryCount = advisoryCount
+	data.meta.AdvisoriesWithRanges = advisoriesWithRanges
+	if advisoryCount > 0 {
+		data.meta.CoveragePct = 100.0 * float64(advisoriesWithRanges) / float64(advisoryCount)
 	}
 
-	return &BuildShardResult{
-		Shard: shard,
-		Data: &shardData{
-			name:          shard,
-			fstBytes:      fstBytes,
-			advisoriesGZ:  advisoriesGZ,
-			secondaryJSON: nil,
-			meta: ShardMeta{
-				AdvisoryCount:    advisoryCount,
-				PkgVersionPairs:  len(keys),
-				SkippedRanges:    skipped,
-				SecondaryEntries: 0,
-			},
-		},
-	}, nil
+	return &BuildShardResult{Shard: shard, Data: data}, nil
 }
 
-// BuildShardFromPairs is the in-memory equivalent of BuildShardFromZip — used
-// by tests and the delta-compaction path.
-func BuildShardFromPairs(shard string, pairs []AdvisoryPair) (*shardData, error) {
-	keySet := make(map[string]struct{}, len(pairs))
-	for _, p := range pairs {
-		keySet[string(CompositeKey(p.Package, p.Version))] = struct{}{}
-	}
-	keys := make([]string, 0, len(keySet))
-	for k := range keySet {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	fstBytes, err := buildFST(keys)
-	if err != nil {
-		return nil, err
-	}
-	advisoriesJSON, err := json.Marshal(groupByAdvisory(pairs))
-	if err != nil {
-		return nil, err
-	}
-	advisoriesGZ, err := gzipBytes(advisoriesJSON)
-	if err != nil {
-		return nil, err
-	}
-	advisoryIDs := map[string]struct{}{}
-	for _, p := range pairs {
-		if p.AdvisoryID != "" {
-			advisoryIDs[p.AdvisoryID] = struct{}{}
+// BuildShardFromRanges builds the shard index from pre-extracted ranges.
+// Used by tests and the delta-compaction path.
+func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, error) {
+	versionSet := make(map[string]struct{})
+	advSet := make(map[string]struct{})
+	pkgSet := make(map[string]struct{})
+	for _, r := range ranges {
+		if r.Intro != "" && r.Intro != "0" {
+			versionSet[r.Intro] = struct{}{}
 		}
+		if r.Fixed != "" {
+			versionSet[r.Fixed] = struct{}{}
+		}
+		advSet[r.Adv] = struct{}{}
+		pkgSet[r.Pkg] = struct{}{}
 	}
-	return &shardData{
-		name:         shard,
-		fstBytes:     fstBytes,
-		advisoriesGZ: advisoriesGZ,
-		meta: ShardMeta{
-			AdvisoryCount:   len(advisoryIDs),
-			PkgVersionPairs: len(keys),
-		},
-	}, nil
-}
+	versions := sortedStringSet(versionSet)
+	advs := sortedStringSet(advSet)
+	pkgs := sortedStringSet(pkgSet)
 
-func buildFST(sortedKeys []string) ([]byte, error) {
-	var buf bytes.Buffer
-	b, err := vellum.New(&buf, nil)
+	// ID 0 reserved for "unbounded/none"; real version IDs start at 1.
+	verID := make(map[string]uint32, len(versions))
+	for i, v := range versions {
+		verID[v] = uint32(i + 1)
+	}
+	advID := make(map[string]uint32, len(advs))
+	for i, a := range advs {
+		advID[a] = uint32(i)
+	}
+
+	byPkg := make(map[string][]ExtractedRange, len(pkgs))
+	for _, r := range ranges {
+		byPkg[r.Pkg] = append(byPkg[r.Pkg], r)
+	}
+
+	var blob bytes.Buffer
+	tmp := make([]byte, binary.MaxVarintLen64)
+	pkgOffsets := make(map[string][2]uint32, len(pkgs))
+	for _, p := range pkgs {
+		rs := byPkg[p]
+		sort.Slice(rs, func(i, j int) bool {
+			ai, bi := verID[rs[i].Intro], verID[rs[j].Intro]
+			if ai != bi {
+				return ai < bi
+			}
+			af, bf := verID[rs[i].Fixed], verID[rs[j].Fixed]
+			if af != bf {
+				return af < bf
+			}
+			if rs[i].Kind != rs[j].Kind {
+				return rs[i].Kind < rs[j].Kind
+			}
+			return advID[rs[i].Adv] < advID[rs[j].Adv]
+		})
+		off := uint32(blob.Len())
+		n := binary.PutUvarint(tmp, uint64(len(rs)))
+		blob.Write(tmp[:n])
+		for _, r := range rs {
+			n = binary.PutUvarint(tmp, uint64(verID[r.Intro]))
+			blob.Write(tmp[:n])
+			n = binary.PutUvarint(tmp, uint64(verID[r.Fixed]))
+			blob.Write(tmp[:n])
+			blob.WriteByte(r.Kind)
+			n = binary.PutUvarint(tmp, uint64(advID[r.Adv]))
+			blob.Write(tmp[:n])
+		}
+		length := uint32(blob.Len()) - off
+		pkgOffsets[p] = [2]uint32{off, length}
+	}
+
+	var fstBuf bytes.Buffer
+	fb, err := vellum.New(&fstBuf, nil)
 	if err != nil {
 		return nil, fmt.Errorf("fst: vellum new: %w", err)
 	}
-	for i, k := range sortedKeys {
-		if err := b.Insert([]byte(k), uint64(i)); err != nil {
+	for _, p := range pkgs {
+		of := pkgOffsets[p]
+		packed := uint64(of[0])<<24 | uint64(of[1]&0xFFFFFF)
+		if err := fb.Insert([]byte(p), packed); err != nil {
 			return nil, fmt.Errorf("fst: vellum insert: %w", err)
 		}
 	}
-	if err := b.Close(); err != nil {
+	if err := fb.Close(); err != nil {
 		return nil, fmt.Errorf("fst: vellum close: %w", err)
 	}
-	return buf.Bytes(), nil
+	fstBytes := fstBuf.Bytes()
+
+	verBody, verAnchors := buildFrontCodedDict(versions, 8)
+	advBody, advAnchors := buildFrontCodedDict(advs, 8)
+
+	versionsDict := encodeFrontCodedBinary(verBody, verAnchors)
+	advisoriesDict := encodeFrontCodedBinary(advBody, advAnchors)
+
+	return &shardData{
+		name:           shard,
+		fstBytes:       fstBytes,
+		rangesBlob:     blob.Bytes(),
+		versionsDict:   versionsDict,
+		advisoriesDict: advisoriesDict,
+		verDict:        newFrontCodedDict(verBody, verAnchors, len(versions), 8),
+		advDict:        newFrontCodedDict(advBody, advAnchors, len(advs), 8),
+		meta: ShardMeta{
+			RangeCount:     len(ranges),
+			PkgCount:       len(pkgs),
+			UniqueVersions: len(versions),
+		},
+	}, nil
 }
 
-// extractPairsFromZip iterates every <id>.json in the zip and materializes
-// (advisory_id, pkg, version) tuples for the requested shard.
-func extractPairsFromZip(zr *zip.Reader, shard string) ([]AdvisoryPair, int, int, error) {
-	var pairs []AdvisoryPair
+// encodeFrontCodedBinary packs the body + anchors into a single []byte for serialization.
+// Format: [n_anchors:uint32le][anchors...uint32le][body...]
+func encodeFrontCodedBinary(body []byte, anchors []uint32) []byte {
+	out := make([]byte, 4+4*len(anchors)+len(body))
+	binary.LittleEndian.PutUint32(out, uint32(len(anchors)))
+	for i, a := range anchors {
+		binary.LittleEndian.PutUint32(out[4+4*i:], a)
+	}
+	copy(out[4+4*len(anchors):], body)
+	return out
+}
+
+// decodeFrontCodedBinary decodes a []byte produced by encodeFrontCodedBinary.
+func decodeFrontCodedBinary(b []byte, n, bucket int) (*FrontCodedDict, error) {
+	if len(b) < 4 {
+		return nil, fmt.Errorf("fst: front-coded dict too short")
+	}
+	nAnchors := int(binary.LittleEndian.Uint32(b))
+	if len(b) < 4+4*nAnchors {
+		return nil, fmt.Errorf("fst: front-coded dict anchors truncated")
+	}
+	anchors := make([]uint32, nAnchors)
+	for i := range anchors {
+		anchors[i] = binary.LittleEndian.Uint32(b[4+4*i:])
+	}
+	body := b[4+4*nAnchors:]
+	return newFrontCodedDict(body, anchors, n, bucket), nil
+}
+
+func extractRangesFromZip(zr *zip.Reader, shard string) ([]ExtractedRange, int, int, error) {
+	var ranges []ExtractedRange
 	advisoryIDs := map[string]struct{}{}
-	skipped := 0
+	advisoriesWithRanges := map[string]struct{}{}
+
 	for _, f := range zr.File {
 		if f.FileInfo().IsDir() {
 			continue
@@ -178,55 +323,85 @@ func extractPairsFromZip(zr *zip.Reader, shard string) ([]AdvisoryPair, int, int
 		if err := json.Unmarshal(body, &r); err != nil {
 			continue
 		}
-		matched := false
+		extracted := extractRangesFromRecord(&r, shard)
 		for _, a := range r.Affected {
 			if !shardMatches(a.Package.Ecosystem, shard) {
 				continue
 			}
-			matched = true
-			if len(a.Versions) == 0 {
-				skipped++
-				continue
-			}
-			for _, v := range a.Versions {
-				if v == "" {
-					continue
-				}
-				pairs = append(pairs, AdvisoryPair{
-					AdvisoryID: r.ID,
-					Package:    a.Package.Name,
-					Version:    v,
-				})
-			}
-		}
-		if matched {
 			advisoryIDs[r.ID] = struct{}{}
 		}
+		if len(extracted) > 0 {
+			advisoriesWithRanges[r.ID] = struct{}{}
+			ranges = append(ranges, extracted...)
+		}
 	}
-	return pairs, len(advisoryIDs), skipped, nil
+	return ranges, len(advisoriesWithRanges), len(advisoryIDs), nil
+}
+
+// ExtractRangesFromRecord extracts all ranges from a single OSV advisory for the given shard.
+func ExtractRangesFromRecord(shard string, r *OSVRecord) []ExtractedRange {
+	return extractRangesFromRecord(r, shard)
+}
+
+func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
+	var out []ExtractedRange
+	for _, a := range r.Affected {
+		if !shardMatches(a.Package.Ecosystem, shard) {
+			continue
+		}
+		for _, rg := range a.Ranges {
+			var intro string
+			introSet := false
+			for _, e := range rg.Events {
+				switch {
+				case e.Introduced != "":
+					if introSet {
+						out = append(out, ExtractedRange{a.Package.Name, intro, "", 0, r.ID})
+					}
+					intro = e.Introduced
+					if intro == "0" {
+						intro = ""
+					}
+					introSet = true
+				case e.Fixed != "":
+					out = append(out, ExtractedRange{a.Package.Name, intro, e.Fixed, 0, r.ID})
+					introSet = false
+					intro = ""
+				case e.LastAffected != "":
+					out = append(out, ExtractedRange{a.Package.Name, intro, e.LastAffected, 1, r.ID})
+					introSet = false
+					intro = ""
+				}
+			}
+			if introSet {
+				out = append(out, ExtractedRange{a.Package.Name, intro, "", 0, r.ID})
+			}
+		}
+		for _, v := range a.Versions {
+			if v == "" {
+				continue
+			}
+			out = append(out, ExtractedRange{a.Package.Name, v, v, 2, r.ID})
+		}
+	}
+	return out
 }
 
 func shardMatches(recordEco, shard string) bool {
 	if recordEco == shard {
 		return true
 	}
-	// OSV uses compound names for distros: "Debian:11" is part of shard "Debian".
 	if len(recordEco) > len(shard) && recordEco[:len(shard)] == shard && recordEco[len(shard)] == ':' {
 		return true
 	}
 	return false
 }
 
-func groupByAdvisory(pairs []AdvisoryPair) map[string][]map[string]string {
-	out := map[string][]map[string]string{}
-	for _, p := range pairs {
-		if p.AdvisoryID == "" {
-			continue
-		}
-		out[p.AdvisoryID] = append(out[p.AdvisoryID], map[string]string{
-			"pkg":     p.Package,
-			"version": p.Version,
-		})
+func sortedStringSet(m map[string]struct{}) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
 	}
+	sort.Strings(out)
 	return out
 }

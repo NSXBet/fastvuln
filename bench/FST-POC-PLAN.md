@@ -95,11 +95,11 @@ consistent with the locked decisions above:
 
 ### Phase 0 — Scaffolding
 
-- [ ] Create `internal/fst/` package with empty `engine.go`.
-- [ ] Add deps to `go.mod`: `github.com/blevesearch/vellum` (already there from bench work).
-- [ ] Create `cmd/fastvuln-fst/main.go` as the worker entry point.
-- [ ] Create `examples/fst-consumer/main.go` as the consumer demo (empty stub).
-- [ ] Create `.github/workflows/build-fst.yml` and `.github/workflows/delta-fst.yml` (empty stubs).
+- [x] Create `internal/fst/` package with empty `engine.go`.
+- [x] Add deps to `go.mod`: `github.com/blevesearch/vellum` (already there from bench work).
+- [x] Create `cmd/fastvuln-fst/main.go` as the worker entry point.
+- [x] Create `examples/fst-consumer/main.go` as the consumer demo (empty stub).
+- [x] Create `.github/workflows/build-fst.yml` and `.github/workflows/delta-fst.yml` (empty stubs).
 
 ### Phase 1 — README & bench-table foundation
 
@@ -114,8 +114,8 @@ not just enumerated pairs or names.
 - [x] `make ram-compare` writes both `bench/RAMCOMPARE.md` and
   `bench/ramcompare-npm.json` including the `fst_ranges` row. **Done.**
 - [x] `make ram-compare-subset` for npm+Go+PyPI combined footprint. **Done.**
-- [ ] Confirm `bench/RAMCOMPARE.md` table can be embedded as-is into the new README via a small script (`scripts/embed-bench-table.sh` extracts the markdown table and substitutes between `<!-- BENCH_TABLE_START -->` / `<!-- BENCH_TABLE_END -->` markers in README).
-- [ ] Write the top-down README structure (see [Phase 6](#phase-6--docs)).
+- [x] Confirm `bench/RAMCOMPARE.md` table can be embedded as-is into the new README via a small script (`scripts/embed-bench-table.sh` extracts the markdown table and substitutes between `<!-- BENCH_TABLE_START -->` / `<!-- BENCH_TABLE_END -->` markers in README).
+- [x] Write the top-down README structure (see [Phase 6](#phase-6--docs)).
 
 ### Phase 2 — Engine core
 

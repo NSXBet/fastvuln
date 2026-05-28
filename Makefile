@@ -126,3 +126,51 @@ inspect:
 .PHONY: clean
 clean:
 	rm -rf tmp bench/latest.txt bench/ram-report.json
+
+# ---------- LSM secondary bench ----------
+.PHONY: lsm-bench
+lsm-bench: ## Bench secondary LSM structure candidates; writes bench/LSM-SECONDARY.md
+	mkdir -p bench
+	$(GO) run ./bench/cmd/lsmsecondary \
+		-mode all \
+		-out bench/lsm-secondary.json \
+		-markdown bench/LSM-SECONDARY.md
+	@echo
+	@echo "Wrote bench/LSM-SECONDARY.md and bench/lsm-secondary.json"
+
+# ---------- FST consumer example ----------
+.PHONY: run-fst-consumer
+run-fst-consumer: ## Run the FST consumer example (needs GITHUB_TOKEN or BUNDLE_PATH)
+	GITHUB_TOKEN=$$(gh auth token 2>/dev/null || echo "") go run ./examples/fst-consumer
+
+# ---------- README bench-table embed ----------
+.PHONY: readme-bench-table
+readme-bench-table: ram-compare ## Regenerate RAMCOMPARE.md and embed table into README.md
+	bash scripts/embed-bench-table.sh
+
+# ---------- act targets (local GHA runs) ----------
+.PHONY: act-check
+act-check:
+	@command -v act >/dev/null 2>&1 || { echo "act not installed — run: brew install act"; exit 1; }
+
+.PHONY: act-install
+act-install:
+	brew install act
+
+.PHONY: act-build-fst
+act-build-fst: act-check ## Run WF1 (build-full) locally via act
+	act workflow_dispatch \
+		-W .github/workflows/build-fst.yml \
+		-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+.PHONY: act-delta-fst
+act-delta-fst: act-check ## Run WF2 (apply-delta) locally via act
+	act workflow_dispatch \
+		-W .github/workflows/delta-fst.yml \
+		-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+.PHONY: act-ram-compare
+act-ram-compare: act-check ## Run the ram-compare workflow locally via act
+	act workflow_dispatch \
+		-W .github/workflows/ram-compare.yml \
+		-P ubuntu-latest=catthehacker/ubuntu:act-latest

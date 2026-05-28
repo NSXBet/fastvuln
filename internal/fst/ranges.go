@@ -1,0 +1,123 @@
+package fst
+
+import (
+	"encoding/binary"
+	"fmt"
+)
+
+const (
+	KindFixedExclusive uint8 = 0
+	KindLastAffected   uint8 = 1
+	KindPoint          uint8 = 2
+)
+
+// RangeRow is one decoded range entry for a single advisory.
+type RangeRow struct {
+	IntroID uint32
+	FixID   uint32
+	Kind    uint8
+	AdvID   uint32
+}
+
+// EncodeRanges encodes a slice of RangeRows into the binary format.
+func EncodeRanges(rows []RangeRow) []byte {
+	tmp := make([]byte, binary.MaxVarintLen64)
+	var out []byte
+	n := binary.PutUvarint(tmp, uint64(len(rows)))
+	out = append(out, tmp[:n]...)
+	for _, r := range rows {
+		n = binary.PutUvarint(tmp, uint64(r.IntroID))
+		out = append(out, tmp[:n]...)
+		n = binary.PutUvarint(tmp, uint64(r.FixID))
+		out = append(out, tmp[:n]...)
+		out = append(out, r.Kind)
+		n = binary.PutUvarint(tmp, uint64(r.AdvID))
+		out = append(out, tmp[:n]...)
+	}
+	return out
+}
+
+// DecodeRanges decodes the binary format back into RangeRows.
+func DecodeRanges(b []byte) ([]RangeRow, error) {
+	count, n := binary.Uvarint(b)
+	if n <= 0 {
+		return nil, fmt.Errorf("fst: decode ranges: bad uvarint count")
+	}
+	b = b[n:]
+	rows := make([]RangeRow, 0, count)
+	for i := uint64(0); i < count; i++ {
+		introID, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, fmt.Errorf("fst: decode ranges: bad introID at row %d", i)
+		}
+		b = b[n:]
+		fixID, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, fmt.Errorf("fst: decode ranges: bad fixID at row %d", i)
+		}
+		b = b[n:]
+		if len(b) == 0 {
+			return nil, fmt.Errorf("fst: decode ranges: missing kind at row %d", i)
+		}
+		kind := b[0]
+		b = b[1:]
+		advID, n := binary.Uvarint(b)
+		if n <= 0 {
+			return nil, fmt.Errorf("fst: decode ranges: bad advID at row %d", i)
+		}
+		b = b[n:]
+		rows = append(rows, RangeRow{
+			IntroID: uint32(introID),
+			FixID:   uint32(fixID),
+			Kind:    kind,
+			AdvID:   uint32(advID),
+		})
+	}
+	return rows, nil
+}
+
+// RangeContains returns true if qv falls in the range described by intro/fixed/kind.
+// intro="" or intro=="0" means no lower bound; fixed=="" (with kind!=KindPoint) means no upper bound.
+func RangeContains(shard string, qv CanonicalVersion, intro, fixed string, kind uint8) bool {
+	introUnbounded := intro == "" || intro == "0"
+	fixedUnbounded := fixed == "" && kind != KindPoint
+
+	var introV, fixedV CanonicalVersion
+	if !introUnbounded {
+		v, ok := ParseVersion(shard, intro)
+		if !ok {
+			return false
+		}
+		introV = v
+	}
+	if !fixedUnbounded {
+		v, ok := ParseVersion(shard, fixed)
+		if !ok {
+			return false
+		}
+		fixedV = v
+	}
+
+	if !introUnbounded && qv.Less(introV) {
+		return false
+	}
+
+	switch kind {
+	case KindPoint:
+		if introUnbounded {
+			return false
+		}
+		return introV.Equal(qv)
+	case KindFixedExclusive:
+		if fixedUnbounded {
+			return true
+		}
+		return qv.Less(fixedV)
+	case KindLastAffected:
+		if fixedUnbounded {
+			return true
+		}
+		return !fixedV.Less(qv)
+	}
+	return false
+}

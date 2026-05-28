@@ -1,0 +1,36 @@
+name: build-fst-delta
+on:
+  workflow_dispatch:
+    inputs:
+      ecosystems:
+        default: npm
+  schedule:
+    - cron: "0 * * * *"  # hourly
+
+permissions:
+  contents: read
+  actions: read  # to download artifacts from previous runs
+
+jobs:
+  delta:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: make bootstrap
+      - name: Download latest bundle
+        uses: dawidd6/action-download-artifact@v6
+        with:
+          workflow: build-fst.yml,delta-fst.yml  # try both
+          name: fastvuln-fst-bundle
+          path: ./inbound
+      - run: |
+          go run ./cmd/fastvuln-fst apply-delta \
+            --ecosystems=${{ inputs.ecosystems || 'npm' }} \
+            --in=./inbound/bundle.tar.gz \
+            --out=bundle.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastvuln-fst-bundle
+          path: bundle.tar.gz
+          retention-days: 30

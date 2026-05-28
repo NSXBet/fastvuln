@@ -21,5 +21,6 @@
 .vscode/
 *.swp
 /ramcompare
-
 /lsmsecondary
+/fastvuln-fst
+/fst-consumer

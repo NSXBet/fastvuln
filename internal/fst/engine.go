@@ -2,7 +2,7 @@ package fst
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -15,8 +15,7 @@ import (
 )
 
 // Engine is the lookup surface. Open returns a ready-to-query *Engine; refresh
-// runs in a background goroutine until Close. Lookups are safe for
-// concurrent use across goroutines.
+// runs in a background goroutine until Close.
 type Engine struct {
 	state           atomic.Pointer[engineState]
 	cfg             Config
@@ -34,7 +33,11 @@ type engineState struct {
 type shardState struct {
 	fst       *vellum.FST
 	fstBytes  []byte
-	secondary map[string]struct{}
+	blob      []byte
+	verDict   *FrontCodedDict
+	advDict   *FrontCodedDict
+	secondary map[string][]ExtractedRange // pkg → raw ranges (delta layer)
+	shard     string
 }
 
 // Config is the consumer-facing knobs.
@@ -47,18 +50,15 @@ type Config struct {
 	Logger          *slog.Logger
 }
 
-// BundleSource abstracts where the bundle bytes come from. Production uses
-// GitHub Actions artifacts; tests and `act` smoke use a local file source.
+// BundleSource abstracts where the bundle bytes come from.
 type BundleSource interface {
 	Fetch(ctx context.Context) (io.ReadCloser, error)
 }
 
-// ErrNoBundle is returned by Open when the configured BundleSource cannot
-// locate a bundle. Callers decide whether to crash, fall back, or retry.
+// ErrNoBundle is returned by Open when the BundleSource cannot locate a bundle.
 var ErrNoBundle = errors.New("fst: no bundle available")
 
-// Open builds an Engine from the given BundleSource and starts the refresh
-// goroutine. Use OpenFromGitHubArtifact for the production path.
+// Open builds an Engine from the given BundleSource and starts the refresh goroutine.
 func Open(ctx context.Context, cfg Config, src BundleSource) (*Engine, error) {
 	if cfg.RefreshInterval == 0 {
 		cfg.RefreshInterval = 5 * time.Minute
@@ -82,8 +82,19 @@ func Open(ctx context.Context, cfg Config, src BundleSource) (*Engine, error) {
 	return e, nil
 }
 
-// IsKnownVulnerable returns true iff the exact (shard, pkg, version) triple
-// is in the deterministic vuln set. Zero false positives.
+// OpenFromGitHubArtifact creates an Engine backed by a GitHub Actions artifact.
+// The GitHub download logic is stubbed; provide a GitHubArtifactSource for production use.
+func OpenFromGitHubArtifact(ctx context.Context, cfg Config) (*Engine, error) {
+	src := &GitHubArtifactSource{
+		Repo:         cfg.Repo,
+		ArtifactName: cfg.ArtifactName,
+		Token:        cfg.Token,
+	}
+	return Open(ctx, cfg, src)
+}
+
+// IsKnownVulnerable returns true iff the queried version falls inside any
+// vulnerable range recorded for (shard, pkg).
 func (e *Engine) IsKnownVulnerable(shard, pkg, version string) bool {
 	st := e.state.Load()
 	if st == nil {
@@ -93,19 +104,85 @@ func (e *Engine) IsKnownVulnerable(shard, pkg, version string) bool {
 	if !ok {
 		return false
 	}
-	key := CompositeKey(pkg, version)
-	if _, hit := s.secondary[string(key)]; hit {
-		return true
+
+	qv, ok := ParseVersion(shard, version)
+	if !ok {
+		return false
 	}
+
+	key := PkgKey(pkg)
+
+	// Secondary (delta layer) takes precedence and is evaluated first.
+	if s.secondary != nil {
+		if ranges, ok := s.secondary[pkg]; ok {
+			for _, r := range ranges {
+				if RangeContains(s.shard, qv, r.Intro, r.Fixed, r.Kind) {
+					return true
+				}
+			}
+			// Secondary has a row for this pkg: it is the authoritative full
+			// range list (re-emitted on delta apply), so skip the base layer.
+			return false
+		}
+	}
+
 	if s.fst == nil {
 		return false
 	}
-	_, found, err := s.fst.Get(key)
-	if err != nil {
-		e.logger.Warn("fst: vellum get error", "shard", shard, "err", err)
+	val, found, err := s.fst.Get(key)
+	if err != nil || !found {
 		return false
 	}
-	return found
+	offset := val >> 24
+	length := val & 0xFFFFFF
+	if int(offset)+int(length) > len(s.blob) {
+		return false
+	}
+	return e.walkRow(s, qv, s.blob[offset:offset+length])
+}
+
+func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) bool {
+	count, n := binary.Uvarint(row)
+	if n <= 0 {
+		return false
+	}
+	b := row[n:]
+	for i := uint64(0); i < count; i++ {
+		introID, n1 := binary.Uvarint(b)
+		if n1 <= 0 {
+			return false
+		}
+		b = b[n1:]
+		fixID, n2 := binary.Uvarint(b)
+		if n2 <= 0 {
+			return false
+		}
+		b = b[n2:]
+		if len(b) == 0 {
+			return false
+		}
+		kind := b[0]
+		b = b[1:]
+		_, n3 := binary.Uvarint(b) // advID — not used for lookup result
+		if n3 <= 0 {
+			return false
+		}
+		b = b[n3:]
+
+		// ID 0 = unbounded; IDs are 1-based for versions.
+		var intro, fixed string
+		if introID > 0 {
+			intro = s.verDict.Lookup(int(introID) - 1)
+		}
+		if fixID > 0 {
+			fixed = s.verDict.Lookup(int(fixID) - 1)
+		}
+
+		if RangeContains(s.shard, qv, intro, fixed, kind) {
+			return true
+		}
+	}
+	return false
 }
 
 // Shards returns the shard names currently loaded.
@@ -160,20 +237,21 @@ func (e *Engine) loadOnce(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("fst: load shard %q: %w", name, err)
 		}
-		secondary := map[string]struct{}{}
-		if len(s.secondaryJSON) > 0 {
-			var entries []secondaryEntry
-			if err := json.Unmarshal(s.secondaryJSON, &entries); err != nil {
+		var secondary map[string][]ExtractedRange
+		if len(s.secondaryBin) > 0 {
+			secondary, err = decodeSecondaryRanges(s.secondaryBin)
+			if err != nil {
 				return fmt.Errorf("fst: decode secondary %q: %w", name, err)
-			}
-			for _, p := range entries {
-				secondary[string(CompositeKey(p.Package, p.Version))] = struct{}{}
 			}
 		}
 		state.shards[name] = &shardState{
 			fst:       f,
 			fstBytes:  s.fstBytes,
+			blob:      s.rangesBlob,
+			verDict:   s.verDict,
+			advDict:   s.advDict,
 			secondary: secondary,
+			shard:     name,
 		}
 	}
 
@@ -207,19 +285,23 @@ func (e *Engine) refreshLoop(ctx context.Context) {
 	}
 }
 
-// FileBundleSource re-reads a local file each fetch. Used by tests, the
-// `act` smoke flow, and offline development.
+// FileBundleSource re-reads a local file each fetch.
 type FileBundleSource struct {
 	Path string
 }
 
-// Fetch implements BundleSource.
 func (f *FileBundleSource) Fetch(_ context.Context) (io.ReadCloser, error) {
 	return os.Open(f.Path)
 }
 
-// secondaryEntry is the on-disk shape of a single secondary delta row.
-type secondaryEntry struct {
-	Package string `json:"pkg"`
-	Version string `json:"version"`
+// GitHubArtifactSource downloads a bundle from GitHub Actions artifacts.
+// TODO: implement GH API download (Phase 3).
+type GitHubArtifactSource struct {
+	Repo         string
+	ArtifactName string
+	Token        string
+}
+
+func (g *GitHubArtifactSource) Fetch(_ context.Context) (io.ReadCloser, error) {
+	return nil, fmt.Errorf("fst: GitHubArtifactSource.Fetch not yet implemented (Phase 3)")
 }
