@@ -1,0 +1,62 @@
+name: ram-compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      ecosystem:
+        description: OSV ecosystem to benchmark
+        required: false
+        default: npm
+  schedule:
+    # Weekly — Sunday 03:00 UTC. The OSV corpus grows daily; weekly captures
+    # the drift without burning bandwidth.
+    - cron: "0 3 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  ram-compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RAMCOMPARE_ECO: ${{ inputs.ecosystem || 'npm' }}
+      BENCH_CACHE: ${{ github.workspace }}/.cache/osv
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jdx/mise-action@v2
+
+      - name: Cache OSV dump
+        uses: actions/cache@v4
+        with:
+          path: .cache/osv
+          # Bust monthly so we don't drift too far behind upstream.
+          key: osv-${{ env.RAMCOMPARE_ECO }}-${{ github.run_id }}
+          restore-keys: |
+            osv-${{ env.RAMCOMPARE_ECO }}-
+
+      - run: make bootstrap
+
+      - name: Run ram-compare
+        run: make ram-compare
+
+      - name: Display report
+        run: cat bench/RAMCOMPARE.md
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ram-compare-${{ env.RAMCOMPARE_ECO }}
+          path: |
+            bench/RAMCOMPARE.md
+            bench/ramcompare-*.json
+
+      - name: Append to job summary
+        if: always()
+        run: |
+          {
+            echo "## RAM comparison — \`${{ env.RAMCOMPARE_ECO }}\`"
+            echo
+            cat bench/RAMCOMPARE.md
+          } >> "$GITHUB_STEP_SUMMARY"

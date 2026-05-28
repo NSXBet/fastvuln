@@ -48,6 +48,20 @@ ram-proof:
 	$(GO) run ./bench/cmd/ramproof > bench/ram-report.json
 	@cat bench/ram-report.json
 
+# Compare deterministic in-memory layouts (FST, front-coded, blob+offsets,
+# map, slice, bloom, rawjson) against the OSV npm shard. Downloads the OSV
+# dump on first run; cache controlled via BENCH_CACHE (default $TMPDIR/...).
+.PHONY: ram-compare
+ram-compare:
+	mkdir -p bench
+	$(GO) run ./bench/cmd/ramcompare \
+		-mode all \
+		-ecosystem $(or $(RAMCOMPARE_ECO),npm) \
+		-out bench/ramcompare-$(or $(RAMCOMPARE_ECO),npm).json \
+		-markdown bench/RAMCOMPARE.md
+	@echo
+	@echo "Wrote bench/RAMCOMPARE.md and bench/ramcompare-$(or $(RAMCOMPARE_ECO),npm).json"
+
 .PHONY: e2e
 e2e:
 	$(GO) test -tags=e2e -count=1 -timeout=60s ./e2e/...
