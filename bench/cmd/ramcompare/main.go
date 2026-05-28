@@ -126,6 +126,10 @@ func main() {
 		runAggregate(*cacheDir, *eco)
 		return
 	}
+	if *subprocess && *mode == "fst_ranges_aggregate" {
+		runRangesAggregate(*cacheDir, *eco)
+		return
+	}
 
 	dir, totalBytes, err := ensureDataset(*eco, *cacheDir)
 	if err != nil {
@@ -269,26 +273,35 @@ func runMultiShard(cache, outPath, mdPath string, only []string) {
 	if only != nil {
 		scopeArg = strings.Join(only, ",")
 	}
-	fmt.Fprintln(os.Stderr, "Running fst_aggregate (all shards in one process)...")
+	fmt.Fprintln(os.Stderr, "Running fst_aggregate (pkg-name-only, all shards in one process)...")
 	agg, err := runChild("fst_aggregate", scopeArg, cache)
 	if err != nil {
 		die("aggregate: %v", err)
 	}
-	fmt.Fprintf(os.Stderr, "  aggregate HeapAlloc=%.2f MB HeapInuse=%.2f MB serialized=%.2f MB entries=%d\n",
+	fmt.Fprintf(os.Stderr, "  fst_aggregate HeapAlloc=%.2f MB HeapInuse=%.2f MB serialized=%.2f MB entries=%d\n",
 		agg.HeapAllocMB, agg.HeapInuseMB, agg.SerializedMB, agg.Entries)
+
+	fmt.Fprintln(os.Stderr, "Running fst_ranges_aggregate (range-aware engine, all shards in one process)...")
+	rangesAgg, err := runChild("fst_ranges_aggregate", scopeArg, cache)
+	if err != nil {
+		die("ranges aggregate: %v", err)
+	}
+	fmt.Fprintf(os.Stderr, "  fst_ranges_aggregate HeapAlloc=%.2f MB HeapInuse=%.2f MB serialized=%.2f MB ranges=%d\n",
+		rangesAgg.HeapAllocMB, rangesAgg.HeapInuseMB, rangesAgg.SerializedMB, rangesAgg.Entries)
 
 	// Persist.
 	if outPath != "" {
 		body, _ := json.MarshalIndent(map[string]any{
-			"shards":    shards,
-			"aggregate": agg,
+			"shards":           shards,
+			"aggregate":        agg,
+			"ranges_aggregate": rangesAgg,
 		}, "", "  ")
 		if err := os.WriteFile(outPath, body, 0o644); err != nil {
 			die("write out: %v", err)
 		}
 	}
 	if mdPath != "" {
-		if err := os.WriteFile(mdPath, renderMultiShardMarkdown(shards, agg), 0o644); err != nil {
+		if err := os.WriteFile(mdPath, renderMultiShardMarkdown(shards, agg, rangesAgg), 0o644); err != nil {
 			die("write md: %v", err)
 		}
 	}
@@ -392,6 +405,92 @@ func runAggregate(cache, scope string) {
 	fmt.Println(string(body))
 
 	runtime.KeepAlive(fsts)
+}
+
+// runRangesAggregate is runAggregate's counterpart for the range-aware engine
+// — loads the full fst_ranges artifacts (FST + ranges blob + version &
+// advisory front-coded dicts + secondary delta layer placeholder) for every
+// cached shard into one process, holds them live, and reports combined
+// HeapAlloc. This is the number that matters for a production pod running the
+// real engine, not the pkg-name-only dictionary layer measured by
+// runAggregate.
+func runRangesAggregate(cache, scope string) {
+	ecos, err := listEcosystems(cache)
+	if err != nil {
+		die("list ecosystems: %v", err)
+	}
+	if scope != "" && scope != "all" {
+		want := map[string]bool{}
+		for _, s := range strings.Split(scope, ",") {
+			want[strings.ToLower(strings.TrimSpace(s))] = true
+		}
+		filtered := ecos[:0:0]
+		for _, e := range ecos {
+			if want[strings.ToLower(e)] {
+				filtered = append(filtered, e)
+			}
+		}
+		ecos = filtered
+	}
+	type held struct {
+		eco string
+		rb  buildRangesResult
+	}
+	var heldShards []held
+	totalRanges := 0
+	totalSerialized := 0
+	totalZip := int64(0)
+	t0 := time.Now()
+	for _, eco := range ecos {
+		dir := filepath.Join(cache, eco, "extracted")
+		if _, err := os.Stat(dir); err != nil {
+			continue
+		}
+		totalZip += dirSize(dir)
+		rb := buildRangesIndex(dir, eco)
+		if rb.totalRanges == 0 {
+			continue
+		}
+		heldShards = append(heldShards, held{eco: eco, rb: rb})
+		totalRanges += rb.totalRanges
+		totalSerialized += len(rb.fstBytes) + len(rb.blob) +
+			len(rb.verDictBody) + 4*len(rb.verDictAnchors) +
+			len(rb.advDictBody) + 4*len(rb.advDictAnchors)
+	}
+	buildMs := time.Since(t0).Milliseconds()
+
+	runtime.GC()
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	aggEco := "all"
+	if scope != "" && scope != "all" {
+		aggEco = scope
+	}
+	r := modeResult{
+		Mode:             "fst_ranges_aggregate",
+		Ecosystem:        aggEco,
+		Entries:          totalRanges,
+		HeapAllocMB:      float64(m.HeapAlloc) / (1 << 20),
+		HeapInuseMB:      float64(m.HeapInuse) / (1 << 20),
+		SerializedMB:     float64(totalSerialized) / (1 << 20),
+		Deterministic:    true,
+		BuildMillis:      buildMs,
+		Notes:            fmt.Sprintf("%d shards (fst_ranges) loaded simultaneously", len(heldShards)),
+		GoVersion:        runtime.Version(),
+		OS:               runtime.GOOS,
+		Arch:             runtime.GOARCH,
+		DatasetSizeBytes: totalZip,
+		Timestamp:        time.Now().UTC().Format(time.RFC3339),
+	}
+	if totalRanges > 0 {
+		r.BytesPerEntry = float64(m.HeapAlloc) / float64(totalRanges)
+	}
+	body, _ := json.Marshal(r)
+	fmt.Println(string(body))
+
+	runtime.KeepAlive(heldShards)
 }
 
 func runChild(mode, eco, cache string) (modeResult, error) {
@@ -1155,7 +1254,7 @@ type shardRun struct {
 	Modes     map[string]modeResult `json:"modes"`
 }
 
-func renderMultiShardMarkdown(shards []shardRun, agg modeResult) []byte {
+func renderMultiShardMarkdown(shards []shardRun, agg, rangesAgg modeResult) []byte {
 	// Sort shards by FST HeapAlloc descending so heaviest are at the top.
 	sort.Slice(shards, func(i, j int) bool {
 		return shards[i].Modes["fst"].HeapAllocMB > shards[j].Modes["fst"].HeapAllocMB
@@ -1181,21 +1280,48 @@ func renderMultiShardMarkdown(shards []shardRun, agg modeResult) []byte {
 	fmt.Fprintf(&b, "_Go %s on %s/%s · generated %s_\n\n",
 		agg.GoVersion, agg.OS, agg.Arch, agg.Timestamp)
 
-	// Quick interpretation up top.
+	// Quick interpretation up top, anchored on the range-aware engine (the
+	// one that actually answers (shard, pkg, version)).
 	var heaviest shardRun
 	for _, s := range shards {
-		if s.Modes["fst"].HeapAllocMB > heaviest.Modes["fst"].HeapAllocMB {
+		if s.Modes["fst_ranges"].HeapAllocMB > heaviest.Modes["fst_ranges"].HeapAllocMB {
 			heaviest = s
 		}
 	}
-	fmt.Fprintln(&b, "## Headline")
+	findShard := func(name string) (shardRun, bool) {
+		for _, s := range shards {
+			if strings.EqualFold(s.Ecosystem, name) {
+				return s, true
+			}
+		}
+		return shardRun{}, false
+	}
+	fmt.Fprintln(&b, "## Headline (range-aware engine, the one that ships)")
 	fmt.Fprintln(&b)
-	fmt.Fprintf(&b, "- **All %d OSV ecosystems loaded in one Go process**: %.2f MB HeapAlloc, %.2f MB HeapInuse, **%.2f MB serialized** (mmap-able from disk).\n",
-		len(shards), agg.HeapAllocMB, agg.HeapInuseMB, agg.SerializedMB)
-	fmt.Fprintf(&b, "- **Heaviest shard**: `%s` at %d vulnerable `(pkg, version)` pairs, %.2f MB heap on its own.\n",
-		heaviest.Ecosystem, heaviest.Modes["fst"].Entries, heaviest.Modes["fst"].HeapAllocMB)
+	fmt.Fprintf(&b, "- **All %d OSV ecosystems loaded in one Go process**: **%.2f MB HeapAlloc**, %.2f MB HeapInuse, **%.2f MB serialized** (mmap-able from disk). %d ranges total.\n",
+		len(shards), rangesAgg.HeapAllocMB, rangesAgg.HeapInuseMB, rangesAgg.SerializedMB, rangesAgg.Entries)
+	fmt.Fprintf(&b, "- **Heaviest shard**: `%s` — %d ranges, %.2f MB heap, %.2f MB serialized alone.\n",
+		heaviest.Ecosystem, heaviest.Modes["fst_ranges"].Entries,
+		heaviest.Modes["fst_ranges"].HeapAllocMB, heaviest.Modes["fst_ranges"].SerializedMB)
 	fmt.Fprintf(&b, "- **Cost of loading every OTHER shard** beyond the heaviest: %.2f MB extra heap. The long tail is essentially free.\n",
-		agg.HeapAllocMB-heaviest.Modes["fst"].HeapAllocMB)
+		rangesAgg.HeapAllocMB-heaviest.Modes["fst_ranges"].HeapAllocMB)
+	fmt.Fprintln(&b)
+
+	// Top 3 ecosystems people actually care about: npm, PyPI, Go.
+	fmt.Fprintln(&b, "## Top 3 ecosystems (range-aware)")
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "| Ecosystem | Ranges | HeapAlloc | Serialized | Dataset |")
+	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|")
+	for _, name := range []string{"npm", "PyPI", "Go"} {
+		s, ok := findShard(name)
+		if !ok {
+			continue
+		}
+		fr := s.Modes["fst_ranges"]
+		fmt.Fprintf(&b, "| `%s` | %d | %.2f MB | %.2f MB | %.1f MB |\n",
+			s.Ecosystem, fr.Entries, fr.HeapAllocMB, fr.SerializedMB,
+			float64(s.ZipBytes)/(1<<20))
+	}
 	fmt.Fprintln(&b)
 
 	fmt.Fprintln(&b, "## Per-shard FST cost (sorted by HeapAlloc desc)")
@@ -1237,9 +1363,11 @@ func renderMultiShardMarkdown(shards []shardRun, agg modeResult) []byte {
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "This is the number that matters for a production pod: every shard's FST mmap'd into the same Go process simultaneously.")
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "| Mode | Shards loaded | Pkgs (total) | HeapAlloc | HeapInuse | Serialized | Bytes/entry |")
-	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|---:|---:|")
-	fmt.Fprintf(&b, "| `fst_aggregate` | %d | %d | **%.2f MB** | %.2f MB | %.2f MB | %.1f |\n",
+	fmt.Fprintln(&b, "| Mode | Shards loaded | Entries | HeapAlloc | HeapInuse | Serialized | Bytes/entry | Coverage |")
+	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|---:|---:|---|")
+	fmt.Fprintf(&b, "| **`fst_ranges_aggregate`** | **%d** | **%d ranges** | **%.2f MB** | **%.2f MB** | **%.2f MB** | **%.1f** | **100%% of advisories (this is the engine)** |\n",
+		len(shards), rangesAgg.Entries, rangesAgg.HeapAllocMB, rangesAgg.HeapInuseMB, rangesAgg.SerializedMB, rangesAgg.BytesPerEntry)
+	fmt.Fprintf(&b, "| `fst_aggregate` | %d | %d pkgs | %.2f MB | %.2f MB | %.2f MB | %.1f | pkg-name-only dictionary layer (reference) |\n",
 		len(shards), agg.Entries, agg.HeapAllocMB, agg.HeapInuseMB, agg.SerializedMB, agg.BytesPerEntry)
 
 	fmt.Fprintln(&b)

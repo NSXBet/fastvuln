@@ -14,9 +14,23 @@ IsKnownVulnerable(shard, package, version) bool
 - Deterministic — zero false positives, zero false negatives within the
   snapshot's cursor.
 - Sub-µs per query, in-process, no network, no locks on the hot path.
-- npm shard (the heaviest, 100% coverage): **8.45 MB heap, 6.19 MB
-  serialized**. All-44-ecosystems aggregate not yet measured in range-aware
-  mode — target < 100 MB heap, see [`docs/benchmarks.md`](docs/benchmarks.md).
+- Range-aware engine, **100% advisory coverage**. All numbers measured
+  (`fst_ranges` mode, npm + 43 shards loaded in one Go process):
+
+  | Loaded shards | Ranges | HeapAlloc | Serialized |
+  |---|---:|---:|---:|
+  | `npm` only | 247,147 | 8.45 MB | 6.19 MB |
+  | `PyPI` only | 753,611 | 9.03 MB | 6.53 MB |
+  | `Go` only | 12,412 | 0.57 MB | 0.21 MB |
+  | **`npm` + `PyPI` + `Go` combined** | **1,013,170** | **17.55 MB** | **12.93 MB** |
+  | All 18 **language** ecosystems (Maven, Cargo, NuGet, RubyGems, …) | 2,666,611 | **43.6 MB** | 25.8 MB |
+  | All 44 (adds **distros**: Ubuntu, Debian, Alpine, RHEL, …) | 80,417,003 | 1,253.87 MB | 731.91 MB |
+
+  The all-44 number is dominated by Ubuntu (62 M ranges, 1.025 GB by itself)
+  — distros enumerate every binary-package version explicitly per release.
+  For language-only workloads the production number is **~44 MB heap**; the
+  GB-scale row only matters if you're scanning container images. See
+  [`docs/benchmarks.md`](docs/benchmarks.md) for the per-shard breakdown.
 
 ## What it solves
 

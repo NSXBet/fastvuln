@@ -194,16 +194,22 @@ ephemeral, auth-gated, and not CDN-cached — see
 
 ## Cost envelope
 
-> The single-shard column below is measured (npm @ 2026-05-28). The
-> "all 44 shards aggregate" row uses the pkg-name-only FST number (5.41 MB
-> heap, 3.26 MB serialized) as a *lower bound* — the range-aware aggregate is
-> not yet measured. Treat the row as illustrative until
-> `make ram-compare-all` is rerun in `fst_ranges` mode.
+All numbers below are measured `fst_ranges` (range-aware engine, 100%
+coverage).
 
 | Actor | Bandwidth | RAM | CPU |
 |---|---|---|---|
 | Orc, full rebuild of npm (every 24h) | ~340 MB raw OSV zip + 6.19 MB bundle push | ~50 MB peak | ~14 s wall |
 | Orc, delta tick (every 5 min) | ~10 KB modified_id.csv + ~50 advisories | < 5 MB | < 1 s |
-| Pod cold start, npm only | 6.19 MB bundle pull | 8.45 MB heap | < 1 s wall |
-| Pod cold start, all 44 (lower-bound estimate) | ≥ 3.26 MB bundle pull | ≥ 5.41 MB heap | a few seconds |
+| Pod cold start, `npm` only | 6.19 MB bundle | 8.45 MB heap | < 1 s wall |
+| Pod cold start, `PyPI` only | 6.53 MB bundle | 9.03 MB heap | < 1 s wall |
+| Pod cold start, `Go` only | 0.21 MB bundle | 0.57 MB heap | < 1 s wall |
+| Pod cold start, **npm + PyPI + Go** | **12.93 MB bundle** | **17.55 MB heap** | a few seconds |
+| Pod cold start, all 18 **language** ecosystems | 25.8 MB bundle | **43.6 MB heap** | a few seconds |
+| Pod cold start, all 44 OSV ecosystems (incl. distros) | 731.9 MB bundle | 1,253.9 MB heap | tens of seconds |
 | Pod steady state | ~5–10 MB / day | flat | negligible |
+
+Distro feeds (Ubuntu / Debian / Alpine / RHEL / SUSE / …) account for
+**97% of the all-44 cost** — Ubuntu alone is 1.025 GB heap. Most
+application-scanning workloads don't need them; see
+[`benchmarks.md`](benchmarks.md) for the breakdown.

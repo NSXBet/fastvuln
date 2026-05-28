@@ -3,6 +3,31 @@
 Single page; auto-generated tables live in [`/bench/`](../bench/) and are
 referenced from here. All numbers measured, not estimated.
 
+## Top 3 ecosystems (the ones most users care about)
+
+Range-aware engine, 100% advisory coverage. Each row is a single Go process
+loading only that shard.
+
+| Loaded shards | Ranges | HeapAlloc | Serialized | Raw OSV dataset |
+|---|---:|---:|---:|---:|
+| `npm` | 247,147 | 8.45 MB | 6.19 MB | 327.9 MB |
+| `PyPI` | 753,611 | 9.03 MB | 6.53 MB | 45.9 MB |
+| `Go` | 12,412 | 0.57 MB | 0.21 MB | 17.7 MB |
+| **npm + PyPI + Go in one process** | **1,013,170** | **17.55 MB** | **12.93 MB** | 391.5 MB |
+
+Surprises worth noting:
+
+- **PyPI has 3× the ranges of npm** (753k vs 247k) despite ~5× fewer
+  unique vulnerable pkgs — Python advisories tend to use many more
+  ranges per pkg than npm.
+- **Go is essentially free** at 0.57 MB heap. Loading it alongside
+  npm+PyPI changes nothing perceptible.
+- The aggregate (17.55 MB) is the **sum minus a bit** of the three
+  individual numbers — small per-process overhead amortizes across
+  shards, but there's no magic compression across them.
+
+Reproduce: `go run ./bench/cmd/ramcompare -ecosystem npm,PyPI,Go`.
+
 ## Headline (npm, 2026-05-28)
 
 <!-- BENCH_TABLE_START -->
@@ -19,32 +44,47 @@ headline is the **`fst_ranges`** row — 11× the RAM of the exact-pair FST in
 exchange for full coverage of OSV (the prior POC silently skipped ~92% of
 advisories that use ranges).
 
-## All 44 OSV ecosystems combined
+## All OSV ecosystems aggregated into one Go process
 
-> ⚠️ The numbers currently in [`/bench/RAMCOMPARE-ALL.md`](../bench/RAMCOMPARE-ALL.md)
-> (5.41 MB heap / 3.26 MB serialized) are for the **pkg-name-only FST** —
-> the dictionary layer in isolation, without the range blob, without the
-> version evaluator. It is the cost of holding "is this pkg in OSV at all?"
-> for every shard, not the cost of the full engine.
->
-> The range-aware `fst_ranges` engine — the one that actually answers
-> `(shard, pkg, version)` — has only been measured **per shard** (npm:
-> 8.45 MB heap, 6.19 MB serialized, see the headline table above). The
-> all-44 aggregate in `fst_ranges` mode is not yet measured; the
-> [FST POC plan](../bench/FST-POC-PLAN.md) carries this as an open item with
-> a target of < 100 MB heap. To produce the real number, extend
-> `bench/cmd/ramcompare` to load `fst_ranges` for every shard in the
-> aggregate path and re-run `make ram-compare-all`.
+Measured with `fst_ranges` mode loading every shard simultaneously. **The
+numbers split sharply by ecosystem type** — language registries are cheap,
+distros are not.
 
-What we *do* know from the per-shard numbers above:
+| Category | Shards | Ranges | HeapAlloc | Serialized |
+|---|---:|---:|---:|---:|
+| **Language ecosystems** (npm, PyPI, Maven, Go, RubyGems, NuGet, Cargo, Packagist, Hex, Pub, Hackage, Bitnami, CRAN, Julia, opam, SwiftURL, GitHub Actions, VSCode) | 18 | 2,666,611 | **43.6 MB** | 25.8 MB |
+| **Distro ecosystems** (Ubuntu, Debian, Alpine, Red Hat, SUSE, openSUSE, Wolfi, AlmaLinux, Rocky Linux, Chainguard, Mageia, MinimOS, openEuler, Azure Linux, CleanStart, Alpaquita, BellSoft, Echo, Root, Android, GIT, OSS-Fuzz, UVI, GHC, GSD, Linux) | 26 | 77,750,392 | **1,220.5 MB** | 706.1 MB |
+| **All 44 combined** | 44 | 80,417,003 | **1,253.9 MB** | 731.9 MB |
 
-- npm (the heaviest, range-aware): 8.45 MB heap, 6.19 MB serialized.
-- Per the old enumerated-pairs measurement, npm dominates by ~1.5 orders of
-  magnitude over the next-heaviest shard (Red Hat). The same shape should
-  hold for `fst_ranges` — the aggregate is likely dominated by npm.
+### Why distros are so heavy
 
-Per-shard breakdown (enumerated-pairs FST, for reference) auto-generated in
-[`/bench/RAMCOMPARE-ALL.md`](../bench/RAMCOMPARE-ALL.md).
+Ubuntu alone has **62 M ranges, 1,025 MB heap, 583 MB serialized**.
+Investigating the OSV data:
+
+- npm: 222k `affected[]` entries, **221k range events** (semver
+  `introduced`/`fixed`), 52k enumerated `versions[]`. Range events
+  dominate.
+- PyPI: 26k `affected[]` entries, 43k range events, **737k enumerated
+  versions** (94% of vulnerable intervals).
+- Ubuntu: per-release `affected[]` for every distro version × every
+  binary-package version explicitly listed in `versions[]`.
+
+Each enumerated version becomes one `kind=2` point range in the index.
+That representation is honest — it reproduces what OSV says — but it
+makes distros 30–80× heavier per advisory than language registries.
+
+### Which number applies to you
+
+- **Application code scanning** (npm, PyPI, Maven, Go, Cargo, NuGet, …) →
+  **~44 MB heap**. Load the 18 language shards and ignore the distros.
+- **Container/host image scanning** (also needs Ubuntu, Debian, Alpine,
+  RHEL packages) → **~1.25 GB heap**. The distro feeds dominate the cost.
+- **Single-language workloads** → see the "Top 3" table above. Loading
+  only `npm` is 8.45 MB; only `Go` is 0.57 MB.
+
+Per-shard breakdown auto-generated in
+[`/bench/RAMCOMPARE-ALL.md`](../bench/RAMCOMPARE-ALL.md). Raw JSON in
+[`/bench/ramcompare-all.json`](../bench/ramcompare-all.json).
 
 ## Secondary structure (LSM mutable layer)
 
