@@ -355,8 +355,13 @@ make bench       # benchmark hot path
 make ram-proof   # JSON report of RAM footprint
 ```
 
-How to validate the project end-to-end (Swagger UI, curl, or CI):
-**[TESTING.md](./TESTING.md)**. Contributing: [CONTRIBUTING.md](./CONTRIBUTING.md).
+**Reading map**:
+
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — how the pieces fit (diagrams + walkthrough)
+- [IDEA.md](./IDEA.md) — the *why* (design rationale)
+- [PLAN.md](./PLAN.md) — phased implementation order
+- [TESTING.md](./TESTING.md) — how to validate (Swagger UI, curl, CI)
+- [CONTRIBUTING.md](./CONTRIBUTING.md) — dev loop
 
 ---
 
