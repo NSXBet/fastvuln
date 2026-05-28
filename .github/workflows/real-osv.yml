@@ -1,7 +1,7 @@
 name: real-osv
 
-# Opt-in: hits the real OSV bucket. Used as an early-warning signal that the
-# upstream layout / hashing changed. Never gates PR merges.
+# Opt-in nightly: hits the real public OSV. Used as an early-warning signal that
+# the upstream layout / hashing / dataset changed. Never gates PR merges.
 on:
   workflow_dispatch:
   schedule:
@@ -11,21 +11,13 @@ permissions:
   contents: read
 
 jobs:
-  smoke:
+  realosv:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      CI: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
       - run: make bootstrap
-      - name: build snapshot from real OSV
-        run: |
-          cat > /tmp/real.yaml <<'YAML'
-          shards: [crates.io, Hex]
-          sources:
-            - kind: osv-http
-              shards: [crates.io, Hex]
-          YAML
-          go run ./cmd/fastvuln build --source-dir=testdata/osv-fixtures --out=/tmp/static.bin
-          # Smoke: hit Delta against the real bucket to assert the format is intact.
-          go run ./bench/cmd/realsmoke || echo "(no realsmoke binary; smoke skipped)"
+      - run: make e2e-real

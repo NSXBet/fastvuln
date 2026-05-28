@@ -63,7 +63,8 @@ func main() {
 	addr := flag.String("addr", ":8088", "HTTP listen address")
 	shardsCSV := flag.String("shards", "npm,Hex,crates.io", "comma-separated ecosystems to load (real OSV data)")
 	fpr := flag.Float64("fpr", 0.001, "false positive rate")
-	upstream := flag.String("upstream", "https://api.osv.dev", "OSV upstream base URL")
+	upstream := flag.String("upstream", "https://api.osv.dev", "OSV /v1/query upstream base URL")
+	dataURL := flag.String("osv-data-url", "", "override OSV data dump base URL (default: real GCS bucket)")
 	snapPath := flag.String("snapshot", "tmp/osv-proxy.snap", "warm-start path")
 	refresh := flag.Duration("refresh", 6*time.Hour, "background refresh interval")
 	useStatic := flag.Bool("static", false, "use checked-in testdata fixtures (offline demo)")
@@ -82,14 +83,17 @@ func main() {
 		src = &fastvuln.StaticSource{Root: "testdata/osv-fixtures"}
 		logger.Info("using static fixtures", "root", "testdata/osv-fixtures")
 	} else {
+		base := *dataURL
+		label := "https://storage.googleapis.com/osv-vulnerabilities"
+		if base != "" {
+			label = base
+		}
 		src = &fastvuln.OSVHTTPSource{
+			BaseURL:    base,
 			Ecosystems: shards,
 			MaxRetries: 3,
 		}
-		logger.Info("using real OSV HTTP source",
-			"base", "https://storage.googleapis.com/osv-vulnerabilities",
-			"shards", shards,
-		)
+		logger.Info("using OSV HTTP source", "base", label, "shards", shards)
 	}
 
 	cfg := fastvuln.Config{

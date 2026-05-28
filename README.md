@@ -346,12 +346,17 @@ are failing. Inspect logs (`slog.LevelInfo` is enough).
 mise install
 make bootstrap
 make ci          # lint + race tests
-make e2e         # spins the binary + a mock OSV server (3 scenarios)
+make e2e         # deterministic e2e against a mock OSV (every PR)
+make e2e-real    # real OSV.dev (nightly; opt-in locally)
+make smoke       # one-shot manual curl driver — prints PASS/FAIL
+make run         # boot osv-proxy with real data + Swagger UI on :8088
+make run-static  # boot osv-proxy with offline fixtures
 make bench       # benchmark hot path
 make ram-proof   # JSON report of RAM footprint
 ```
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md).
+How to validate the project end-to-end (Swagger UI, curl, or CI):
+**[TESTING.md](./TESTING.md)**. Contributing: [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ---
 

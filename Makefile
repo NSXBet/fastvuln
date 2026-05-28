@@ -52,6 +52,14 @@ ram-proof:
 e2e:
 	$(GO) test -tags=e2e -count=1 -timeout=60s ./e2e/...
 
+.PHONY: e2e-real
+e2e-real:
+	FASTVULN_ALLOW_REAL_OSV=1 $(GO) test -tags=realosv -count=1 -timeout=10m -v ./e2e/...
+
+.PHONY: smoke
+smoke:
+	scripts/smoke.sh
+
 .PHONY: run
 run:
 	@echo "Starting osv-proxy on :8088 with real OSV data (npm,Hex,crates.io)"
