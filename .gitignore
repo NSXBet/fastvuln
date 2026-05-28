@@ -12,6 +12,7 @@
 # Bench reports (latest run; baselines under bench/main.* are checked in)
 /bench/latest.txt
 /bench/ram-report.json
+/bench/heap.pprof
 !/bench/main.txt
 !/bench/cmd/
 
@@ -20,7 +21,11 @@
 .idea/
 .vscode/
 *.swp
-/ramcompare
-/lsmsecondary
+
+# Local builds (never commit binaries)
+/fastvuln
 /fastvuln-fst
 /fst-consumer
+/osv-proxy
+/ramcompare
+/lsmsecondary
