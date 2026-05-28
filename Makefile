@@ -62,8 +62,10 @@ ram-compare:
 	@echo
 	@echo "Wrote bench/RAMCOMPARE.md and bench/ramcompare-$(or $(RAMCOMPARE_ECO),npm).json"
 
-# Run FST + bloom over every OSV ecosystem, then aggregate (every shard in one
-# process — realistic prod RAM). First run downloads ~1-2 GB of zips.
+# Run FST + bloom + fst_ranges over every OSV ecosystem, then aggregate (every
+# shard in one process — realistic prod RAM). First run downloads ~1-2 GB of
+# zips. The `fst_ranges` mode is the range-aware index (100% advisory coverage,
+# including range-only) that the 5-agent research converged on.
 .PHONY: ram-compare-all
 ram-compare-all:
 	mkdir -p bench
@@ -73,6 +75,19 @@ ram-compare-all:
 		-markdown bench/RAMCOMPARE-ALL.md
 	@echo
 	@echo "Wrote bench/RAMCOMPARE-ALL.md and bench/ramcompare-all.json"
+
+# Multi-shard subset: npm + Go + PyPI. Useful when the user's workload only
+# touches those three ecosystems and the all-shard footprint is overkill.
+# Override the list via RAMCOMPARE_SUBSET="npm,Go,PyPI,Maven".
+.PHONY: ram-compare-subset
+ram-compare-subset:
+	mkdir -p bench
+	$(GO) run ./bench/cmd/ramcompare \
+		-mode fst -ecosystem $(or $(RAMCOMPARE_SUBSET),npm,Go,PyPI) \
+		-out bench/ramcompare-subset.json \
+		-markdown bench/RAMCOMPARE-SUBSET.md
+	@echo
+	@echo "Wrote bench/RAMCOMPARE-SUBSET.md and bench/ramcompare-subset.json"
 
 .PHONY: e2e
 e2e:
