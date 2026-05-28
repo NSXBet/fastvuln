@@ -1,0 +1,37 @@
+# Architecture Decision Records
+
+Each ADR captures one decision: the context, the alternatives, why we chose
+this one. Stable once accepted — if a decision is reversed, supersede the ADR
+with a new one rather than rewriting it.
+
+| # | Title | Status |
+|---|---|---|
+| [0001](0001-fst-over-bloom.md) | FST engine over bloom filter | Accepted |
+| [0002](0002-pkg-keys-range-blob.md) | Package-name keys with per-pkg range blob | Accepted |
+| [0003](0003-osv-source-of-truth.md) | OSV as the only source of truth | Accepted |
+| [0004](0004-lsm-incremental.md) | LSM-style incremental refresh | Accepted |
+| [0005](0005-shard-local-fsts.md) | Shard-local FSTs, not a global FST | Accepted |
+| [0006](0006-drop-bloom-prefilter.md) | Drop the bloom prefilter | Accepted |
+| [0007](0007-rejected-alternatives.md) | Rejected alternatives (Roaring, PB, SQLite, …) | Accepted |
+| [0008](0008-gha-artifact-distribution.md) | GH Actions artifact (POC) → GH Releases (prod) | Accepted |
+| [0009](0009-full-plus-deltas.md) | Publish both full snapshots and deltas | Accepted |
+
+## Template
+
+```markdown
+# ADR-NNNN: Title
+
+**Status:** Proposed | Accepted | Superseded by ADR-XXXX
+
+## Context
+What problem are we solving? What constraints apply?
+
+## Decision
+The choice, stated plainly.
+
+## Alternatives considered
+Each with measured numbers or concrete reasons.
+
+## Consequences
+What gets easier, what gets harder, what stays open.
+```

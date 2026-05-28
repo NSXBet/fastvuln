@@ -1,16 +1,45 @@
 # fastvuln
 
-Deterministic `(package, version) → vulnerable?` lookup, served from a few MB of RAM.
+Deterministic `(package, version) → vulnerable?` lookup, served from a few MB
+of RAM.
 
-## Why
+## What it does
 
-Bloom filters answer "is this package name in any advisory?" — but callers
-actually need to know whether the **specific version** they're about to install
-is affected. fastvuln-FST indexes package names → vulnerable version ranges,
-evaluated against the queried version using a per-ecosystem semver comparator.
-Result: 100% advisory coverage (including the ~92% range-only advisories that
-materialization-based designs skip), deterministic, no registry snapshot
-dependency, no false positives.
+A Go library and CLI that answers:
+
+```
+IsKnownVulnerable(shard, package, version) bool
+```
+
+- Deterministic — zero false positives, zero false negatives within the
+  snapshot's cursor.
+- Sub-µs per query, in-process, no network, no locks on the hot path.
+- 5.41 MB heap to hold **every** OSV ecosystem in one Go process; 3.26 MB
+  serialized on disk.
+
+## What it solves
+
+Bloom filters and similar probabilistic structures answer *"is this package
+name in any advisory?"*. Callers actually need *"is the specific version I'm
+about to install affected?"*.
+
+fastvuln-FST indexes package names → vulnerable version ranges, evaluated
+against the queried version using a per-ecosystem semver comparator.
+Result: **100% advisory coverage** (including the ~92% range-only advisories
+that materialization-based designs skip), deterministic, no registry
+snapshot dependency.
+
+## Quick start
+
+```go
+engine, _ := fst.OpenFromGitHubArtifact(ctx, fst.Config{
+    Repo:   "NSXBet/fastvuln",
+    Token:  os.Getenv("GITHUB_TOKEN"),
+    Shards: []string{"npm"},
+})
+defer engine.Close()
+if engine.IsKnownVulnerable("npm", "lodash", "4.17.20") { ... }
+```
 
 ## Benchmarks
 
@@ -23,57 +52,41 @@ dependency, no false positives.
 | raw JSON (all records) | 219,742 | 356.92 MB | — | 100% | reference worst-case |
 <!-- BENCH_TABLE_END -->
 
-> Numbers are measured on npm @ 2026-05-28. `make ram-compare` regenerates this
-> table against current OSV data; the script in Phase 6.3 substitutes it in.
-> The headline row is `fst_ranges`: 11× the RAM of the exact-pair FST in
-> exchange for full coverage. The prior plan revision shipped the 8% row as
-> "the POC" — that's why this document was revised.
+Measured on npm @ 2026-05-28. Reproduce with `make ram-compare`. Full
+methodology and all 44 OSV ecosystems in [`docs/benchmarks.md`](docs/benchmarks.md).
 
-Reproduce: `make ram-compare`. See [bench/RAMCOMPARE-ALL.md](bench/RAMCOMPARE-ALL.md) for all 44 OSV ecosystems.
+## Documentation
 
-## Use the library
+| If you want… | Read |
+|---|---|
+| **How it works** (mechanics) | [`docs/how-it-works.md`](docs/how-it-works.md) |
+| **Why it's built this way** | [`docs/why.md`](docs/why.md) |
+| **Benchmarks** | [`docs/benchmarks.md`](docs/benchmarks.md) |
+| **Deployment** | [`docs/deployment.md`](docs/deployment.md) |
+| **Specific past decisions** | [`docs/adr/`](docs/adr/) |
+| **Legacy bloom engine** | [`docs/legacy-bloom.md`](docs/legacy-bloom.md) |
 
-```go
-engine, _ := fst.OpenFromGitHubArtifact(ctx, fst.Config{
-    Repo:   "NSXBet/fastvuln",
-    Token:  os.Getenv("GITHUB_TOKEN"),
-    Shards: []string{"npm"},
-})
-defer engine.Close()
-if engine.IsKnownVulnerable("npm", "lodash", "4.17.20") { ... }
-```
+The split is intentional: `how-it-works.md` answers *what happens at
+runtime*; ADRs answer *why we chose that over the alternatives*. They don't
+mix.
 
 ## Run your own worker
 
 Two GitHub Actions handle the data:
 
-- **`build-fst-full`** — full rebuild from OSV ZIP. Extracts ranges from
-  `affected[].ranges[].events[]` and point versions from `affected[].versions[]`
-  into the per-pkg range blob. Runs weekly + manual.
-- **`build-fst-delta`** — incremental from `modified_id.csv`. Same extraction
-  logic, applied to touched pkgs. Runs hourly.
+- **`build-fst-full`** — full rebuild from OSV ZIP. Weekly + manual.
+- **`build-fst-delta`** — incremental from `modified_id.csv`. Hourly.
 
-Both publish to the same GHA artifact `fastvuln-fst-bundle`. Test locally:
+Both publish to artifact `fastvuln-fst-bundle`. Test locally:
 
 ```bash
 make act-build-fst    # runs WF1 via act
 make act-delta-fst    # runs WF2 via act
 ```
 
-## Reproduce benchmarks
-
-```bash
-make ram-compare          # bloom vs FST on (pkg,version) workload (~2 min)
-make ram-compare-all      # all 44 OSV ecosystems (~15 min first time)
-make lsm-bench            # secondary LSM structure comparison
-```
-
-## Architecture
-
-See [bench/DESIGN.md](bench/DESIGN.md) for the design rationale, [bench/DEPLOY.md](bench/DEPLOY.md) for the deployment model, and [bench/FST-POC-PLAN.md](bench/FST-POC-PLAN.md) for the implementation contract.
-
 ## Legacy bloom-based engine
 
 The original bloom-filter engine is preserved at `filter/`. It answered the
-name-only question; the FST engine answers the `(name, version)` question and
-is the recommended default for new deployments. See [docs/legacy-bloom.md](docs/legacy-bloom.md) for migration notes.
+name-only question; the FST engine answers the `(name, version)` question
+and is the recommended default for new deployments. See
+[`docs/legacy-bloom.md`](docs/legacy-bloom.md) for migration notes.
