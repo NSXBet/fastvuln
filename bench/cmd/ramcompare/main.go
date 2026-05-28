@@ -147,7 +147,8 @@ func main() {
 		}
 	}
 	if *mdPath != "" {
-		if err := os.WriteFile(*mdPath, renderMarkdown(*eco, results), 0o644); err != nil {
+		cov := computeCoverage(dir, *eco)
+		if err := os.WriteFile(*mdPath, renderMarkdown(*eco, results, cov), 0o644); err != nil {
 			die("write md: %v", err)
 		}
 	}
@@ -275,7 +276,7 @@ func runAggregate(cache string) {
 			continue
 		}
 		totalZip += dirSize(dir)
-		pkgs := uniqueSortedPackages(dir, eco)
+		pkgs := uniqueSortedPkgVersions(dir, eco)
 		if len(pkgs) == 0 {
 			continue
 		}
@@ -371,8 +372,9 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 	notes := ""
 
 	if mode != "baseline" && mode != "rawjson" && mode != "bloom_pkg" {
-		// Modes that operate on the sorted unique pkg-name set.
-		pkgSlice = uniqueSortedPackages(dir, eco)
+		// Modes that operate on the sorted unique (pkg, version) composite-key
+		// set — the workload the FST POC actually serves. See FST-POC-PLAN.md.
+		pkgSlice = uniqueSortedPkgVersions(dir, eco)
 		entries = len(pkgSlice)
 	}
 
@@ -384,14 +386,14 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 		entries = len(rawJSONBuf)
 		notes = "every record body in []byte (worst case)"
 	case "bloom_pkg":
-		pkgs := uniqueSortedPackages(dir, eco)
+		pkgs := uniqueSortedPkgVersions(dir, eco)
 		entries = len(pkgs)
 		bf = bloom.NewWithEstimates(uint(entries), 0.001)
 		for _, p := range pkgs {
 			bf.AddString(p)
 		}
 		deterministic = false
-		notes = "FPR=0.001"
+		notes = "FPR=0.001 over (pkg,version) pairs"
 		pkgs = nil
 	case "map_set":
 		pkgSet = make(map[string]struct{}, len(pkgSlice))
@@ -498,8 +500,16 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 	runtime.KeepAlive(rawJSONBuf)
 }
 
-func uniqueSortedPackages(dir, eco string) []string {
+// uniqueSortedPkgVersions returns sorted unique composite keys `pkg\x00version`
+// from OSV `affected[].versions[]`. This is the lookup workload the FST POC
+// actually serves: callers ask "is this (pkg, version) vulnerable?", not
+// "is this pkg name in some advisory?". Advisories with no enumerated
+// versions list (range-only) are counted via stderr — they're materialized
+// in production by intersecting ranges with a registry version index, which
+// is out of scope for the POC. See bench/FST-POC-PLAN.md decision #3.
+func uniqueSortedPkgVersions(dir, eco string) []string {
 	set := make(map[string]struct{})
+	var rangeOnly, withVersions int
 	walk(dir, func(b []byte) {
 		var r osvRecord
 		if json.Unmarshal(b, &r) != nil {
@@ -510,9 +520,20 @@ func uniqueSortedPackages(dir, eco string) []string {
 			// (e.g. "Ubuntu:22.04", "Debian:11"). Treat anything with a
 			// matching prefix as belonging to the same parent shard.
 			pkgEco := a.Package.Ecosystem
-			if pkgEco == eco || strings.HasPrefix(pkgEco, eco+":") ||
-				(eco == "" && pkgEco != "") {
-				set[a.Package.Name] = struct{}{}
+			if !(pkgEco == eco || strings.HasPrefix(pkgEco, eco+":") ||
+				(eco == "" && pkgEco != "")) {
+				continue
+			}
+			if len(a.Versions) == 0 {
+				rangeOnly++
+				continue
+			}
+			withVersions++
+			for _, v := range a.Versions {
+				if v == "" {
+					continue
+				}
+				set[a.Package.Name+"\x00"+v] = struct{}{}
 			}
 		}
 	})
@@ -521,6 +542,8 @@ func uniqueSortedPackages(dir, eco string) []string {
 		out = append(out, k)
 	}
 	sort.Strings(out)
+	fmt.Fprintf(os.Stderr, "  %s: (pkg,version) pairs=%d, advisory-affected with versions[]=%d, range-only skipped=%d\n",
+		eco, len(out), withVersions, rangeOnly)
 	return out
 }
 
@@ -685,9 +708,52 @@ func defaultCache() string {
 	return filepath.Join(os.TempDir(), "fastvuln-ramcompare-cache")
 }
 
-func renderMarkdown(eco string, results []modeResult) []byte {
+type coverage struct {
+	Pairs         int
+	WithVersions  int
+	RangeOnly     int
+}
+
+func computeCoverage(dir, eco string) coverage {
+	set := make(map[string]struct{})
+	var cov coverage
+	walk(dir, func(b []byte) {
+		var r osvRecord
+		if json.Unmarshal(b, &r) != nil {
+			return
+		}
+		for _, a := range r.Affected {
+			pkgEco := a.Package.Ecosystem
+			if !(pkgEco == eco || strings.HasPrefix(pkgEco, eco+":") ||
+				(eco == "" && pkgEco != "")) {
+				continue
+			}
+			if len(a.Versions) == 0 {
+				cov.RangeOnly++
+				continue
+			}
+			cov.WithVersions++
+			for _, v := range a.Versions {
+				if v == "" {
+					continue
+				}
+				set[a.Package.Name+"\x00"+v] = struct{}{}
+			}
+		}
+	})
+	cov.Pairs = len(set)
+	return cov
+}
+
+func renderMarkdown(eco string, results []modeResult, cov coverage) []byte {
 	var b strings.Builder
-	fmt.Fprintf(&b, "# RAM comparison — OSV `%s` shard (auto-generated)\n\n", eco)
+	fmt.Fprintf(&b, "# RAM comparison — OSV `%s` shard, `(pkg, version)` workload (auto-generated)\n\n", eco)
+	fmt.Fprintln(&b, "> Keys are composite `pkg\\x00version` pairs sourced from OSV"+
+		" `affected[].versions[]`. This matches the FST POC lookup contract"+
+		" `IsKnownVulnerable(shard, pkg, version)`. Range-only advisories"+
+		" (no enumerated versions list) are skipped — see"+
+		" [`bench/FST-POC-PLAN.md`](FST-POC-PLAN.md) decision #3.")
+	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "> Regenerated by `make ram-compare`. Single-shard view; for the"+
 		" combined across-all-OSV-ecosystems footprint run `make ram-compare-all`"+
 		" — see [`bench/RAMCOMPARE-ALL.md`](RAMCOMPARE-ALL.md). Design rationale"+
@@ -699,6 +765,22 @@ func renderMarkdown(eco string, results []modeResult) []byte {
 		fmt.Fprintf(&b, "_Go %s on %s/%s · dataset %d bytes uncompressed · generated %s_\n\n",
 			r.GoVersion, r.OS, r.Arch, r.DatasetSizeBytes, r.Timestamp)
 	}
+
+	totalAffected := cov.WithVersions + cov.RangeOnly
+	pctRangeOnly := 0.0
+	if totalAffected > 0 {
+		pctRangeOnly = 100 * float64(cov.RangeOnly) / float64(totalAffected)
+	}
+	fmt.Fprintln(&b, "## Workload coverage")
+	fmt.Fprintln(&b)
+	fmt.Fprintf(&b, "- Unique `(pkg, version)` pairs measured: **%d**\n", cov.Pairs)
+	fmt.Fprintf(&b, "- OSV `affected[]` entries with enumerated `versions[]`: **%d**\n", cov.WithVersions)
+	fmt.Fprintf(&b, "- OSV `affected[]` entries that are **range-only** (skipped in POC): **%d** (%.1f%% of affected entries for this shard)\n",
+		cov.RangeOnly, pctRangeOnly)
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "> Range-only advisories require materializing OSV version ranges against a per-ecosystem registry version index (npm registry, PyPI simple index, …). That work is deferred — see [`bench/FST-POC-PLAN.md`](FST-POC-PLAN.md) decision #3 and out-of-scope list.")
+	fmt.Fprintln(&b)
+
 	fmt.Fprintln(&b, "| Mode | Entries | HeapAlloc | HeapInuse | Serialized | Bytes/entry | Build (ms) | Deterministic? | Notes |")
 	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|---:|---:|:-:|---|")
 	for _, r := range results {
@@ -743,7 +825,13 @@ func renderMultiShardMarkdown(shards []shardRun, agg modeResult) []byte {
 	})
 
 	var b strings.Builder
-	fmt.Fprintln(&b, "# RAM comparison — all OSV ecosystems (auto-generated)")
+	fmt.Fprintln(&b, "# RAM comparison — all OSV ecosystems, `(pkg, version)` workload (auto-generated)")
+	fmt.Fprintln(&b)
+	fmt.Fprintln(&b, "> Keys are composite `pkg\\x00version` pairs sourced from OSV"+
+		" `affected[].versions[]` per shard. Matches the FST POC lookup"+
+		" contract `IsKnownVulnerable(shard, pkg, version)`. Range-only"+
+		" advisories without an enumerated versions list are skipped — see"+
+		" [`bench/FST-POC-PLAN.md`](FST-POC-PLAN.md) decision #3.")
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "> Regenerated by `make ram-compare-all`. This is the realistic"+
 		" production view — every OSV ecosystem loaded into one process. For the"+
@@ -766,7 +854,7 @@ func renderMultiShardMarkdown(shards []shardRun, agg modeResult) []byte {
 	fmt.Fprintln(&b)
 	fmt.Fprintf(&b, "- **All %d OSV ecosystems loaded in one Go process**: %.2f MB HeapAlloc, %.2f MB HeapInuse, **%.2f MB serialized** (mmap-able from disk).\n",
 		len(shards), agg.HeapAllocMB, agg.HeapInuseMB, agg.SerializedMB)
-	fmt.Fprintf(&b, "- **Heaviest shard**: `%s` at %d vulnerable packages, %.2f MB heap on its own.\n",
+	fmt.Fprintf(&b, "- **Heaviest shard**: `%s` at %d vulnerable `(pkg, version)` pairs, %.2f MB heap on its own.\n",
 		heaviest.Ecosystem, heaviest.Modes["fst"].Entries, heaviest.Modes["fst"].HeapAllocMB)
 	fmt.Fprintf(&b, "- **Cost of loading every OTHER shard** beyond the heaviest: %.2f MB extra heap. The long tail is essentially free.\n",
 		agg.HeapAllocMB-heaviest.Modes["fst"].HeapAllocMB)
@@ -774,7 +862,7 @@ func renderMultiShardMarkdown(shards []shardRun, agg modeResult) []byte {
 
 	fmt.Fprintln(&b, "## Per-shard FST cost (sorted by HeapAlloc desc)")
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "| Shard | Pkgs (vuln) | FST HeapAlloc | FST Serialized | Bloom HeapAlloc | Bloom Serialized | Dataset (uncompressed) |")
+	fmt.Fprintln(&b, "| Shard | (pkg,version) pairs | FST HeapAlloc | FST Serialized | Bloom HeapAlloc | Bloom Serialized | Dataset (uncompressed) |")
 	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|---:|---:|")
 	var totalFSTHeap, totalFSTSer, totalBloomHeap, totalBloomSer float64
 	totalDataset := int64(0)

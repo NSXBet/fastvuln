@@ -14,9 +14,20 @@ subpackage `internal/fst/`, **in parallel** to the existing bloom code (which
 stays untouched). A GitHub Actions **worker** builds the FST from OSV data,
 publishes it as a GHA artifact, and a second workflow keeps it fresh via
 incremental `modified_id.csv` polling. The library consumer downloads the
-artifact and answers `IsKnownVulnerable(ecosystem, package) bool` deterministic,
-zero false positives, ~sub-µs lookup, ~5 MB RAM for all OSV ecosystems
-combined.
+artifact and answers:
+
+```
+IsKnownVulnerable(shard, package, version) bool
+```
+
+— deterministic, zero false positives, ~sub-µs lookup. RAM is the sum across
+shards (single-shard npm target: low single-digit MB).
+
+**The key claim that drives every decision below:** what callers actually need
+is `(shard, package, version) → vulnerable?`. The bloom-based predecessor
+answered only `(shard, package) → maybe`, which forced callers to do their own
+version intersection. The FST encodes the full `(package, version)` pair so the
+answer is final.
 
 ---
 
@@ -25,23 +36,25 @@ combined.
 | # | Decision | Rationale |
 |---|---|---|
 | 1 | **POC location**: new subpackage `internal/fst/` | Coexists with bloom. Smaller blast radius, ship faster, deprecate bloom later if FST proves itself. |
-| 2 | **FST content**: only package names (`pkg_name → uint64`) | Same surface as bloom (names only), but deterministic. Version range layer = phase 2. |
-| 3 | **Delta apply**: **LSM** — vellum FST (immutable base) + secondary (mutable) | User requirement: "atualização incremental sem rebuild a cada tick". |
-| 4 | **Secondary structure**: TBD via dedicated benchmark | See [Phase 2.1](#phase-21-bench-secondary-lsm-structures). User explicitly asked for empirical decision, not handwaved. |
-| 5 | **Storage**: GitHub Actions artifacts (both state AND public dump) | User chose "Tudo em GHA artifact" knowingly of the GH-token / 90-day-retention tradeoffs. |
-| 6 | **Repo**: same repo (`NSXBet/fastvuln`) | Less repo overhead. Artifacts attached to runs in the same repo. |
-| 7 | **Ecosystems**: configurable input on workflow, default `npm` | Generic worker, focused POC default. |
-| 8 | **Mode**: worker mode only (lib consumes pre-built bundle) | Avoids OSV bandwidth bottleneck (~100 GB/3 months/pod in lib-mode). Lib-mode auto-poll = phase 2. |
-| 9 | **Cron**: WF1 weekly (`0 3 * * 0`) + manual; WF2 hourly (`0 * * * *`) | WF1 = full reset/safety net. WF2 = near-real-time delta. |
-| 10 | **Compaction trigger**: threshold-based, default 1000 keys in secondary | Predictable RAM ceiling. Configurable via flag. |
-| 11 | **Tombstones**: ignore in POC | OSV rarely removes advisories. WF1 weekly reset handles state drift. |
-| 12 | **API surface**: minimal — 3 functions | `OpenFromGitHubArtifact(ctx, Config)`, `engine.IsKnownVulnerable(eco, pkg) bool`, `engine.Close()`. Refresh in background goroutine with default interval. |
-| 13 | **Bundle format**: single tarball | `manifest.json` + per-shard `<shard>/fst.bin` + per-shard `<shard>/advisories.{pb,json.gz}`. ~3-5 MB total for npm. |
-| 14 | **Bootstrap behavior**: fail-fast in `Open()` | Returns error if no artifact found; caller decides fallback (crash, alternative engine, etc.). |
-| 15 | **WF2 failure mode**: exit 1, do **not** overwrite artifact | Previous artifact stays valid. WF1 weekly is reset. |
-| 16 | **act + Makefile**: a Makefile with `act-*` targets | Targets: `act-check`, `act-install`, `act-build-fst`, `act-delta-fst`, `act-ram-compare`. |
-| 17 | **README**: top-down rewrite | Hook → Bench table → Use → Worker → Reproduce. Replaces current bloom-led README. Bloom history moves to footnote or `docs/legacy-bloom.md`. |
-| 18 | **README bench table**: single-shard comparative (bloom vs FST vs alternatives) | Tells the "why FST" story. Reproduces via `make ram-compare`. |
+| 2 | **FST content**: `(pkg_name, version)` composite keys | This is the question callers actually ask. Composite key `pkg\x00version` keeps all versions of a package contiguous in FST order, preserves deterministic answers, and removes the need for a separate version-range layer at lookup time. |
+| 3 | **Source of `(pkg, version)` pairs**: OSV `affected[].versions[]` explicit list | OSV ships an enumerated `versions` array per advisory for some ecosystems. The worker materializes those into discrete FST keys. Range-only advisories with no enumerated list → recorded in `manifest.json` `skipped_ranges` and counted; resolving them against a registry version index is phase 2. **Measured coverage (npm, 2026-05-28)**: only 17,128 of 221,711 OSV-npm `affected[]` entries (7.7%) ship an enumerated `versions[]`; the other 204,583 (92.3%) are range-only and out of POC scope. The POC's lookup contract is therefore "exact match against an enumerated OSV version" — callers must understand this is partial coverage until phase 2. |
+| 4 | **Delta apply**: **LSM** — vellum FST (immutable base) + secondary (mutable) | User requirement: "atualização incremental sem rebuild a cada tick". Same composite keys flow through the secondary. |
+| 5 | **Secondary structure**: TBD via dedicated benchmark | See [Phase 2.1](#phase-21-bench-secondary-lsm-structures). User explicitly asked for empirical decision, not handwaved. Bench operates on the same composite-key workload. |
+| 6 | **Storage**: GitHub Actions artifacts (both state AND public dump) | User chose "Tudo em GHA artifact" knowingly of the GH-token / 90-day-retention tradeoffs. |
+| 7 | **Repo**: same repo (`NSXBet/fastvuln`) | Less repo overhead. Artifacts attached to runs in the same repo. |
+| 8 | **Ecosystems**: configurable input on workflow, default `npm` | Generic worker, focused POC default. |
+| 9 | **Mode**: worker mode only (lib consumes pre-built bundle) | Avoids OSV bandwidth bottleneck (~100 GB/3 months/pod in lib-mode). Lib-mode auto-poll = phase 2. |
+| 10 | **Cron**: WF1 weekly (`0 3 * * 0`) + manual; WF2 hourly (`0 * * * *`) | WF1 = full reset/safety net. WF2 = near-real-time delta. |
+| 11 | **Compaction trigger**: threshold-based, default 10 000 keys in secondary | Composite keys are denser than name-only (multiple versions per pkg) so threshold is raised vs. name-only design. Configurable via flag. |
+| 12 | **Tombstones**: ignore in POC | OSV rarely removes advisories. WF1 weekly reset handles state drift. |
+| 13 | **API surface**: minimal — 3 functions | `OpenFromGitHubArtifact(ctx, Config)`, `engine.IsKnownVulnerable(shard, pkg, version) bool`, `engine.Close()`. Refresh in background goroutine with default interval. |
+| 14 | **Bundle format**: single tarball | `manifest.json` + per-shard `<shard>/fst.bin` + per-shard `<shard>/advisories.{pb,json.gz}`. Sized by `(pkg, version)` cardinality. **Measured (npm, 2026-05-28)**: 34,539 unique pairs → 0.38 MB FST serialized / 0.76 MB heap. Far smaller than initially estimated because 92.3% of OSV-npm advisories are range-only and therefore skipped (see decision #3). |
+| 15 | **Bootstrap behavior**: fail-fast in `Open()` | Returns error if no artifact found; caller decides fallback (crash, alternative engine, etc.). |
+| 16 | **WF2 failure mode**: exit 1, do **not** overwrite artifact | Previous artifact stays valid. WF1 weekly is reset. |
+| 17 | **act + Makefile**: a Makefile with `act-*` targets | Targets: `act-check`, `act-install`, `act-build-fst`, `act-delta-fst`, `act-ram-compare`. |
+| 18 | **README**: top-down rewrite | Hook → Bench table → Use → Worker → Reproduce. Replaces current bloom-led README. Bloom history moves to footnote or `docs/legacy-bloom.md`. |
+| 19 | **README bench table**: single-shard comparative on `(pkg, version)` workload | Tells the "why FST" story under the actual workload callers care about. Reproduces via `make ram-compare`. |
+| 20 | **Composite-key encoding**: `pkg + 0x00 + version` (NUL separator) | NUL byte never appears in valid package names or SemVer versions across OSV ecosystems. Sorts versions contiguously per package, enabling future range iteration without schema change. |
 
 ---
 
@@ -52,9 +65,10 @@ consistent with the locked decisions above:
 
 - **Secondary LSM structure**: bench-driven in Phase 2.1.
 - **Exact `manifest.json` schema**: follow existing `filter/snapshot.go` conventions (magic bytes + version + CRC32C trailer).
-- **Exact Go signatures**: write per decision #12.
+- **Exact Go signatures**: write per decision #13.
 - **Snapshot format version magic bytes**: use `"FVFST01"` or similar 8-byte magic.
 - **Goroutine refresh cadence default**: 5 minutes (configurable via Config).
+- **Version normalization**: SemVer-ish normalization (strip leading `v`, lowercase) is **out** of POC — feed OSV `versions[]` strings as-is. If normalization is needed, it must happen identically on builder and lookup side; deferred until a real mismatch shows up.
 
 ---
 
@@ -71,9 +85,12 @@ consistent with the locked decisions above:
 ### Phase 1 — README & bench-table foundation
 
 Goal: make sure benchmark numbers cited in README come from running code,
-not hand-typed.
+not hand-typed, AND reflect the `(pkg, version)` workload — not just names.
 
-- [ ] Add `make ram-compare` to a verifiable target that writes both `bench/RAMCOMPARE.md` and `bench/ramcompare-npm.json`. (Already exists — confirm.)
+- [ ] Update `bench/cmd/ramcompare/main.go` (or add a new mode) to load
+  `(pkg, version)` pairs from OSV `affected[].versions[]` and feed those as
+  the key universe for every backend (bloom / FST / sorted slice / map / raw JSON).
+- [ ] Add `make ram-compare` to a verifiable target that writes both `bench/RAMCOMPARE.md` and `bench/ramcompare-npm.json` reflecting the composite-key workload.
 - [ ] Confirm `bench/RAMCOMPARE.md` table can be embedded as-is into the new README via a small script (`scripts/embed-bench-table.sh` extracts the markdown table and substitutes between `<!-- BENCH_TABLE_START -->` / `<!-- BENCH_TABLE_END -->` markers in README).
 - [ ] Write the top-down README structure (see [Phase 6](#phase-6--docs)).
 
@@ -83,8 +100,8 @@ not hand-typed.
 
 **Deliverable:** `bench/cmd/lsmsecondary/main.go` + `bench/LSM-SECONDARY.md`.
 
-Candidates to bench (all measured on real npm pkg names sampled from
-`$BENCH_CACHE/npm/extracted/`):
+Candidates to bench (all measured on real npm `(pkg, version)` composite keys
+sampled from `$BENCH_CACHE/npm/extracted/`, encoded as `pkg\x00version`):
 
 | Mode | Stdlib only? | Notes |
 |---|:-:|---|
@@ -94,13 +111,16 @@ Candidates to bench (all measured on real npm pkg names sampled from
 | `art` | ❌ (dep) | `github.com/plar/go-adaptive-radix-tree` |
 | `btree` | ❌ (dep) | `github.com/google/btree` |
 
-Sizes to measure: 100, 1 000, 10 000, 100 000 (last one for upper-bound sanity).
+Sizes to measure: 100, 1 000, 10 000, 100 000 composite keys (last one for
+upper-bound sanity — represents a worst-case version-heavy ecosystem under
+heavy delta load).
 
 Metrics per (mode, size):
-- Insert ns/op (insert N keys from scratch)
-- Lookup-hit ns/op
-- Lookup-miss ns/op
-- Ordered iteration total time (extract all keys sorted)
+- Insert ns/op (insert N composite keys from scratch)
+- Lookup-hit ns/op (exact `pkg\x00version` match)
+- Lookup-miss ns/op (random non-existent composite key)
+- Ordered iteration total time (extract all keys sorted — should yield
+  versions contiguous per package)
 - HeapAlloc with N keys live (subprocess-isolated, KeepAlive pattern from
   `bench/cmd/ramcompare/main.go`)
 
@@ -124,8 +144,8 @@ Document the choice in `bench/LSM-SECONDARY.md` with the winning row highlighted
 package fst
 
 type Engine struct {
-    // base FST per shard (vellum)
-    // secondary (chosen in 2.1) per shard
+    // base FST per shard (vellum), keys = pkg + 0x00 + version
+    // secondary (chosen in 2.1) per shard, same key shape
     // RCU pointer for hot-swap during compaction
     // refresh goroutine + cancel
 }
@@ -143,17 +163,31 @@ type Config struct {
 // cannot be fetched.
 func OpenFromGitHubArtifact(ctx context.Context, cfg Config) (*Engine, error)
 
-// IsKnownVulnerable returns true iff `pkg` is in the deterministic vuln set
-// for `eco`. Zero false positives.
-func (e *Engine) IsKnownVulnerable(eco, pkg string) bool
+// IsKnownVulnerable returns true iff the exact (pkg, version) pair is in the
+// deterministic vuln set for `shard`. Zero false positives.
+func (e *Engine) IsKnownVulnerable(shard, pkg, version string) bool
 
 func (e *Engine) Close() error
 ```
 
+**Composite key construction** (single helper, used by both builder and lookup —
+identical bytes on both sides is mandatory):
+
+```go
+func compositeKey(pkg, version string) []byte {
+    b := make([]byte, 0, len(pkg)+1+len(version))
+    b = append(b, pkg...)
+    b = append(b, 0x00)
+    b = append(b, version...)
+    return b
+}
+```
+
 **Internal lookup pipeline** (per query):
 ```
-secondary[pkg] ? → true
-fst.Get(pkg) ? → true
+key := compositeKey(pkg, version)
+secondary[key] ? → true
+fst.Get(key) ? → true
 else → false
 ```
 
@@ -174,6 +208,13 @@ every cfg.RefreshInterval:
 ```
 fastvuln-fst build-full --ecosystems=npm --out=bundle.tar.gz
   - Download <ecosystem>/all.zip per shard
+  - For each advisory, for each affected[]:
+      - pkg := affected[].package.name
+      - For each v in affected[].versions[]:
+          emit compositeKey(pkg, v)
+      - If affected[].versions is empty but ranges are present:
+          increment manifest.skipped_ranges counter, log advisory ID
+  - Sort+dedupe composite keys (vellum requires sorted input)
   - Build FST + advisories cache
   - Write tarball
 
@@ -182,6 +223,8 @@ fastvuln-fst apply-delta --ecosystems=npm --in=bundle.tar.gz --out=new-bundle.ta
   - Fetch modified_id.csv
   - Diff vs cursor in manifest
   - Fetch changed advisories (only those after cursor)
+  - For each changed advisory, expand to (pkg, version) composite keys
+    (same logic as build-full)
   - Insert into secondary (using the chosen LSM struct)
   - If secondary.Size() > threshold → compact (merge base + secondary into new FST, clear secondary)
   - Write new tarball with updated cursor
@@ -200,16 +243,18 @@ fastvuln-fst apply-delta --ecosystems=npm --in=bundle.tar.gz --out=new-bundle.ta
     "shard_meta": {
       "npm": {
         "advisory_count": 219720,
+        "pkg_version_pairs": 1842331,
+        "skipped_ranges": 142,
         "fst_sha256": "...",
-        "fst_size_bytes": 5242880,
+        "fst_size_bytes": 12582912,
         "secondary_entries": 47
       }
     }
   }
   ```
 - Per-shard layout inside the tarball:
-  - `<shard>/fst.bin` — vellum bytes
-  - `<shard>/advisories.json.gz` — gzipped JSON map `{advisory_id: [pkg, ...]}`
+  - `<shard>/fst.bin` — vellum bytes, keys are `pkg\x00version`
+  - `<shard>/advisories.json.gz` — gzipped JSON map `{advisory_id: [{pkg, version}, ...]}`
   - `<shard>/secondary.json` — pending deltas not yet compacted (small)
 - Verify `fst_sha256` on load; reject if mismatch.
 
@@ -358,9 +403,16 @@ func main() {
     }
     defer engine.Close()
 
-    for _, pkg := range []string{"lodash", "definitely-not-a-real-pkg-xyz123"} {
-        vuln := engine.IsKnownVulnerable("npm", pkg)
-        fmt.Printf("%-40s vulnerable=%v\n", pkg, vuln)
+    cases := []struct {
+        pkg, version string
+    }{
+        {"lodash", "4.17.20"},      // known-vulnerable in OSV
+        {"lodash", "4.17.21"},      // patched version — should be false
+        {"definitely-not-a-real-pkg-xyz123", "1.0.0"},
+    }
+    for _, c := range cases {
+        vuln := engine.IsKnownVulnerable("npm", c.pkg, c.version)
+        fmt.Printf("%-40s @ %-12s vulnerable=%v\n", c.pkg, c.version, vuln)
     }
 }
 ```
@@ -379,11 +431,18 @@ run-fst-consumer:
 `internal/fst/engine_property_test.go`:
 
 ```
-Given: N random package names (sampled from real npm names + synthetic)
-Build FST from N names
-For every name in N: assert IsKnownVulnerable("npm", name) == true
-For 1000 random non-N names: assert IsKnownVulnerable("npm", name) == false
+Given: N random (pkg, version) pairs (sampled from real npm OSV data +
+       synthetic versions)
+Build FST from N composite keys
+For every (pkg, version) in N: assert IsKnownVulnerable("npm", pkg, version) == true
+For 1000 random (pkg, version) NOT in N: assert == false
+For each pkg in N: assert at least one NON-listed version of that pkg returns
+                   false (proves the engine distinguishes versions, not just
+                   package names)
 ```
+
+The third assertion is the load-bearing test for decision #2 — without it the
+engine could collapse to name-only behavior and the test would still pass.
 
 Run as part of `make test`.
 
@@ -392,22 +451,29 @@ Run as part of `make test`.
 `internal/fst/delta_test.go`:
 
 ```
-Given: base set of N names, delta set of M new names
+Given: base set of N (pkg, version) pairs, delta set of M new pairs
+       (mix of new packages AND new versions of existing packages)
 A := build FST from (N ∪ M) from scratch
 B := build FST from N, apply M as deltas via secondary, compact
-Assert: A.Shards() == B.Shards() AND for every name in (N ∪ M),
-        A.IsKnownVulnerable(name) == B.IsKnownVulnerable(name) == true
+Assert: A.Shards() == B.Shards()
+        For every (pkg, version) in (N ∪ M):
+            A.IsKnownVulnerable(...) == B.IsKnownVulnerable(...) == true
+        For every (pkg, version) NOT in (N ∪ M):
+            A.IsKnownVulnerable(...) == B.IsKnownVulnerable(...) == false
 ```
 
-This proves the LSM apply path produces equivalent state to a clean rebuild.
+This proves the LSM apply path produces equivalent state to a clean rebuild,
+and that adding a new version to an existing package via delta works the same
+as a full rebuild.
 
 #### 5.3 — `act` integration smoke test
 
 `scripts/test-act-build-fst.sh`:
 1. `make act-build-fst`
 2. Find the bundle.tar.gz produced
-3. Unpack, verify `manifest.json` exists, `npm/fst.bin` is non-empty
-4. Run `examples/fst-consumer` against it (offline path: read bundle from local path) and check that `lodash` returns vulnerable=true
+3. Unpack, verify `manifest.json` exists, `npm/fst.bin` is non-empty,
+   `pkg_version_pairs > advisory_count` (sanity: expansion happened)
+4. Run `examples/fst-consumer` against it (offline path: read bundle from local path) and check that a known-vulnerable `(pkg, version)` returns true and its patched sibling returns false.
 
 ### Phase 6 — Docs
 
@@ -418,19 +484,34 @@ New top-level `README.md` structure:
 ```markdown
 # fastvuln
 
-Deterministic vulnerability lookup in **2.46 MB** of RAM.
+Deterministic `(package, version) → vulnerable?` lookup, served from a few MB of RAM.
+
+## Why
+
+Bloom filters answer "is this package name in any advisory?" — but callers
+actually need to know whether the **specific version** they're about to install
+is affected. fastvuln-FST encodes `(package, version)` pairs directly, so the
+answer is final: no false positives, no separate range-resolution step.
 
 ## Benchmarks
 
 <!-- BENCH_TABLE_START -->
-| Mode | Entries | HeapAlloc | Serialized | Deterministic? |
+| Mode | (pkg,version) keys | HeapAlloc | Serialized | Deterministic? |
 |---|---:|---:|---:|:-:|
-| bloom (probabilistic) | 216k | 0.63 MB | 0.37 MB | no (0.1% FP) |
-| **FST (vellum)** | 216k | 4.26 MB | **2.46 MB** | **yes** |
-| sorted slice | 216k | 8.74 MB | — | yes |
-| map[string] | 216k | 12.51 MB | — | yes |
-| raw JSON | 220k | 357 MB | — | yes |
+| bloom (probabilistic) | 34,539 | 0.32 MB | 0.06 MB | no (0.1% FP) |
+| **FST (vellum)** | 34,539 | **0.76 MB** | **0.38 MB** | **yes** |
+| front-coded | 34,539 | 0.78 MB | 0.48 MB | yes |
+| blob+offsets | 34,539 | 1.39 MB | 0.99 MB | yes |
+| sorted slice | 34,539 | 1.80 MB | — | yes |
+| map[string] | 34,539 | 2.93 MB | — | yes |
+| raw JSON (all records) | 219,742 | 356.92 MB | — | yes |
 <!-- BENCH_TABLE_END -->
+
+> Numbers are measured on npm @ 2026-05-28. `make ram-compare` regenerates this table
+> against current OSV data and the script in Phase 6.3 substitutes it in.
+> Coverage: only OSV `affected[]` entries with an enumerated `versions[]` are
+> materialized (17,128 of 221,711 npm entries; 92.3% are range-only and out of
+> POC scope — see decision #3).
 
 Reproduce: `make ram-compare`. See [bench/RAMCOMPARE-ALL.md](bench/RAMCOMPARE-ALL.md) for all 44 OSV ecosystems.
 
@@ -443,15 +524,17 @@ engine, _ := fst.OpenFromGitHubArtifact(ctx, fst.Config{
     Shards: []string{"npm"},
 })
 defer engine.Close()
-if engine.IsKnownVulnerable("npm", "lodash") { ... }
+if engine.IsKnownVulnerable("npm", "lodash", "4.17.20") { ... }
 ```
 
 ## Run your own worker
 
 Two GitHub Actions handle the data:
 
-- **`build-fst-full`** — full rebuild from OSV ZIP. Runs weekly + manual.
-- **`build-fst-delta`** — incremental from `modified_id.csv`. Runs hourly.
+- **`build-fst-full`** — full rebuild from OSV ZIP. Expands `affected[].versions[]`
+  into `(pkg, version)` keys. Runs weekly + manual.
+- **`build-fst-delta`** — incremental from `modified_id.csv`. Same expansion
+  logic. Runs hourly.
 
 Both publish to the same GHA artifact `fastvuln-fst-bundle`. Test locally:
 
@@ -463,7 +546,7 @@ make act-delta-fst    # runs WF2 via act
 ## Reproduce benchmarks
 
 ```bash
-make ram-compare          # bloom vs FST (single shard, ~2 min)
+make ram-compare          # bloom vs FST on (pkg,version) workload (~2 min)
 make ram-compare-all      # all 44 OSV ecosystems (~15 min first time)
 make lsm-bench            # secondary LSM structure comparison
 ```
@@ -474,7 +557,9 @@ See [bench/DESIGN.md](bench/DESIGN.md) for the design rationale, [bench/DEPLOY.m
 
 ## Legacy bloom-based engine
 
-The original bloom-filter engine is preserved at `filter/`. It still works; the FST engine is the recommended default for new deployments. See [docs/legacy-bloom.md](docs/legacy-bloom.md) for migration notes.
+The original bloom-filter engine is preserved at `filter/`. It answered the
+name-only question; the FST engine answers the `(name, version)` question and
+is the recommended default for new deployments. See [docs/legacy-bloom.md](docs/legacy-bloom.md) for migration notes.
 ```
 
 #### 6.2 — Move bloom-era README content
@@ -508,16 +593,16 @@ readme-bench-table: ram-compare
 
 The POC is **done** when **all four** of these pass:
 
-1. **WF1 builds + uploads artifact.** `make act-build-fst` runs end-to-end locally, producing a `bundle.tar.gz` with valid `manifest.json` + non-empty `npm/fst.bin`. Same target succeeds when triggered via `gh workflow run build-fst.yml`.
+1. **WF1 builds + uploads artifact.** `make act-build-fst` runs end-to-end locally, producing a `bundle.tar.gz` with valid `manifest.json` (including `pkg_version_pairs > advisory_count`) + non-empty `npm/fst.bin`. Same target succeeds when triggered via `gh workflow run build-fst.yml`.
 
-2. **WF2 applies delta + uploads new artifact.** `make act-delta-fst` runs locally, downloads the previous bundle, applies `modified_id.csv` deltas, writes a new bundle with an updated cursor in the manifest. Same in GHA via `gh workflow run`.
+2. **WF2 applies delta + uploads new artifact.** `make act-delta-fst` runs locally, downloads the previous bundle, applies `modified_id.csv` deltas (expanding new versions), writes a new bundle with an updated cursor and increased `pkg_version_pairs` in the manifest. Same in GHA via `gh workflow run`.
 
 3. **Lib consumer example + bench reproduce.**
-   - `make run-fst-consumer` downloads the artifact via `gh` API and prints `lodash → vulnerable=true`, `definitely-not-a-real-pkg-xyz123 → vulnerable=false`.
-   - `make ram-compare` produces a `bench/RAMCOMPARE.md` whose table matches what's embedded in `README.md` (via `make readme-bench-table`).
+   - `make run-fst-consumer` downloads the artifact via `gh` API and prints, at minimum, one `(pkg, version) → vulnerable=true` for a known-bad pair and one `(pkg, version) → vulnerable=false` for the patched sibling of that same package.
+   - `make ram-compare` produces a `bench/RAMCOMPARE.md` (composite-key workload) whose table matches what's embedded in `README.md` (via `make readme-bench-table`).
 
 4. **Correctness tests pass.**
-   - `make test` includes the property test (Phase 5.1) and round-trip delta test (Phase 5.2). Both pass.
+   - `make test` includes the property test (Phase 5.1, with the version-distinguishing assertion) and round-trip delta test (Phase 5.2). Both pass.
    - `bash scripts/test-act-build-fst.sh` exits 0.
 
 ---
@@ -529,7 +614,8 @@ The POC is **done** when **all four** of these pass:
 internal/fst/
   engine.go              # the public Engine + Config + lookup pipeline
   bundle.go              # tarball pack/unpack, manifest schema
-  builder.go             # FST construction from advisories
+  builder.go             # FST construction from advisories, composite keys
+  key.go                 # compositeKey(pkg, version) helper (single source of truth)
   delta.go               # apply-delta logic, secondary update, compaction
   engine_test.go         # unit tests
   engine_property_test.go
@@ -566,6 +652,7 @@ docs/
 README.md                # full rewrite per Phase 6.1
 Makefile                 # add act-*, lsm-bench, readme-bench-table, run-fst-consumer
 go.mod / go.sum          # add chosen secondary lib if non-stdlib + bench libs
+bench/cmd/ramcompare/    # extend to drive (pkg, version) workload
 ```
 
 ### Untouched
@@ -584,7 +671,7 @@ cmd/fastvuln/            # bloom CLI — left alone
 
 - [`bench/DESIGN.md`](DESIGN.md) — design rationale for the FST + LSM choice.
 - [`bench/DEPLOY.md`](DEPLOY.md) — broader deployment model (orc / snapshot store / refresh).
-- [`bench/RAMCOMPARE.md`](RAMCOMPARE.md) — single-shard bench (npm).
+- [`bench/RAMCOMPARE.md`](RAMCOMPARE.md) — single-shard bench (npm, `(pkg, version)` workload).
 - [`bench/RAMCOMPARE-ALL.md`](RAMCOMPARE-ALL.md) — all 44 OSV ecosystems combined.
 - [`filter/snapshot.go`](../filter/snapshot.go) — existing magic-bytes + CRC32C convention to follow.
 - [`filter/filter.go`](../filter/filter.go) — existing `atomic.Pointer` RCU swap pattern to reuse.
@@ -593,10 +680,12 @@ cmd/fastvuln/            # bloom CLI — left alone
 
 ## Out of scope (explicit non-goals)
 
-- **Version-range layer** (packed u64 ranges to answer `IsVulnerable(pkg, version)`). Phase 2 of FST work.
+- **Range-only advisories without an enumerated `versions[]` list.** Resolving these requires a per-ecosystem registry version index (npm registry, PyPI simple index, etc.) to materialize the range into discrete versions. POC counts these in `manifest.skipped_ranges` and moves on. Phase 2 work.
+- **Version normalization (SemVer canonicalization, `v`-prefix stripping, etc.).** Lookups must pass the exact string OSV uses. If callers normalize, the same normalizer must be applied on both sides — deferred until a concrete mismatch is observed.
 - **Library auto-poll mode** (lib hits OSV directly without worker). Phase 2 — current POC is worker-mode only.
 - **Public CDN distribution via GH Releases.** User chose GHA artifacts. Releases path can be added later.
 - **Replacing bloom in the existing public API surface.** New subpackage, parallel path.
 - **Sigstore signing / cosign / supply-chain hardening.** Future work.
 - **Multi-tenant snapshot stores.** Future work.
 - **Tombstone handling for retracted advisories.** WF1 weekly reset covers this implicitly.
+- **Range queries (`AllVulnerableVersionsOf(pkg)`).** The composite-key layout makes this trivial to add later (FST prefix iteration on `pkg\x00`) without a schema change, but the POC ships only exact-match lookup.
