@@ -187,8 +187,16 @@ clients can fetch a contiguous run in any order and replay in cursor order.
 5. start refresh goroutine
 ```
 
-Cold-start time budget: ~2 s for 10 shards (~50 MB total over CDN) +
-sub-50 ms per mmap + ~50 ms per delta apply.
+Cold-start budget (measured ground truth from `bench/RAMCOMPARE-ALL.md`):
+
+- Full snapshot serialized size, **every OSV ecosystem combined: 3.26 MB**
+  (npm alone is 2.46 MB — the long tail of 43 other shards adds ~0.8 MB total).
+- Download over a CDN: < 1 s.
+- mmap + CRC verify: < 50 ms per shard, so < 2.2 s worst case for 44 shards.
+- Delta apply (typical 50 ops): < 50 ms.
+
+End-to-end cold start: **~2-3 s wall** for a pod that wants every OSV
+ecosystem. A pod scoped to just `npm,PyPI,Maven,Go` is sub-second.
 
 ### 4.2 Steady-state refresh
 
@@ -367,15 +375,32 @@ Phased so each step is independently shippable.
 
 ## 8. Cost envelope summary
 
+Numbers grounded in `bench/RAMCOMPARE-ALL.md`.
+
 | Actor | Bandwidth | RAM | CPU |
 |---|---|---|---|
-| Orc (per tick, all shards) | ~50 MB pull + ~50 MB push every 24h; ~110 KB / 5min deltas | ~50 MB peak during full rebuild | ~5 s wall |
-| Pod cold start | ~50 MB pull (one-time) | per `bench/RAMCOMPARE-ALL.md` | <2 s wall |
-| Pod steady state | ~5–10 MB / day | flat | negligible |
+| Orc, full rebuild (every 24h) | ~7 GB raw OSV pull + ~3 MB snapshot push | ~50 MB peak | ~30 s wall |
+| Orc, delta tick (every 5 min) | ~10 KB modified_id.csv + ~50 changed advisories | < 5 MB | < 1 s |
+| Pod cold start | **~3 MB total snapshot pull** (all 44 shards) | **5.41 MB heap** (measured) | < 3 s wall |
+| Pod steady state | ~5-10 MB / day (manifest polls + deltas) | flat at 5.41 MB | negligible |
 
 The cost moves from "every pod pulls and parses OSV" to "one orc parses, every
-pod consumes a pre-baked binary." For deployments with more than a handful of
-pods, the savings dominate immediately.
+pod consumes a 3 MB pre-baked file." For deployments with more than a handful
+of pods, the savings dominate immediately.
+
+### What about the simpler "full-only" mode?
+
+For a v1 MVP it's tempting to skip deltas: orc rebuilds the full every N
+minutes, pods pull whenever the manifest sha256 changes. The bench says the
+full is **~3 MB serialized for all shards**, so:
+
+- Worst case (npm gets a new advisory every 5 min): 12 full-pulls/hour ×
+  3 MB = 36 MB/hour/pod = **~860 MB/day/pod**. Workable but high.
+- Realistic case (1-3 advisory changes/hour upstream): 1-3 full-pulls/hour ×
+  3 MB = 3-9 MB/hour/pod = **~70-200 MB/day/pod**. Defensible for small fleets.
+
+Deltas drop steady-state bandwidth by ~10×. Recommended once the v1 ships and
+proves the pipeline; full-only is a perfectly valid first cut.
 
 ---
 
@@ -385,7 +410,7 @@ pods, the savings dominate immediately.
    (e.g. `NSXBet/fastvuln-snapshots`) — cleanest separation, public artifacts
    stay out of the code repo. Recommended.
 2. **How many full snapshots to retain?** Default 3 (current + 2 previous, for
-   rollback). Each is ~50 MB, ~150 MB total in the store.
+   rollback). Each is ~3 MB, ~9 MB total in the store.
 3. **What if OSV itself is down?** Orc tick is a no-op; pods keep last-known
    good. Already handled by the failure model.
 4. **Multi-tenancy** — should the snapshot store be partitionable by org

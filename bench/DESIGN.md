@@ -1,24 +1,35 @@
 # Compact deterministic in-memory layout for OSV — design doc
 
-Companion to `bench/RAMCOMPARE.md` (the auto-generated table from
-`make ram-compare`). This doc holds the **design synthesis** behind those
-numbers: which structures we evaluated, why, and the recommended end-to-end
-layered design with incremental refresh.
+Design synthesis behind the layered FST + packed-ranges vuln-lookup engine.
+Numbers cited here are reproduced by `make ram-compare` (single-shard, fast
+iteration) and `make ram-compare-all` (every OSV ecosystem, realistic prod).
 
-> Hand-maintained — `make ram-compare` does **not** overwrite this file.
+Related docs:
+- [`bench/RAMCOMPARE.md`](RAMCOMPARE.md) — auto-generated single-shard table.
+- [`bench/RAMCOMPARE-ALL.md`](RAMCOMPARE-ALL.md) — auto-generated per-shard breakdown + realistic combined footprint.
+- [`bench/DEPLOY.md`](DEPLOY.md) — production deployment proposal (orc + snapshot store + refresh protocol).
+
+> Hand-maintained — neither `make ram-compare*` target overwrites this file.
 
 ---
 
 ## TL;DR
 
+All numbers measured, not estimated. Bench: `make ram-compare-all`.
+
 | | Today (bloom) | Proposed (FST + packed ranges) |
 |---|---|---|
-| RAM per shard | 0.6 MB | **~5 MB mmap'd** (< 100 KB Go heap) |
+| RAM, **npm shard** (the heaviest) | 0.63 MB heap | **4.26 MB heap, 2.46 MB serialized** |
+| RAM, **all 44 OSV ecosystems** in one process | ~1-2 MB | **5.41 MB heap, 3.26 MB serialized** |
 | Deterministic? | **no** (0.1% FP) | **yes** (zero FP) |
-| Answers "is `pkg@ver` vuln?" | no — names only | **yes** |
+| Answers "is `pkg@ver` vuln?" | no — names only | **yes** (with the range layer) |
 | Lookup | O(1) hash | O(\|pkg\|) FST walk + O(log r) range bsearch ≈ sub-µs |
-| All 10 ecosystems | ~6 MB | **~35-40 MB mmap'd**, < 2 MB heap |
 | Incremental refresh | rebuild | LSM-style: base + delta + compact (~110 KB / refresh) |
+
+Critical insight: **adding 43 small shards to npm costs only ~1 MB extra heap.**
+npm (216k vuln pkgs) dominates by 1.5 orders of magnitude over the next-heaviest
+shard (Red Hat, 22k). A pod that loads every OSV ecosystem deterministically
+runs in ~5 MB of Go heap.
 
 ## 1. Goal
 
@@ -88,7 +99,9 @@ Corpus facts (~212k ranges on npm):
 │  DELTA_LOG (opt.)   var.    append-only since last compaction       │
 │  TRAILER            40 B    CRC32C(everything above)                │
 └─────────────────────────────────────────────────────────────────────┘
-Per shard: ~5-6 MB mmap'd. Go heap: < 100 KB (FST internal cache only).
+Per shard, npm-sized: ~5-6 MB mmap'd. Per-shard for the long tail (e.g.
+Red Hat at 22k pkgs): ~0.5 MB. Go heap when 44 shards loaded together:
+5.41 MB measured (see RAMCOMPARE-ALL.md), serialized 3.26 MB.
 ```
 
 Key choices defended below.
@@ -205,17 +218,27 @@ For byte-identical snapshots across runs:
 
 ### Locally
 ```bash
-make ram-compare                                # full run, writes bench/RAMCOMPARE.md
-go run ./bench/cmd/ramcompare -mode fst         # single mode, faster iteration
-RAMCOMPARE_ECO=PyPI make ram-compare            # different ecosystem
+# Single shard, every layout — fast iteration (~2 min)
+make ram-compare                               # writes bench/RAMCOMPARE.md
+
+# All 44 OSV ecosystems + realistic combined footprint (~15 min first time)
+make ram-compare-all                           # writes bench/RAMCOMPARE-ALL.md
+
+# Single mode, single shard
+go run ./bench/cmd/ramcompare -mode fst -ecosystem npm
+
+# Pick a different shard
+RAMCOMPARE_ECO=PyPI make ram-compare
 ```
 
-OSV dump is cached in `$BENCH_CACHE` (default `$TMPDIR/fastvuln-ramcompare-cache`).
+OSV dumps are cached under `$BENCH_CACHE` (default
+`$TMPDIR/fastvuln-ramcompare-cache`). First run downloads ~7 GB total across
+every ecosystem; subsequent runs reuse the cache.
 
 ### In CI
 `.github/workflows/ram-compare.yml` runs weekly + on-demand
-(`gh workflow run ram-compare`), publishes `bench/RAMCOMPARE.md` and JSON as
-artifacts, and pastes the table into the job summary.
+(`gh workflow run ram-compare`), publishes the markdown + JSON as artifacts,
+and pastes the table into the job summary.
 
 ## 7. Next steps
 
