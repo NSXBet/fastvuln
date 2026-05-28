@@ -120,8 +120,12 @@ mix.
 
 Two GitHub Actions handle the data:
 
-- **`build-fst-full`** — full rebuild from OSV ZIP. Weekly + manual.
-- **`build-fst-delta`** — incremental from `modified_id.csv`. Hourly.
+- **`build-fst-full`** — full rebuild from OSV ZIP. Weekly (Sun 03:00 UTC) + manual.
+- **`build-fst-delta`** — incremental from `modified_id.csv`, runs every 10
+  minutes. If OSV reports no changes since the last cursor, the run is a
+  no-op: the previous bundle stays current and no new artifact is uploaded.
+  Each run posts a friendly markdown summary into the GitHub Actions step
+  summary (per-shard counts, before/after cursor, applied vs no-op).
 
 Both publish to artifact `fastvuln-fst-bundle`. Test locally:
 
@@ -129,6 +133,10 @@ Both publish to artifact `fastvuln-fst-bundle`. Test locally:
 make act-build-fst    # runs WF1 via act
 make act-delta-fst    # runs WF2 via act
 ```
+
+> Bootstrap order: trigger `build-fst-full` once first (manual
+> `workflow_dispatch`) — the delta job needs a prior artifact to apply
+> against. After that the schedule does the rest.
 
 ## Legacy bloom-based engine
 

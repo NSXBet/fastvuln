@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,6 +15,114 @@ import (
 	"github.com/NSXBet/fastvuln/internal/pkg/osvhttp"
 	"github.com/NSXBet/fastvuln/osvfetch"
 )
+
+// runSummary is the JSON shape written by --summary; the same data feeds the
+// human-readable markdown written by --markdown. Workflows read it to decide
+// whether to upload the new bundle and to render the GH Actions step summary.
+type runSummary struct {
+	Operation    string         `json:"operation"`
+	StartedAt    time.Time      `json:"started_at"`
+	FinishedAt   time.Time      `json:"finished_at"`
+	CursorBefore string         `json:"cursor_before,omitempty"`
+	CursorAfter  string         `json:"cursor_after,omitempty"`
+	AnyChanges   bool           `json:"any_changes"`
+	Shards       []shardSummary `json:"shards"`
+	BundlePath   string         `json:"bundle_path,omitempty"`
+}
+
+type shardSummary struct {
+	Name              string `json:"name"`
+	DeltaAdvisoryIDs  int    `json:"delta_advisory_ids"`
+	ModifiedRanges    int    `json:"modified_ranges"`
+	AdvisoriesAfter   int    `json:"advisories_after,omitempty"`
+	RangesAfter       int    `json:"ranges_after,omitempty"`
+	PkgsAfter         int    `json:"pkgs_after,omitempty"`
+	Status            string `json:"status"` // "applied" | "noop" | "rebuilt" | "error"
+	Error             string `json:"error,omitempty"`
+}
+
+func writeSummary(s *runSummary, jsonPath, mdPath string) {
+	if jsonPath != "" {
+		body, _ := json.MarshalIndent(s, "", "  ")
+		if err := os.WriteFile(jsonPath, body, 0o644); err != nil {
+			slog.Warn("write summary json failed", "err", err)
+		}
+	}
+	if mdPath != "" {
+		if err := os.WriteFile(mdPath, renderSummaryMarkdown(s), 0o644); err != nil {
+			slog.Warn("write summary md failed", "err", err)
+		}
+	}
+}
+
+func renderSummaryMarkdown(s *runSummary) []byte {
+	var b strings.Builder
+	title := "fastvuln-fst — " + s.Operation
+	fmt.Fprintf(&b, "## %s\n\n", title)
+
+	switch {
+	case !s.AnyChanges && s.Operation == "apply-delta":
+		fmt.Fprintf(&b, "**Result:** no changes. Bundle was not regenerated.\n\n")
+	case s.AnyChanges:
+		fmt.Fprintf(&b, "**Result:** changes applied, bundle regenerated.\n\n")
+	default:
+		fmt.Fprintf(&b, "**Result:** bundle rebuilt.\n\n")
+	}
+
+	if s.CursorBefore != "" || s.CursorAfter != "" {
+		if s.CursorBefore == s.CursorAfter && s.CursorBefore != "" {
+			fmt.Fprintf(&b, "**Cursor:** `%s` (unchanged)\n\n", s.CursorBefore)
+		} else {
+			fmt.Fprintf(&b, "**Cursor:** `%s` → `%s`\n\n",
+				orDash(s.CursorBefore), orDash(s.CursorAfter))
+		}
+	}
+
+	fmt.Fprintln(&b, "| Shard | Status | Δ Advisories | Δ Ranges | Total advisories | Total ranges | Total pkgs |")
+	fmt.Fprintln(&b, "|---|---|---:|---:|---:|---:|---:|")
+	shards := append([]shardSummary(nil), s.Shards...)
+	sort.Slice(shards, func(i, j int) bool { return shards[i].Name < shards[j].Name })
+	for _, sh := range shards {
+		icon := statusIcon(sh.Status)
+		fmt.Fprintf(&b, "| `%s` | %s %s | %d | %d | %s | %s | %s |\n",
+			sh.Name, icon, sh.Status,
+			sh.DeltaAdvisoryIDs, sh.ModifiedRanges,
+			intOrDash(sh.AdvisoriesAfter), intOrDash(sh.RangesAfter), intOrDash(sh.PkgsAfter))
+	}
+
+	fmt.Fprintln(&b)
+	fmt.Fprintf(&b, "_Run took %s · finished at %s._\n",
+		s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond),
+		s.FinishedAt.UTC().Format(time.RFC3339))
+	return []byte(b.String())
+}
+
+func statusIcon(status string) string {
+	switch status {
+	case "applied", "rebuilt":
+		return "✅"
+	case "noop":
+		return "⚪"
+	case "error":
+		return "❌"
+	default:
+		return "•"
+	}
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
+func intOrDash(n int) string {
+	if n == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%d", n)
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -36,10 +145,18 @@ func runBuildFull(args []string) {
 	ecosystems := fs.String("ecosystems", "npm", "comma-separated ecosystem list")
 	out := fs.String("out", "bundle.tar.gz", "output bundle path")
 	baseURL := fs.String("base-url", "", "OSV base URL (empty = public)")
+	summaryJSON := fs.String("summary", "", "write a JSON run summary here")
+	summaryMD := fs.String("markdown", "", "write a markdown run summary here")
 	_ = fs.Parse(args)
 
 	ctx := context.Background()
 	shards := strings.Split(*ecosystems, ",")
+
+	summary := &runSummary{Operation: "build-full", StartedAt: time.Now()}
+	defer func() {
+		summary.FinishedAt = time.Now()
+		writeSummary(summary, *summaryJSON, *summaryMD)
+	}()
 
 	fetcher := &osvfetch.HTTPFetcher{BaseURL: *baseURL}
 	results := make([]*fst.BuildShardResult, 0, len(shards))
@@ -49,12 +166,14 @@ func runBuildFull(args []string) {
 		slog.Info("fetching zip", "shard", eco)
 		zipBytes, err := fetcher.FetchAllZip(ctx, eco)
 		if err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
 			slog.Error("fetch zip failed", "shard", eco, "err", err)
 			os.Exit(1)
 		}
 		slog.Info("building shard", "shard", eco, "zip_bytes", len(zipBytes))
 		result, err := fst.BuildShardFromZip(eco, zipBytes)
 		if err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
 			slog.Error("build shard failed", "shard", eco, "err", err)
 			os.Exit(1)
 		}
@@ -80,8 +199,18 @@ func runBuildFull(args []string) {
 		os.Exit(1)
 	}
 
+	summary.AnyChanges = true
+	summary.BundlePath = *out
+	summary.CursorAfter = manifest.Cursor.Format(time.RFC3339)
 	slog.Info("bundle written", "out", *out, "shards", len(results))
 	for name, meta := range manifest.ShardMeta {
+		summary.Shards = append(summary.Shards, shardSummary{
+			Name:            name,
+			Status:          "rebuilt",
+			AdvisoriesAfter: meta.AdvisoryCount,
+			RangesAfter:     meta.RangeCount,
+			PkgsAfter:       meta.PkgCount,
+		})
 		slog.Info("shard meta",
 			"shard", name,
 			"advisories", meta.AdvisoryCount,
@@ -101,6 +230,8 @@ func runApplyDelta(args []string) {
 	out := fs.String("out", "bundle.tar.gz", "output bundle path")
 	threshold := fs.Int("compaction-threshold", fst.DefaultCompactionThreshold, "dirty pkg compaction threshold")
 	baseURL := fs.String("base-url", "", "OSV base URL (empty = public)")
+	summaryJSON := fs.String("summary", "", "write a JSON run summary here")
+	summaryMD := fs.String("markdown", "", "write a markdown run summary here")
 	_ = fs.Parse(args)
 
 	if *in == "" {
@@ -110,6 +241,11 @@ func runApplyDelta(args []string) {
 
 	ctx := context.Background()
 	shards := strings.Split(*ecosystems, ",")
+	summary := &runSummary{Operation: "apply-delta", StartedAt: time.Now()}
+	defer func() {
+		summary.FinishedAt = time.Now()
+		writeSummary(summary, *summaryJSON, *summaryMD)
+	}()
 
 	inf, err := os.Open(*in)
 	if err != nil {
@@ -125,6 +261,7 @@ func runApplyDelta(args []string) {
 	}
 
 	cursor := manifest.Cursor.Format(time.RFC3339)
+	summary.CursorBefore = cursor
 	fetcher := &osvfetch.HTTPFetcher{BaseURL: *baseURL}
 	source := &osvhttp.Source{BaseURL: *baseURL}
 
@@ -140,6 +277,7 @@ func runApplyDelta(args []string) {
 		slog.Info("fetching delta", "shard", eco, "cursor", cursor)
 		ids, newestCursor, err := source.Delta(ctx, eco, cursor)
 		if err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
 			slog.Error("delta fetch failed", "shard", eco, "err", err)
 			os.Exit(1)
 		}
@@ -148,6 +286,7 @@ func runApplyDelta(args []string) {
 		}
 		if len(ids) == 0 {
 			slog.Info("no delta", "shard", eco)
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "noop"})
 			continue
 		}
 		slog.Info("delta ids", "shard", eco, "count", len(ids))
@@ -174,10 +313,18 @@ func runApplyDelta(args []string) {
 		}
 		updated, err := fst.ApplyDeltaToResult(results[idx], modified, *threshold)
 		if err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
 			slog.Error("apply delta failed", "shard", eco, "err", err)
 			os.Exit(1)
 		}
 		results[idx] = updated
+		summary.Shards = append(summary.Shards, shardSummary{
+			Name:             eco,
+			DeltaAdvisoryIDs: len(ids),
+			ModifiedRanges:   len(modified),
+			Status:           "applied",
+		})
+		summary.AnyChanges = true
 		slog.Info("delta applied", "shard", eco, "modified_ranges", len(modified))
 	}
 
@@ -187,6 +334,14 @@ func runApplyDelta(args []string) {
 		if err == nil {
 			manifest.Cursor = t
 		}
+	}
+	summary.CursorAfter = manifest.Cursor.Format(time.RFC3339)
+
+	// If nothing changed, skip the output bundle entirely. The workflow uses
+	// this absence as the signal to skip the artifact upload.
+	if !summary.AnyChanges {
+		slog.Info("no changes — skipping bundle write", "in", *in, "out", *out)
+		return
 	}
 
 	outf, err := os.Create(*out)
@@ -201,5 +356,15 @@ func runApplyDelta(args []string) {
 		os.Exit(1)
 	}
 
+	// After repack, populate "after" totals from the freshly computed shard
+	// meta so the markdown table shows the post-state.
+	for i, sh := range summary.Shards {
+		if meta, ok := manifest.ShardMeta[sh.Name]; ok {
+			summary.Shards[i].AdvisoriesAfter = meta.AdvisoryCount
+			summary.Shards[i].RangesAfter = meta.RangeCount
+			summary.Shards[i].PkgsAfter = meta.PkgCount
+		}
+	}
+	summary.BundlePath = *out
 	slog.Info("bundle written", "out", *out)
 }
