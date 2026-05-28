@@ -12,7 +12,8 @@ the phased implementation history.
 
 ## What you get
 
-- **`MayContain(shard, key) (bool, error)`** — zero allocations, ~27 ns/op on M-class.
+- **`MayContain(shard, key) (bool, error)`** — zero allocations, ~17 ns/op on a miss
+  (the fast-path case this lib is built for), ~28 ns/op on a hit. M4 Pro, see `bench/main.txt`.
 - **Zero false negatives.** A `false` is a hard proof of "not in the loaded shard".
   A `true` means "maybe — go ask the real scanner".
 - **Per-shard loading.** A tool that only ships npm data sets `Shards: ["npm"]` and
@@ -23,11 +24,19 @@ the phased implementation history.
 - **YAML config + hot reload.** Edit a file, send SIGHUP (or let fsnotify catch it),
   shard set changes without a process restart.
 - **Graceful degradation.** Source down? Old snapshot keeps serving. No snapshot on
-  first boot? Fail-closed sentinel forces every query to the slow path; service stays up.
+  first boot? Fail-closed sentinel forces every query to the slow path; the *process*
+  stays up. Wire `/ready` (not `/healthz`) to the K8s readiness probe so degraded
+  pods get pulled from the Service instead of amplifying load on the upstream.
 
 ---
 
 ## Try it now
+
+The fastest way to see the lib in action is the **example proxy** in
+[`examples/osv-proxy`](./examples/osv-proxy) — a thin HTTP shim that speaks the
+public OSV `/v1/query` API but skips upstream calls when the bloom says "definitely
+clean". This is *not* the same binary as `cmd/fastvuln` (the ops CLI); it just
+imports the library to demonstrate the proxy pattern.
 
 ```bash
 mise install
@@ -102,8 +111,16 @@ three methods.
 | npm + PyPI + Go | ~30 MB | ~70 KB |
 | All 10 default ecosystems | ~80 MB | ~260 KB |
 
-(Numbers come from a real OSV pull at `false_positive_rate: 0.001`. Verify against
-your own with `make ram-proof`.)
+(Indicative numbers from a real OSV pull at `false_positive_rate: 0.001` — the
+shape, not a contract. The `make ram-proof` artifact in `bench/ram-report.json`
+runs against fixtures, not the live bucket; re-run with your shard set to get
+production-shaped numbers.)
+
+> **Transient memory during refresh** is much higher than the steady-state filter
+> size. Building all 10 ecosystems pulls ~80 MB of zip into memory and decodes it
+> before the filter is materialized. Size your pod `requests.memory` for the *peak*,
+> not the resting filter bytes, or move the build out of the request-serving pod
+> (see [Deploying on Kubernetes](#deploying-on-kubernetes)).
 
 ---
 
@@ -169,7 +186,8 @@ kill -HUP $(pgrep fastvuln)
 Observe the result:
 
 ```bash
-curl localhost:8080/stats | jq '{revision, reload_successes, reload_failures, shards}'
+# osv-proxy example listens on :8088; cmd/fastvuln serve defaults to :8080.
+curl localhost:8088/stats | jq '{revision, reload_successes, reload_failures, shards}'
 ```
 
 `revision` increments on every successful refresh (initial + each reload + each
@@ -261,6 +279,11 @@ default:
 
 ### Running as a sidecar (`cmd/fastvuln serve`)
 
+`cmd/fastvuln serve` is the **ops CLI** — Manager + hot reload + a minimal HTTP
+surface for probing a single shard/key. It does **not** speak the OSV `/v1/query`
+JSON API; for that, see `examples/osv-proxy` or wire the library into your own
+HTTP server.
+
 ```bash
 fastvuln serve --config /etc/fastvuln/config.yaml --addr :8080
 ```
@@ -269,12 +292,108 @@ HTTP API:
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /healthz` | 200 once a Filter is loaded (real or fail-closed sentinel). 503 if neither. |
+| `GET /healthz` | **Liveness.** 200 once a Filter is loaded (real or sentinel). 503 if neither. |
+| `GET /ready` | **Readiness.** 200 only when a real snapshot is loaded. 503 on sentinel. |
 | `GET /stats` | `revision`, `reload_successes`, `reload_failures`, per-shard `stats`, `shards`. |
 | `GET /query?shard=X&key=Y` | 200 `{"may_contain": bool}`. 404 if shard not loaded. |
+| `POST /admin/refresh` | Force a refresh. Returns `{"revision": N}`. **No built-in auth** — bind to a non-routable interface or front with a sidecar. |
 
-Wire `/healthz` to your readiness probe. **Don't** wire it to liveness — a degraded
-sentinel filter is still a healthy *process* that should not be restarted.
+Wire `/healthz` to liveness and `/ready` to readiness. **They are different on
+purpose**: a sentinel filter is a healthy *process* (don't restart it) but should
+**not** receive traffic — every request would fall through to the slow path, and
+if all replicas degrade at once you become an amplifier for the upstream outage.
+Readiness=503 on sentinel lets K8s pull degraded pods out of the Service.
+
+---
+
+## Deploying on Kubernetes
+
+The library was designed long-lived-daemon first; running it as N replicas of a
+stateless pod is supported but a few choices in this README's defaults don't fit
+that shape well. This section calls them out and recommends a more cluster-native
+layout that uses the **plug points the lib already exposes** (`SnapshotStore`,
+`OSVFetcher`) — no fork required.
+
+### The mismatch with naive defaults
+
+| Default | Why it's awkward in K8s | What to do instead |
+|---|---|---|
+| `SnapshotPath: /var/cache/fastvuln/snap.bin` | Each replica downloads ~80 MB on cold start. RWO PVCs don't share; RWM PVCs (EFS/NFS) defeat the latency win. Replicas drift on `revision`/`built_at` → painful debug. | Build the snapshot **once**, in a CronJob, and have pods load it read-only from a shared `SnapshotStore` (S3, OCI artifact, internal HTTP). |
+| Background refresh (`RefreshInterval: 6h`) inside the serving pod | ~80 MB transient + zip decode competes with request latency. Expect p99 spikes every cycle. | Move the build to a separate Job. App pods set `RefreshInterval: 0` and only call `Store.Load()` to pick up new snapshots. |
+| SIGHUP / fsnotify for config reload | Not GitOps-native. `kubectl exec kill -HUP` doesn't scale, has no audit trail. ConfigMap propagation through kubelet is minutes-late, and `subPath` mounts don't propagate at all. | Use `POST /admin/refresh` (added in `cmd/fastvuln serve`) triggered by a Job/CronJob/Argo hook. Roll the Deployment for actual config changes. |
+| `/healthz` wired to readiness | A sentinel filter returns 200 → K8s keeps sending traffic → every pod amplifies the slow path → cascade DoS on the upstream during an OSV outage. | Use `/healthz` for liveness only. Wire `/ready` (sentinel-aware, 503 when degraded) to the readinessProbe. |
+
+### Recommended layout
+
+```
+┌─────────────────────────┐         ┌──────────────────────────────┐
+│  CronJob (every 6h)     │ writes  │  Remote Store                │
+│  fastvuln build         │────────▶│  (S3 / OCI / ConfigMap blob) │
+│  + push to Store        │         └──────────────┬───────────────┘
+└─────────────────────────┘                        │ Load()
+                                                   ▼
+                                  ┌──────────────────────────────────┐
+                                  │  Deployment: app pods (N replicas) │
+                                  │  RefreshInterval: 0                │
+                                  │  Store: <RemoteStore>              │
+                                  │  /ready → 503 on sentinel          │
+                                  └──────────────────────────────────┘
+```
+
+Sketch for an S3-backed Store (plugs into the existing `SnapshotStore`
+interface — see `store.LocalFile` for the contract):
+
+```go
+type S3Store struct{ Bucket, Key string; S3 *s3.Client }
+
+func (s S3Store) Load(ctx context.Context) (*fastvuln.Filter, error) {
+    out, err := s.S3.GetObject(ctx, &s3.GetObjectInput{Bucket: &s.Bucket, Key: &s.Key})
+    if err != nil { /* map NoSuchKey → fastvuln.ErrNoSnapshot */ }
+    defer out.Body.Close()
+    return filter.ReadFrom(out.Body)
+}
+
+func (s S3Store) Save(ctx context.Context, f *fastvuln.Filter) error { /* PutObject */ }
+
+mgr, _ := fastvuln.New(ctx, fastvuln.Config{
+    SnapshotStore:   S3Store{Bucket: "internal-osv", Key: "fastvuln/snap.bin"},
+    Sources:         nil,  // app pods don't fetch from OSV — the CronJob does
+    RefreshInterval: 0,    // disable background refresh in the pod
+})
+```
+
+The CronJob runs `fastvuln build` (or your own binary that calls `fastvuln.Build`)
+with `Sources = [&fastvuln.OSVHTTPSource{...}]` and writes to the same Store. Pods
+poll the Store via `/admin/refresh` triggered by a post-build hook, or by a short
+periodic loop you wire up.
+
+### Probes
+
+```yaml
+livenessProbe:
+  httpGet: { path: /healthz, port: 8080 }
+  periodSeconds: 10
+readinessProbe:
+  httpGet: { path: /ready, port: 8080 }
+  periodSeconds: 5
+  failureThreshold: 2
+```
+
+`/ready` returning 503 on sentinel is the load-shedding mechanism. If *all*
+replicas hit sentinel at once (a real upstream outage), the Service goes
+NotReady — fail loud rather than DoS the upstream. Pair with an alert on
+`reload_failures` climbing.
+
+### Resources
+
+The advertised filter footprint (~25–260 KB) is the **resting** size. Refresh
+transiently allocates the per-shard zip body (~80 MB combined for all 10
+ecosystems) plus parse buffers. Either:
+
+- Set `requests.memory` for the **peak**, not the filter size, if pods refresh
+  inline; or
+- Move refresh to the CronJob and size app pods for the filter + Go runtime
+  (~30–50 Mi is comfortable).
 
 ---
 
@@ -357,10 +476,10 @@ make ram-proof   # JSON report of RAM footprint
 
 **Reading map** (start here if you're new):
 
-- **[HANDOFF.md](./HANDOFF.md)** — current state + what to do next (read this first if you're picking up the project)
+- **[HANDOFF.md](./HANDOFF.md)** — *live* current state + open follow-ups (read this first if you're picking up the project)
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — how the pieces fit (mermaid diagrams + walkthrough)
 - [IDEA.md](./IDEA.md) — the *why* (design rationale, every decision)
-- [PLAN.md](./PLAN.md) — phased implementation order
+- [PLAN.md](./PLAN.md) — *historical* phased plan that drove v1 (frozen, not a to-do)
 - [TESTING.md](./TESTING.md) — how to validate (Swagger UI, curl, CI)
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — dev loop
 

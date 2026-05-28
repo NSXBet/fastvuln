@@ -182,6 +182,22 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		m.logger.Error("refresh failed", "err", err, "elapsed", time.Since(start))
 		return err
 	}
+	for _, name := range f.Shards() {
+		st := f.Stats().Shards[name]
+		bitsPerEntry := 0.0
+		if st.EntryCount > 0 {
+			bitsPerEntry = float64(st.BitSize) / float64(st.EntryCount)
+		}
+		m.logger.Info("bloom built",
+			"shard", name,
+			"entries", st.EntryCount,
+			"bits", st.BitSize,
+			"hash_funcs", st.HashFunctions,
+			"bytes", st.Bytes,
+			"bits_per_entry", fmt.Sprintf("%.2f", bitsPerEntry),
+			"fpr", st.EstimatedFPRate,
+		)
+	}
 	if cfg.Overlay != nil {
 		f = f.WithOverlay(cfg.Overlay.Contains)
 	}

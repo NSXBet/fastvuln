@@ -1,5 +1,10 @@
 # fastvuln — v1 implementation plan
 
+> **Status: historical.** This file is the phased plan that drove v1, preserved
+> as a record of *what was built, in what order, and why*. It is not a live
+> to-do list. For current state and open follow-ups read [HANDOFF.md](./HANDOFF.md);
+> for ongoing design rationale read [IDEA.md](./IDEA.md).
+
 Companion to [IDEA.md](./IDEA.md). The design doc says *what* and *why*; this doc says
 *in what order* and *how do we know each step is done*. Out of scope: deploy, packaging,
 release pipeline beyond CI (those happen after v1 functionally lands).

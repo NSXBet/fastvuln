@@ -29,6 +29,7 @@ import (
 
 	"github.com/NSXBet/fastvuln"
 	"github.com/NSXBet/fastvuln/filter"
+	"github.com/NSXBet/fastvuln/store"
 )
 
 //go:embed swagger.html openapi.yaml
@@ -70,6 +71,12 @@ func main() {
 	refresh := flag.Duration("refresh", 6*time.Hour, "background refresh interval")
 	useStatic := flag.Bool("static", false, "use checked-in testdata fixtures (offline demo)")
 	overlayPoll := flag.Duration("overlay-poll", 0, "if >0, enable the near-real-time overlay polling modified_id.csv at this cadence")
+	s3Endpoint := flag.String("s3-endpoint", "", "S3 endpoint (e.g. minio:9000); when set, replaces --snapshot with S3 SnapshotStore")
+	s3Bucket := flag.String("s3-bucket", "", "S3 bucket name")
+	s3Key := flag.String("s3-key", "snapshot.bin", "S3 object key")
+	s3AccessKey := flag.String("s3-access-key", "", "S3 access key")
+	s3SecretKey := flag.String("s3-secret-key", "", "S3 secret key")
+	s3UseSSL := flag.Bool("s3-ssl", false, "use HTTPS for S3 endpoint")
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -107,6 +114,29 @@ func main() {
 		RefreshInterval: *refresh,
 		SnapshotPath:    *snapPath,
 		Logger:          logger,
+	}
+
+	if *s3Endpoint != "" {
+		if *s3Bucket == "" {
+			logger.Error("--s3-endpoint set but --s3-bucket missing")
+			os.Exit(2)
+		}
+		st, err := store.NewS3(store.S3Config{
+			Endpoint:  *s3Endpoint,
+			Bucket:    *s3Bucket,
+			Key:       *s3Key,
+			AccessKey: *s3AccessKey,
+			SecretKey: *s3SecretKey,
+			UseSSL:    *s3UseSSL,
+		})
+		if err != nil {
+			logger.Error("s3 store init failed", "err", err)
+			os.Exit(1)
+		}
+		cfg.SnapshotStore = st
+		cfg.SnapshotPath = ""
+		logger.Info("using S3 snapshot store",
+			"endpoint", *s3Endpoint, "bucket", *s3Bucket, "key", *s3Key)
 	}
 
 	// Optional near-real-time overlay (IDEA.md §4.6). Only meaningful with the

@@ -14,8 +14,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/NSXBet/fastvuln/internal/pkg/osv"
 	"github.com/NSXBet/fastvuln/internal/pkg/source"
@@ -95,13 +97,31 @@ func (s *Source) Fetch(ctx context.Context, shards []string, emit func(source.En
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		dlStart := time.Now()
 		body, err := f.FetchAllZip(ctx, sh)
 		if err != nil {
 			return fmt.Errorf("osvhttp: %s: %w", sh, err)
 		}
-		if err := emitFromZip(body, sh, emit); err != nil {
+		dlDur := time.Since(dlStart)
+		parseStart := time.Now()
+		emitted := 0
+		wrap := func(e source.Entry) error {
+			emitted++
+			return emit(e)
+		}
+		if err := emitFromZip(body, sh, wrap); err != nil {
 			return fmt.Errorf("osvhttp: %s: parse zip: %w", sh, err)
 		}
+		mbps := float64(len(body)) / dlDur.Seconds() / (1024 * 1024)
+		slog.Default().Info("osv shard fetched",
+			"shard", sh,
+			"size_bytes", len(body),
+			"size_mib", fmt.Sprintf("%.2f", float64(len(body))/(1024*1024)),
+			"download_ms", dlDur.Milliseconds(),
+			"throughput_mib_s", fmt.Sprintf("%.2f", mbps),
+			"parse_ms", time.Since(parseStart).Milliseconds(),
+			"entries", emitted,
+		)
 	}
 	return nil
 }

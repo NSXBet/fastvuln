@@ -14,11 +14,14 @@ import (
 	"syscall"
 	"time"
 
+	"strings"
+
 	"github.com/NSXBet/fastvuln"
 	"github.com/NSXBet/fastvuln/filter"
 	"github.com/NSXBet/fastvuln/internal/pkg/config"
 	"github.com/NSXBet/fastvuln/internal/pkg/manager"
 	"github.com/NSXBet/fastvuln/internal/pkg/reloader"
+	"github.com/NSXBet/fastvuln/store"
 )
 
 func main() {
@@ -62,16 +65,62 @@ Commands:
 
 func runBuild(args []string) error {
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
-	dir := fs.String("source-dir", "testdata/osv-fixtures", "static source directory")
-	out := fs.String("out", "snapshot.bin", "output snapshot path")
+	dir := fs.String("source-dir", "testdata/osv-fixtures", "static source directory (ignored when --http is set)")
+	out := fs.String("out", "snapshot.bin", "output snapshot path (ignored when an S3 destination is set)")
 	fpr := fs.Float64("fpr", 0.001, "false positive rate")
+	useHTTP := fs.Bool("http", false, "fetch from OSV HTTP source instead of --source-dir")
+	ecosystemsCSV := fs.String("ecosystems", "npm,Hex,crates.io", "comma-separated ecosystems for --http")
+	baseURL := fs.String("osv-data-url", "", "override OSV HTTP base URL (default: public GCS bucket)")
+	s3Endpoint := fs.String("s3-endpoint", "", "S3 endpoint (e.g. minio:9000); enables S3 destination")
+	s3Bucket := fs.String("s3-bucket", "", "S3 bucket")
+	s3Key := fs.String("s3-key", "snapshot.bin", "S3 object key for the snapshot")
+	s3AccessKey := fs.String("s3-access-key", "", "S3 access key")
+	s3SecretKey := fs.String("s3-secret-key", "", "S3 secret key")
+	s3UseSSL := fs.Bool("s3-ssl", false, "use HTTPS for S3 endpoint")
 	_ = fs.Parse(args)
 
-	src := &fastvuln.StaticSource{Root: *dir}
+	var src fastvuln.Source
+	if *useHTTP {
+		shards := splitCSV(*ecosystemsCSV)
+		src = &fastvuln.OSVHTTPSource{
+			BaseURL:    *baseURL,
+			Ecosystems: shards,
+			MaxRetries: 3,
+		}
+	} else {
+		src = &fastvuln.StaticSource{Root: *dir}
+	}
+
+	t0 := time.Now()
 	f, err := fastvuln.Build(context.Background(), fastvuln.BuildConfig{FalsePositiveRate: *fpr}, src)
 	if err != nil {
 		return err
 	}
+	elapsed := time.Since(t0)
+
+	if *s3Endpoint != "" {
+		if *s3Bucket == "" {
+			return errors.New("build: --s3-bucket required when --s3-endpoint is set")
+		}
+		st, err := store.NewS3(store.S3Config{
+			Endpoint:  *s3Endpoint,
+			Bucket:    *s3Bucket,
+			Key:       *s3Key,
+			AccessKey: *s3AccessKey,
+			SecretKey: *s3SecretKey,
+			UseSSL:    *s3UseSSL,
+		})
+		if err != nil {
+			return err
+		}
+		if err := st.Save(context.Background(), f); err != nil {
+			return err
+		}
+		fmt.Printf("uploaded s3://%s/%s: shards=%v total_bytes=%d build_elapsed=%s\n",
+			*s3Bucket, *s3Key, f.Shards(), f.Stats().TotalBytes, elapsed)
+		return nil
+	}
+
 	w, err := os.Create(*out)
 	if err != nil {
 		return err
@@ -80,8 +129,20 @@ func runBuild(args []string) error {
 	if _, err := f.WriteTo(w); err != nil {
 		return err
 	}
-	fmt.Printf("wrote %s: shards=%v total_bytes=%d\n", *out, f.Shards(), f.Stats().TotalBytes)
+	fmt.Printf("wrote %s: shards=%v total_bytes=%d build_elapsed=%s\n",
+		*out, f.Shards(), f.Stats().TotalBytes, elapsed)
 	return nil
+}
+
+func splitCSV(s string) []string {
+	parts := []string{}
+	for _, p := range strings.Split(s, ",") {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			parts = append(parts, p)
+		}
+	}
+	return parts
 }
 
 func runInspect(args []string) error {
@@ -161,12 +222,44 @@ func runServe(args []string) error {
 	defer rl.Close()
 
 	mux := http.NewServeMux()
+	// Liveness: process is up. A sentinel filter is still a healthy process —
+	// do NOT restart on degradation.
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		if mgr.Filter() == nil {
 			http.Error(w, "no filter loaded", http.StatusServiceUnavailable)
 			return
 		}
 		_, _ = w.Write([]byte("ok"))
+	})
+	// Readiness: only serve traffic when a real snapshot is loaded. A
+	// fail-closed sentinel returns 503 so K8s pulls the pod out of the
+	// Service — otherwise every replica in sentinel would amplify load on
+	// the slow path (cascade DoS on the upstream).
+	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
+		f := mgr.Filter()
+		if f == nil {
+			http.Error(w, "no filter loaded", http.StatusServiceUnavailable)
+			return
+		}
+		if f.IsSentinel() {
+			http.Error(w, "sentinel filter (degraded)", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte("ok"))
+	})
+	// Admin: force a refresh. Auth is the operator's responsibility — bind
+	// to a non-routable interface, front with a sidecar, or check a header
+	// here in a fork. Only POST is accepted.
+	mux.HandleFunc("/admin/refresh", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "POST required", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := mgr.Refresh(r.Context()); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"revision": mgr.Revision()})
 	})
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
 		f := mgr.Filter()

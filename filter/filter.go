@@ -22,11 +22,18 @@ var ErrShardNotLoaded = errors.New("filter: shard not loaded")
 // Filter is the read side of a snapshot. Safe for concurrent reads, allocation-free
 // on the hot path. Hold the pointer in a tight loop to skip atomic loads.
 type Filter struct {
-	shards  map[string]*shardEntry
-	names   []string // sorted, for stable Shards() output
-	stats   Stats
-	overlay OverlayFunc // optional; consulted before the bloom on MayContain
+	shards   map[string]*shardEntry
+	names    []string // sorted, for stable Shards() output
+	stats    Stats
+	overlay  OverlayFunc // optional; consulted before the bloom on MayContain
+	sentinel bool        // true only for fail-closed Filters built by AlwaysContain
 }
+
+// IsSentinel reports whether this Filter is a fail-closed fallback (built by
+// AlwaysContain) rather than a real snapshot. Wire it into a readiness probe
+// so a degraded pod gets pulled out of the Service rather than amplifying
+// requests to the slow path.
+func (f *Filter) IsSentinel() bool { return f != nil && f.sentinel }
 
 // OverlayFunc is an optional pre-check. If it returns true, MayContain
 // short-circuits to (true, nil) without consulting the bloom — meaning the
