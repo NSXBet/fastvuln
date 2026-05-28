@@ -355,13 +355,47 @@ make bench       # benchmark hot path
 make ram-proof   # JSON report of RAM footprint
 ```
 
-**Reading map**:
+**Reading map** (start here if you're new):
 
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — how the pieces fit (diagrams + walkthrough)
-- [IDEA.md](./IDEA.md) — the *why* (design rationale)
+- **[HANDOFF.md](./HANDOFF.md)** — current state + what to do next (read this first if you're picking up the project)
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — how the pieces fit (mermaid diagrams + walkthrough)
+- [IDEA.md](./IDEA.md) — the *why* (design rationale, every decision)
 - [PLAN.md](./PLAN.md) — phased implementation order
 - [TESTING.md](./TESTING.md) — how to validate (Swagger UI, curl, CI)
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — dev loop
+
+## Pluggable backends
+
+Both data ingest and snapshot persistence are behind public interfaces. Plug
+your own without forking the lib:
+
+```go
+// Use any persistence backend — Postgres, S3, Redis, HTTP, whatever:
+type MyPostgresStore struct{ Pool *pgxpool.Pool }
+func (s MyPostgresStore) Load(ctx context.Context) (*fastvuln.Filter, error) { ... }
+func (s MyPostgresStore) Save(ctx context.Context, f *fastvuln.Filter) error { ... }
+
+fastvuln.New(ctx, fastvuln.Config{
+    SnapshotStore: MyPostgresStore{Pool: pool},   // ← swap LocalFile for anything
+    Sources: []fastvuln.Source{...},
+})
+```
+
+```go
+// Use any OSV-format transport — S3 SDK, internal mirror, etc:
+type MyS3Fetcher struct{ Bucket string }
+func (f MyS3Fetcher) FetchAllZip(ctx, shard string) ([]byte, error)   { ... }
+func (f MyS3Fetcher) FetchModified(ctx, shard string) ([]byte, error) { ... }
+func (f MyS3Fetcher) FetchRecord(ctx, shard, id string) ([]byte, error) { ... }
+
+src := &fastvuln.OSVHTTPSource{
+    Fetcher: MyS3Fetcher{Bucket: "internal-osv"},   // ← swap HTTP for S3
+    Ecosystems: []string{"npm", "PyPI"},
+}
+```
+
+See `store.LocalFile` / `store.Memory` for example Store impls;
+`osvfetch.HTTPFetcher` for the default Fetcher.
 
 ---
 

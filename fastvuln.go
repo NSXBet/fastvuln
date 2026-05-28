@@ -10,6 +10,8 @@ import (
 	"github.com/NSXBet/fastvuln/internal/pkg/overlay"
 	"github.com/NSXBet/fastvuln/internal/pkg/source"
 	"github.com/NSXBet/fastvuln/internal/pkg/static"
+	"github.com/NSXBet/fastvuln/osvfetch"
+	"github.com/NSXBet/fastvuln/store"
 )
 
 // Filter is the read-side of a snapshot. See filter.Filter.
@@ -62,3 +64,32 @@ type OverlayConfig = overlay.Config
 func NewOverlay(src *OSVHTTPSource, cfg OverlayConfig) *Overlay {
 	return overlay.New(src, cfg)
 }
+
+// SnapshotStore is the persistence contract. Implement it to swap the
+// default local file persistence for Postgres, S3, Redis, an HTTP service,
+// etc. See package store for the LocalFile and Memory implementations.
+type SnapshotStore = store.Store
+
+// LocalFileStore persists snapshots to a single local file (the default
+// when only SnapshotPath is set on Config).
+type LocalFileStore = store.LocalFile
+
+// MemoryStore is an in-process Store, useful for tests and ephemeral
+// services that still want to observe the Save hook.
+type MemoryStore = store.Memory
+
+// ErrNoSnapshot is returned by SnapshotStore.Load when no snapshot exists yet.
+var ErrNoSnapshot = store.ErrNoSnapshot
+
+// OSVFetcher is the transport contract for OSV data ingest. Implement it to
+// pull OSV-format files from any backend (S3, internal mirror, filesystem,
+// custom HTTP service) without re-implementing the parsing. See package
+// osvfetch for HTTPFetcher (the default).
+type OSVFetcher = osvfetch.Fetcher
+
+// HTTPFetcher is the default OSV.dev-compatible HTTP fetcher.
+type HTTPFetcher = osvfetch.HTTPFetcher
+
+// ErrFetchNotModified is the optional sentinel a Fetcher returns when the
+// upstream confirmed nothing changed (e.g. HTTP 304).
+var ErrFetchNotModified = osvfetch.ErrNotModified

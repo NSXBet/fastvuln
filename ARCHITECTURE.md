@@ -551,11 +551,105 @@ If you remember nothing else, remember these. They drive every design choice:
 
 ---
 
-## 11. Where to look in the code
+## 11. Pluggable backends (Store + Fetcher)
+
+Two pieces of the system are deliberately behind interfaces so anyone can swap
+them. Both follow the same shape: an exported interface in a non-internal
+package, a default implementation included, and a re-export at the root.
+
+### 11.1 `SnapshotStore` — persistence
+
+```mermaid
+classDiagram
+  class Store {
+    <<interface>>
+    +Load(ctx) (*Filter, error)
+    +Save(ctx, *Filter) error
+  }
+  class LocalFile {
+    +Path string
+  }
+  class Memory {
+    -data []byte
+  }
+  class PostgresStore {
+    +Pool *pgxpool.Pool
+  }
+  class S3Store {
+    +Bucket string
+  }
+  Store <|.. LocalFile
+  Store <|.. Memory
+  Store <|.. PostgresStore : user-defined
+  Store <|.. S3Store : user-defined
+```
+
+`store.Store` lives in [`store/store.go`](./store/store.go). Built-in
+implementations: `LocalFile` (default when `Config.SnapshotPath` is set) and
+`Memory` (tests). Anything that can serialize/deserialize bytes works:
+Postgres BLOB columns, S3 objects, Redis, an HTTP service. See
+`store.Encode` / `store.Decode` for backends that work on raw bytes.
+
+### 11.2 `OSVFetcher` — data ingest transport
+
+```mermaid
+classDiagram
+  class Fetcher {
+    <<interface>>
+    +FetchAllZip(ctx, shard) ([]byte, error)
+    +FetchModified(ctx, shard) ([]byte, error)
+    +FetchRecord(ctx, shard, id) ([]byte, error)
+  }
+  class HTTPFetcher {
+    +BaseURL string
+    +MirrorURL string
+    +Client *http.Client
+    +MaxRetries int
+  }
+  class S3Fetcher {
+    +Bucket string
+    +Region string
+  }
+  class FilesystemFetcher {
+    +Root string
+  }
+  Fetcher <|.. HTTPFetcher
+  Fetcher <|.. S3Fetcher : user-defined
+  Fetcher <|.. FilesystemFetcher : user-defined
+```
+
+`osvfetch.Fetcher` lives in [`osvfetch/osvfetch.go`](./osvfetch/osvfetch.go).
+The default `HTTPFetcher` targets the public OSV.dev GCS bucket. To swap
+transport (e.g. an internal S3 mirror with native SDK auth), implement the
+three methods on any type and pass it as `osvhttp.Source.Fetcher`. The
+OSV-format parsing (zip unpack, `modified_id.csv` rows, JSON records) stays
+in `osvhttp.Source` and is reused regardless of where the bytes came from.
+
+### 11.3 Re-export pattern
+
+Both packages expose their types at the root via type aliases:
+
+```go
+// In fastvuln.go
+type SnapshotStore = store.Store
+type LocalFileStore = store.LocalFile
+type OSVFetcher = osvfetch.Fetcher
+type HTTPFetcher = osvfetch.HTTPFetcher
+```
+
+So users only need `import "github.com/NSXBet/fastvuln"` for normal usage,
+and can drop into the sub-packages when they need to read the interface
+documentation or use helpers like `store.Encode`.
+
+---
+
+## 12. Where to look in the code
 
 | Concept | File |
 |---|---|
 | `MayContain` hot path | [`filter/filter.go`](./filter/filter.go) |
+| Persistence interface + LocalFile/Memory impls | [`store/store.go`](./store/store.go) |
+| OSV transport interface + HTTP impl | [`osvfetch/osvfetch.go`](./osvfetch/osvfetch.go) |
 | Snapshot codec (magic, CRC, versioning) | [`filter/snapshot.go`](./filter/snapshot.go) |
 | Fail-closed sentinel | [`filter/failclosed.go`](./filter/failclosed.go) |
 | Source contract | [`internal/pkg/source/source.go`](./internal/pkg/source/source.go) |

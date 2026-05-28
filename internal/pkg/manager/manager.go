@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -16,6 +14,7 @@ import (
 	"github.com/NSXBet/fastvuln/filter"
 	"github.com/NSXBet/fastvuln/internal/pkg/build"
 	"github.com/NSXBet/fastvuln/internal/pkg/source"
+	"github.com/NSXBet/fastvuln/store"
 )
 
 // Config configures Manager.
@@ -29,9 +28,16 @@ type Config struct {
 	// RefreshInterval drives the background refresh loop. Zero disables.
 	RefreshInterval time.Duration
 
-	// SnapshotPath is the optional warm-start file. Manager reads from it on
-	// New (if it exists) and writes to it after each successful Refresh.
+	// SnapshotPath is a convenience for the common case "persist to one local
+	// file". If set and SnapshotStore is nil, Manager wraps the path in a
+	// store.LocalFile. Ignored when SnapshotStore is non-nil.
 	SnapshotPath string
+
+	// SnapshotStore plugs in any persistence backend that satisfies
+	// store.Store (Postgres, S3, Redis, HTTP, etc). Takes precedence over
+	// SnapshotPath. See package store for the contract and the LocalFile /
+	// Memory implementations.
+	SnapshotStore store.Store
 
 	// Logger receives structured events. Nil = discard.
 	Logger *slog.Logger
@@ -116,19 +122,24 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	if logger == nil {
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
+	// Backward compat: bare SnapshotPath wraps in a LocalFile store.
+	if cfg.SnapshotStore == nil && cfg.SnapshotPath != "" {
+		cfg.SnapshotStore = store.LocalFile{Path: cfg.SnapshotPath}
+	}
+
 	m := &Manager{logger: logger}
 	m.cfg = cfg
 
-	if cfg.SnapshotPath != "" {
-		if f, err := loadSnapshot(cfg.SnapshotPath); err == nil {
+	if cfg.SnapshotStore != nil {
+		if f, err := cfg.SnapshotStore.Load(ctx); err == nil {
 			if cfg.Overlay != nil {
 				f = f.WithOverlay(cfg.Overlay.Contains)
 			}
 			m.current.Store(f)
 			m.revision.Add(1)
-			logger.Info("warm start", "path", cfg.SnapshotPath, "shards", f.Shards())
-		} else if !errors.Is(err, os.ErrNotExist) {
-			logger.Warn("warm start failed", "path", cfg.SnapshotPath, "err", err)
+			logger.Info("warm start", "shards", f.Shards(), "built_at", f.Stats().BuiltAt)
+		} else if !errors.Is(err, store.ErrNoSnapshot) {
+			logger.Warn("warm start failed", "err", err)
 		}
 	}
 
@@ -182,9 +193,9 @@ func (m *Manager) Refresh(ctx context.Context) error {
 		"total_bytes", f.Stats().TotalBytes,
 		"elapsed", time.Since(start),
 	)
-	if cfg.SnapshotPath != "" {
-		if err := persistSnapshot(cfg.SnapshotPath, f); err != nil {
-			m.logger.Warn("snapshot persist failed", "path", cfg.SnapshotPath, "err", err)
+	if cfg.SnapshotStore != nil {
+		if err := cfg.SnapshotStore.Save(ctx, f); err != nil {
+			m.logger.Warn("snapshot persist failed", "err", err)
 		}
 	}
 	return nil
@@ -216,32 +227,3 @@ func (m *Manager) loop() {
 	}
 }
 
-func loadSnapshot(path string) (*filter.Filter, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	return filter.ReadFrom(f)
-}
-
-func persistSnapshot(path string, f *filter.Filter) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	out, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	if _, err := f.WriteTo(out); err != nil {
-		out.Close()
-		os.Remove(tmp)
-		return err
-	}
-	if err := out.Close(); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
-}
