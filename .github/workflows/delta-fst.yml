@@ -29,7 +29,11 @@ jobs:
       - name: Download latest bundle
         uses: dawidd6/action-download-artifact@v6
         with:
-          workflow: build-fst.yml,delta-fst.yml  # whichever ran last
+          # workflow_search broadens the lookup to any workflow in the repo
+          # that has an artifact with this name. That's both build-fst and
+          # delta-fst, whichever ran most recently and succeeded.
+          workflow_search: true
+          workflow_conclusion: success
           name: fastvuln-fst-bundle
           path: ./inbound
 
