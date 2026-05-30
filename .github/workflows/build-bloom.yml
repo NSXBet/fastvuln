@@ -1,0 +1,51 @@
+name: build-bloom-full
+on:
+  workflow_dispatch:
+    inputs:
+      ecosystems:
+        default: npm
+  schedule:
+    - cron: "0 3 * * 0"  # Sunday 03:00 UTC
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-bloom-full
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: make bootstrap
+
+      - name: Build full snapshot
+        run: |
+          go run ./cmd/fastvuln-bloom build-full \
+            --ecosystems=${{ inputs.ecosystems || 'npm' }} \
+            --out=snapshot.bin \
+            --summary=summary.json \
+            --markdown=summary.md
+
+      - name: Render summary
+        if: always()
+        run: |
+          if [ -f summary.md ]; then
+            cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## fastvuln-bloom — build-full"
+              echo
+              echo "_Summary file not produced — the build step failed before writing it._"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastvuln-bloom-snapshot
+          path: snapshot.bin
+          retention-days: 30

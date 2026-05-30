@@ -118,29 +118,51 @@ mix.
 
 ## Run your own worker
 
-Two GitHub Actions handle the data:
+**Two index pipelines run side by side as independent options.** Pick the one
+that matches the question you actually ask; each has its own pair of GitHub
+Actions (full rebuild + incremental delta) and its own artifact.
 
-- **`build-fst-full`** — full rebuild from OSV ZIP. Weekly (Sun 03:00 UTC) + manual.
-- **`build-fst-delta`** — incremental from `modified_id.csv`, runs every 10
+| | **FST** (recommended default) | **Bloom** (lightweight option) |
+|---|---|---|
+| Question answered | `(name, version) → vulnerable?` | `name → ever in an advisory?` |
+| Guarantee | deterministic, range-aware, 100% coverage | probabilistic (configurable FPR), name-only |
+| npm footprint | ~8.5 MB heap / 6.2 MB serialized | ~0.4 MB serialized |
+| Build CLI | `cmd/fastvuln-fst` | `cmd/fastvuln-bloom` |
+| Full workflow | `build-fst-full` | `build-bloom-full` |
+| Delta workflow | `build-fst-delta` | `build-bloom-delta` |
+| Artifact | `fastvuln-fst-bundle` (`bundle.tar.gz`) | `fastvuln-bloom-snapshot` (`snapshot.bin`) |
+
+For **each** pipeline:
+
+- **`build-*-full`** — full rebuild from the OSV ZIP. Weekly (Sun 03:00 UTC) + manual.
+- **`build-*-delta`** — incremental from `modified_id.csv`, runs every 10
   minutes. If OSV reports no changes since the last cursor, the run is a
-  no-op: the previous bundle stays current and no new artifact is uploaded.
+  no-op: the previous artifact stays current and no new one is uploaded.
   Each run posts a friendly markdown summary into the GitHub Actions step
   summary (per-shard counts, before/after cursor, applied vs no-op).
 
-Both publish to artifact `fastvuln-fst-bundle`. Test locally:
+The bloom delta is append-only — a package name that ever had an advisory
+stays flagged, so adding can never introduce a false negative. Sizing is fixed
+at full-build time, so the weekly `build-bloom-full` re-sizes the filter for
+the current cardinality; the 10-minute delta keeps it fresh in between.
+
+Test either pipeline locally with `act`:
 
 ```bash
-make act-build-fst    # runs WF1 via act
-make act-delta-fst    # runs WF2 via act
+make act-build-fst      make act-build-bloom    # full rebuild
+make act-delta-fst      make act-delta-bloom    # incremental delta
 ```
 
-> Bootstrap order: trigger `build-fst-full` once first (manual
+> Bootstrap order (per pipeline): trigger `build-*-full` once first (manual
 > `workflow_dispatch`) — the delta job needs a prior artifact to apply
-> against. After that the schedule does the rest.
+> against. After that the schedule does the rest. The two pipelines are fully
+> isolated: they never read each other's artifacts (distinct names).
 
-## Legacy bloom-based engine
+## Bloom-based engine
 
-The original bloom-filter engine is preserved at `filter/`. It answered the
-name-only question; the FST engine answers the `(name, version)` question
-and is the recommended default for new deployments. See
-[`docs/legacy-bloom.md`](docs/legacy-bloom.md) for migration notes.
+The bloom-filter engine lives at `filter/` and is driven by `cmd/fastvuln`
+(ops CLI: `build`/`inspect`/`query`/`serve`) and the `cmd/fastvuln-bloom`
+worker (the pipeline above). It answers the name-only question at a fraction
+of the RAM; the FST engine answers the `(name, version)` question and remains
+the recommended default for new deployments. See
+[`docs/legacy-bloom.md`](docs/legacy-bloom.md) for the full bloom engine guide.

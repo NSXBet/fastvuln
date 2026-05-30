@@ -25,6 +25,7 @@
 # Local builds (never commit binaries)
 /fastvuln
 /fastvuln-fst
+/fastvuln-bloom
 /fst-consumer
 /osv-proxy
 /ramcompare

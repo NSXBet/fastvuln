@@ -169,6 +169,18 @@ act-delta-fst: act-check ## Run WF2 (apply-delta) locally via act
 		-W .github/workflows/delta-fst.yml \
 		-P ubuntu-latest=catthehacker/ubuntu:act-latest
 
+.PHONY: act-build-bloom
+act-build-bloom: act-check ## Run the bloom build-full workflow locally via act
+	act workflow_dispatch \
+		-W .github/workflows/build-bloom.yml \
+		-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+.PHONY: act-delta-bloom
+act-delta-bloom: act-check ## Run the bloom apply-delta workflow locally via act
+	act workflow_dispatch \
+		-W .github/workflows/delta-bloom.yml \
+		-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
 .PHONY: act-ram-compare
 act-ram-compare: act-check ## Run the ram-compare workflow locally via act
 	act workflow_dispatch \
