@@ -146,7 +146,7 @@ func main() {
 		modes = allModes
 	}
 
-	var results []modeResult
+	results := make([]modeResult, 0, len(modes))
 	for _, m := range modes {
 		r, err := runChild(m, *eco, *cacheDir)
 		if err != nil {
@@ -245,7 +245,7 @@ func runMultiShard(cache, outPath, mdPath string, only []string) {
 	}
 	fmt.Fprintf(os.Stderr, "Discovered %d ecosystems\n", len(ecos))
 
-	var shards []shardRun
+	shards := make([]shardRun, 0, len(ecos))
 	for i, eco := range ecos {
 		fmt.Fprintf(os.Stderr, "[%d/%d] %s ...\n", i+1, len(ecos), eco)
 		dir, total, err := ensureDataset(eco, cache)
@@ -334,7 +334,7 @@ func runAggregate(cache, scope string) {
 		fst *vellum.FST
 		n   int
 	}
-	var fsts []heldFST
+	fsts := make([]heldFST, 0, len(ecos))
 	totalEntries := 0
 	totalSerialized := 0
 	totalZip := int64(0)
@@ -436,7 +436,7 @@ func runRangesAggregate(cache, scope string) {
 		eco string
 		rb  buildRangesResult
 	}
-	var heldShards []held
+	heldShards := make([]held, 0, len(ecos))
 	totalRanges := 0
 	totalSerialized := 0
 	totalZip := int64(0)
@@ -558,7 +558,7 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 		}
 		deterministic = false
 		notes = "FPR=0.001 over (pkg,version) pairs"
-		pkgs = nil
+		pkgs = nil //nolint:ineffassign // intentional: drop the slice ref so the GC can reclaim it before the heap measurement
 	case "map_set":
 		pkgSet = make(map[string]struct{}, len(pkgSlice))
 		for _, p := range pkgSlice {
@@ -1115,7 +1115,7 @@ func unzip(zipPath, dst string) error {
 
 func dirSize(dir string) int64 {
 	var total int64
-	filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
+	_ = filepath.Walk(dir, func(_ string, info os.FileInfo, err error) error {
 		if err == nil && !info.IsDir() {
 			total += info.Size()
 		}

@@ -22,7 +22,7 @@ type RangeRow struct {
 // EncodeRanges encodes a slice of RangeRows into the binary format.
 func EncodeRanges(rows []RangeRow) []byte {
 	tmp := make([]byte, binary.MaxVarintLen64)
-	var out []byte
+	out := make([]byte, 0, binary.MaxVarintLen64+len(rows)*8)
 	n := binary.PutUvarint(tmp, uint64(len(rows)))
 	out = append(out, tmp[:n]...)
 	for _, r := range rows {

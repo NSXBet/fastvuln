@@ -273,7 +273,7 @@ func (p *proxy) handleQuery(w http.ResponseWriter, r *http.Request) {
 	// CACHE MISS: bloom says "maybe". Proxy to upstream OSV.
 	p.c.cacheMiss.Add(1)
 	upstreamStart := time.Now()
-	upResp, upBody, upErr := p.callUpstream(r.Context(), body)
+	upResp, upBody, upErr := p.callUpstream(r.Context(), body) //nolint:bodyclose // callUpstream reads and closes resp.Body internally
 	if upErr != nil {
 		p.c.upstreamErrors.Add(1)
 		p.logger.Warn("upstream error",

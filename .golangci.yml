@@ -1,55 +1,81 @@
+version: "2"
 run:
-  timeout: 5m
   tests: true
-
 linters:
-  disable-all: true
+  default: none
   enable:
-    - errcheck
-    - gosimple
-    - govet
-    - ineffassign
-    - staticcheck
-    - unused
     - bodyclose
+    - errcheck
     - errorlint
     - gocritic
-    - revive
+    - govet
+    - ineffassign
     - misspell
-    - unconvert
     - prealloc
-
-linters-settings:
-  errcheck:
-    check-blank: false
-  revive:
+    - revive
+    - staticcheck
+    - unconvert
+    - unused
+  settings:
+    errcheck:
+      check-blank: false
+    gocritic:
+      # exitAfterDefer fires on os.Exit-after-defer in the CLI mains. That is
+      # intentional: error paths exit non-zero and deliberately skip the
+      # best-effort run summary; the workflows handle a missing summary file.
+      disabled-checks:
+        - exitAfterDefer
+    revive:
+      rules:
+        - name: exported
+          arguments:
+            - disableStutteringCheck
+        - name: var-naming
+        - name: error-return
+        - name: error-naming
+        - name: if-return
+        - name: increment-decrement
+        - name: var-declaration
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: indent-error-flow
+        - name: empty-block
+        - name: superfluous-else
+        - name: unused-parameter
+          disabled: true
+        - name: unreachable-code
+        - name: redefines-builtin-id
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
     rules:
-      - name: exported
-        arguments: ["disableStutteringCheck"]
-      - name: var-naming
-      - name: error-return
-      - name: error-naming
-      - name: if-return
-      - name: increment-decrement
-      - name: var-declaration
-      - name: package-comments
-      - name: range
-      - name: receiver-naming
-      - name: time-naming
-      - name: indent-error-flow
-      - name: empty-block
-      - name: superfluous-else
-      - name: unused-parameter
-        disabled: true
-      - name: unreachable-code
-      - name: redefines-builtin-id
-
+      - linters:
+          - bodyclose
+          - errcheck
+          - gocritic
+        path: _test\.go
+      # QF1001 (De Morgan's-law rewrite) is a staticcheck "quickfix" suggestion
+      # that upstream staticcheck leaves off by default; it is purely stylistic.
+      - linters:
+          - staticcheck
+        text: QF1001
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
 issues:
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - errcheck
-        - bodyclose
-        - gocritic
   max-issues-per-linter: 0
   max-same-issues: 0
+formatters:
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
