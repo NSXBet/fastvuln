@@ -48,6 +48,17 @@ ram-proof:
 	$(GO) run ./bench/cmd/ramproof > bench/ram-report.json
 	@cat bench/ram-report.json
 
+# Empirically prove BOTH engines work against the real OSV corpus: bloom has
+# zero false negatives + on-target FPR; FST recalls every enumerated affected
+# version and never false-positives. Exits non-zero on any violation, so it can
+# gate CI. Override the ecosystem with VALIDATE_ECO=PyPI (etc).
+.PHONY: validate
+validate: ## Validate both engines against real OSV; writes bench/validation-<eco>.md
+	mkdir -p bench
+	$(GO) run ./bench/cmd/validate \
+		-ecosystem $(or $(VALIDATE_ECO),npm) \
+		-markdown bench/validation-$(or $(VALIDATE_ECO),npm).md
+
 # Compare deterministic in-memory layouts (FST, front-coded, blob+offsets,
 # map, slice, bloom, rawjson) against the OSV npm shard. Downloads the OSV
 # dump on first run; cache controlled via BENCH_CACHE (default $TMPDIR/...).

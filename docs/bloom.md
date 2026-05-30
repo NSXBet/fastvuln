@@ -1,18 +1,22 @@
-# fastvuln — Legacy Bloom Engine
+# fastvuln — Bloom Engine (name-only)
 
-> **Note:** The FST engine is the recommended default. See the top-level README.md.
+> One of fastvuln's two engines. The bloom answers
+> **"is this package definitely free of known vulnerabilities?"** in nanoseconds
+> from a sharded probabilistic filter over package names, built from the public
+> [OSV.dev](https://osv.dev/data) dump. For the version-precise question
+> (*is this exact version vulnerable?*), see the [FST engine](fst.md). The two
+> are co-equal options — pick by the question you're asking
+> ([ADR-0001](adr/0001-two-engines.md)).
 
----
+**When to reach for the bloom:** you want the smallest, fastest possible
+"definitely-clean" pre-filter, and a rare false "maybe" is acceptable because a
+real scanner (or the FST) sits behind it. ~0.4 MB for npm, ~20 ns per probe; a
+`false` is a hard proof of "not in this snapshot". It does **not** know about
+versions — that's the FST's job.
 
-# fastvuln
-
-> Fast negative lookup for package vulnerabilities. Answers
-> **"is this package definitely free of known vulnerabilities?"** in nanoseconds,
-> using a sharded probabilistic filter built from the public
-> [OSV.dev](https://osv.dev/data) dump.
-
-Status: **v1**. See [IDEA.md](./IDEA.md) for the design and [PLAN.md](./PLAN.md) for
-the phased implementation history.
+Build and ship it with the `cmd/fastvuln-bloom` worker and the
+`build-bloom-full` / `build-bloom-delta` workflows (artifact
+`fastvuln-bloom-snapshot`); see the top-level README's "Run your own worker".
 
 ---
 
@@ -39,7 +43,7 @@ the phased implementation history.
 ## Try it now
 
 The fastest way to see the lib in action is the **example proxy** in
-[`examples/osv-proxy`](./examples/osv-proxy) — a thin HTTP shim that speaks the
+[`examples/osv-proxy`](../examples/osv-proxy) — a thin HTTP shim that speaks the
 public OSV `/v1/query` API but skips upstream calls when the bloom says "definitely
 clean". This is *not* the same binary as `cmd/fastvuln` (the ops CLI); it just
 imports the library to demonstrate the proxy pattern.
@@ -106,7 +110,7 @@ A `Source` is a stream of `(shard, key)` pairs. Two sources ship in the box:
 | `OSVHTTPSource` | `https://storage.googleapis.com/osv-vulnerabilities/<ECOSYSTEM>/all.zip` | Default. Pulls the per-ecosystem zip, streams it, verifies the GCS `x-goog-hash` CRC32C. |
 | `StaticSource` | A directory of `<ecosystem>/*.json` files | Tests, CI fixtures, air-gapped builds. |
 
-You can write your own — the [`Source`](./internal/pkg/source/source.go) contract is
+You can write your own — the [`Source`](../internal/pkg/source/source.go) contract is
 three methods.
 
 **Bandwidth & RAM, measured (`make ram-proof` artifact):**
@@ -482,12 +486,12 @@ make ram-proof   # JSON report of RAM footprint
 
 **Reading map** (start here if you're new):
 
-- **[HANDOFF.md](./HANDOFF.md)** — *live* current state + open follow-ups (read this first if you're picking up the project)
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — how the pieces fit (mermaid diagrams + walkthrough)
-- [IDEA.md](./IDEA.md) — the *why* (design rationale, every decision)
-- [PLAN.md](./PLAN.md) — *historical* phased plan that drove v1 (frozen, not a to-do)
-- [TESTING.md](./TESTING.md) — how to validate (Swagger UI, curl, CI)
-- [CONTRIBUTING.md](./CONTRIBUTING.md) — dev loop
+- **[HANDOFF.md](../HANDOFF.md)** — *live* current state + open follow-ups (read this first if you're picking up the project)
+- [ARCHITECTURE.md](../ARCHITECTURE.md) — how the pieces fit (mermaid diagrams + walkthrough)
+- [IDEA.md](../IDEA.md) — the *why* (design rationale, every decision)
+- [PLAN.md](../PLAN.md) — *historical* phased plan that drove v1 (frozen, not a to-do)
+- [TESTING.md](../TESTING.md) — how to validate (Swagger UI, curl, CI)
+- [CONTRIBUTING.md](../CONTRIBUTING.md) — dev loop
 
 ## Pluggable backends
 
@@ -530,4 +534,4 @@ See `store.LocalFile` / `store.Memory` for example Store impls;
 
 ## License
 
-Apache-2.0. See [LICENSE](./LICENSE).
+Apache-2.0. See [LICENSE](../LICENSE).

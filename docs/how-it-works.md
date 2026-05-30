@@ -1,6 +1,9 @@
 # How it works
 
-Mechanics only. For *why* it's built this way, see [`why.md`](why.md) and the
+Mechanics of the **range-aware FST engine** — the one that answers
+`IsKnownVulnerable(shard, pkg, version)`. The name-only [bloom engine](bloom.md)
+is the simpler sibling (one bitset probe per query); this document is about the
+FST. For *why* it's built this way, see [`why.md`](why.md) and the
 [ADRs](adr/). For numbers, see [`benchmarks.md`](benchmarks.md).
 
 ## 1. The question being answered
@@ -145,8 +148,9 @@ drift.
 
 ```
 internal/fst/        FST engine (builder, bundle, engine, ranges, delta, version)
-cmd/fastvuln-fst/    CLI driver
+cmd/fastvuln-fst/    FST worker CLI (build-full / apply-delta)
+filter/              bloom engine (name-only, see docs/bloom.md)
+cmd/fastvuln-bloom/  bloom worker CLI (build-full / apply-delta)
 examples/fst-consumer/  minimal library consumer
-bench/               benchmarks + auto-generated outputs (RAMCOMPARE*.md)
-filter/              legacy bloom engine (preserved, see docs/legacy-bloom.md)
+bench/               benchmarks + validation harness + auto-generated outputs
 ```
