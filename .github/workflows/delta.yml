@@ -1,4 +1,4 @@
-name: build-bloom-delta
+name: build-delta
 on:
   workflow_dispatch:
     inputs:
@@ -14,7 +14,7 @@ permissions:
   actions: read  # to download artifacts from previous runs
 
 concurrency:
-  group: build-bloom-delta
+  group: build-delta
   cancel-in-progress: false  # let an in-flight delta finish
 
 jobs:
@@ -26,26 +26,25 @@ jobs:
       - uses: jdx/mise-action@v2
       - run: make bootstrap
 
-      - name: Download latest snapshot
+      - name: Download latest bundle
         uses: dawidd6/action-download-artifact@v6
         with:
           # workflow_search broadens the lookup to any workflow in the repo;
           # search_artifacts makes the action iterate past successful runs
           # until it finds one that actually carries this artifact, instead
-          # of failing on the latest success that lacks it. The bloom and FST
-          # pipelines stay isolated because they use distinct artifact names.
+          # of failing on the latest success that lacks it.
           workflow_search: true
           search_artifacts: true
           workflow_conclusion: success
-          name: fastvuln-bloom-snapshot
+          name: fastvuln-bundle
           path: ./inbound
 
       - name: Apply delta
         run: |
-          go run ./cmd/fastvuln-bloom apply-delta \
+          go run ./cmd/fastvuln apply-delta \
             --ecosystems=${{ inputs.ecosystems || 'npm' }} \
-            --in=./inbound/snapshot.bin \
-            --out=snapshot.bin \
+            --in=./inbound/bundle.tar.gz \
+            --out=bundle.tar.gz \
             --summary=summary.json \
             --markdown=summary.md
 
@@ -56,7 +55,7 @@ jobs:
             cat summary.md >> "$GITHUB_STEP_SUMMARY"
           else
             {
-              echo "## fastvuln-bloom — apply-delta"
+              echo "## fastvuln — apply-delta"
               echo
               echo "_Summary file not produced — the apply step failed before writing it._"
             } >> "$GITHUB_STEP_SUMMARY"
@@ -65,18 +64,18 @@ jobs:
       - name: Decide whether to upload
         id: gate
         run: |
-          if [ -f snapshot.bin ]; then
+          if [ -f bundle.tar.gz ]; then
             echo "any_changes=true" >> "$GITHUB_OUTPUT"
           else
             echo "any_changes=false" >> "$GITHUB_OUTPUT"
             echo >> "$GITHUB_STEP_SUMMARY"
-            echo "_No artifact uploaded — upstream had no changes since the last cursor. The previous snapshot remains current._" >> "$GITHUB_STEP_SUMMARY"
+            echo "_No artifact uploaded — upstream had no changes since the last cursor. The previous bundle remains current._" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload snapshot (only if changed)
+      - name: Upload bundle (only if changed)
         if: steps.gate.outputs.any_changes == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: fastvuln-bloom-snapshot
-          path: snapshot.bin
+          name: fastvuln-bundle
+          path: bundle.tar.gz
           retention-days: 30

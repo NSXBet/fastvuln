@@ -71,4 +71,4 @@ external dep meets the 1.3× threshold to displace the stdlib winner.
 - Pods see at most a small `O(dirty_pkgs)` secondary in front of the base FST
   until the next compaction lands.
 - Atomic pointer swap (RCU) is the only synchronization between hot path and
-  refresh — the same pattern the bloom engine uses in `filter/filter.go`.
+  refresh — readers never block on a snapshot swap.

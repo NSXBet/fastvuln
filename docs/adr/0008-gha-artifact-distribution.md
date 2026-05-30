@@ -16,8 +16,8 @@ Constraints:
 ## Decision
 
 - **POC**: publish to **GitHub Actions artifacts** of the build workflow.
-  Both `build-fst-full` (weekly + manual) and `build-fst-delta` (hourly)
-  push to the same artifact name `fastvuln-fst-bundle`.
+  Both `build-full` (weekly + manual) and `build-delta` (every 10 min)
+  push to the same artifact name `fastvuln-bundle`.
 - **Production**: move to **GitHub Releases** (one rolling release `current`,
   files uploaded with `--clobber`) once the consumer surface is stable.
 - Storage is abstracted behind a `SnapshotStore` interface so S3, GCS, R2,
@@ -67,7 +67,7 @@ existing infra can plug them in.
 ## Consequences
 
 - The POC's workflows match the storage choice exactly:
-  `.github/workflows/build-fst.yml` + `.github/workflows/delta-fst.yml` both
-  push to artifact `fastvuln-fst-bundle`.
+  `.github/workflows/build.yml` + `.github/workflows/delta.yml` both
+  push to artifact `fastvuln-bundle`.
 - The migration to Releases happens once on the orc side; pod consumers
   switch their `SnapshotStore` config.

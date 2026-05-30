@@ -1132,9 +1132,9 @@ func defaultCache() string {
 }
 
 type coverage struct {
-	Pairs         int
-	WithVersions  int
-	RangeOnly     int
+	Pairs        int
+	WithVersions int
+	RangeOnly    int
 }
 
 func computeCoverage(dir, eco string) coverage {

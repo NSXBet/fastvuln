@@ -6,12 +6,11 @@ with a new one rather than rewriting it.
 
 | # | Title | Status |
 |---|---|---|
-| [0001](0001-two-engines.md) | Two engines — range-aware FST and name-only bloom | Accepted |
+| [0001](0001-fst-engine.md) | The FST engine — and why bloom and other compact filters don't solve this problem | Accepted |
 | [0002](0002-pkg-keys-range-blob.md) | Package-name keys with per-pkg range blob | Accepted |
 | [0003](0003-osv-source-of-truth.md) | OSV as the only source of truth | Accepted |
 | [0004](0004-lsm-incremental.md) | LSM-style incremental refresh | Accepted |
 | [0005](0005-shard-local-fsts.md) | Shard-local FSTs, not a global FST | Accepted |
-| [0006](0006-bloom-and-fst-independent.md) | Bloom and FST are independent engines, not layered | Accepted |
 | [0007](0007-rejected-alternatives.md) | Rejected alternatives (Roaring, PB, SQLite, …) | Accepted |
 | [0008](0008-gha-artifact-distribution.md) | GH Actions artifact (POC) → GH Releases (prod) | Accepted |
 | [0009](0009-full-plus-deltas.md) | Publish both full snapshots and deltas | Accepted |

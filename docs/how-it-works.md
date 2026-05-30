@@ -1,10 +1,9 @@
 # How it works
 
-Mechanics of the **range-aware FST engine** — the one that answers
-`IsKnownVulnerable(shard, pkg, version)`. The name-only [bloom engine](bloom.md)
-is the simpler sibling (one bitset probe per query); this document is about the
-FST. For *why* it's built this way, see [`why.md`](why.md) and the
-[ADRs](adr/). For numbers, see [`benchmarks.md`](benchmarks.md).
+Mechanics of the engine that answers `IsKnownVulnerable(shard, pkg, version)`.
+For *why* it's built this way (and why not a bloom or other compact filter), see
+[`why.md`](why.md) and the [ADRs](adr/). For numbers, see
+[`benchmarks.md`](benchmarks.md).
 
 ## 1. The question being answered
 
@@ -55,12 +54,12 @@ End-to-end: sub-µs per query. No I/O. No locks on the hot path.
 ## 4. How a snapshot gets built
 
 Two workflows, both publishing to the same GitHub Actions artifact
-`fastvuln-fst-bundle`:
+`fastvuln-bundle`:
 
 | Workflow | Cadence | Input | Output |
 |---|---|---|---|
-| `build-fst-full` | weekly + manual | OSV `all.zip` | full rebuild |
-| `build-fst-delta` | hourly | OSV `modified_id.csv` since last cursor | delta applied to base + republish |
+| `build-full` | weekly + manual | OSV `all.zip` | full rebuild |
+| `build-delta` | every 10 min | OSV `modified_id.csv` since last cursor | delta applied to base + republish |
 
 Both extract `affected[].ranges[].events[]` (symbolic) **and**
 `affected[].versions[]` (enumerated points) into the per-pkg range blob — so
@@ -148,9 +147,7 @@ drift.
 
 ```
 internal/fst/        FST engine (builder, bundle, engine, ranges, delta, version)
-cmd/fastvuln-fst/    FST worker CLI (build-full / apply-delta)
-filter/              bloom engine (name-only, see docs/bloom.md)
-cmd/fastvuln-bloom/  bloom worker CLI (build-full / apply-delta)
+cmd/fastvuln/        worker CLI (build-full / apply-delta)
 examples/fst-consumer/  minimal library consumer
-bench/               benchmarks + validation harness + auto-generated outputs
+bench/               benchmarks (ramcompare, lsmsecondary) + validation harness
 ```

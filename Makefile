@@ -42,26 +42,22 @@ bench-compare:
 	$(GO) install golang.org/x/perf/cmd/benchstat@latest
 	benchstat bench/main.txt bench/latest.txt
 
-.PHONY: ram-proof
-ram-proof:
-	mkdir -p bench
-	$(GO) run ./bench/cmd/ramproof > bench/ram-report.json
-	@cat bench/ram-report.json
-
-# Empirically prove BOTH engines work against the real OSV corpus: bloom has
-# zero false negatives + on-target FPR; FST recalls every enumerated affected
-# version and never false-positives. Exits non-zero on any violation, so it can
-# gate CI. Override the ecosystem with VALIDATE_ECO=PyPI (etc).
+# Empirically prove the FST engine works against the real OSV corpus: exact
+# recall over enumerated affected versions, safe-version exclusion, a
+# differential oracle dominated by out-of-range queries, no false positives,
+# and determinism. Exits non-zero on any violation, so it gates CI. Override
+# the ecosystem with VALIDATE_ECO=PyPI (etc).
 .PHONY: validate
-validate: ## Validate both engines against real OSV; writes bench/validation-<eco>.md
+validate: ## Validate the FST engine against real OSV; writes bench/validation-<eco>.md
 	mkdir -p bench
 	$(GO) run ./bench/cmd/validate \
 		-ecosystem $(or $(VALIDATE_ECO),npm) \
 		-markdown bench/validation-$(or $(VALIDATE_ECO),npm).md
 
-# Compare deterministic in-memory layouts (FST, front-coded, blob+offsets,
-# map, slice, bloom, rawjson) against the OSV npm shard. Downloads the OSV
-# dump on first run; cache controlled via BENCH_CACHE (default $TMPDIR/...).
+# Compare candidate in-memory layouts (FST, front-coded, blob+offsets, map,
+# slice, a name-only bloom baseline, rawjson) against the OSV npm shard — the
+# evidence behind ADR-0001's choice of the FST. Downloads the OSV dump on first
+# run; cache controlled via BENCH_CACHE (default $TMPDIR/...).
 .PHONY: ram-compare
 ram-compare:
 	mkdir -p bench
@@ -73,10 +69,8 @@ ram-compare:
 	@echo
 	@echo "Wrote bench/RAMCOMPARE.md and bench/ramcompare-$(or $(RAMCOMPARE_ECO),npm).json"
 
-# Run FST + bloom + fst_ranges over every OSV ecosystem, then aggregate (every
-# shard in one process — realistic prod RAM). First run downloads ~1-2 GB of
-# zips. The `fst_ranges` mode is the range-aware index (100% advisory coverage,
-# including range-only) that the 5-agent research converged on.
+# Run the range-aware FST over every OSV ecosystem, then aggregate (every shard
+# in one process — realistic prod RAM). First run downloads ~1-2 GB of zips.
 .PHONY: ram-compare-all
 ram-compare-all:
 	mkdir -p bench
@@ -87,9 +81,7 @@ ram-compare-all:
 	@echo
 	@echo "Wrote bench/RAMCOMPARE-ALL.md and bench/ramcompare-all.json"
 
-# Multi-shard subset: npm + Go + PyPI. Useful when the user's workload only
-# touches those three ecosystems and the all-shard footprint is overkill.
-# Override the list via RAMCOMPARE_SUBSET="npm,Go,PyPI,Maven".
+# Multi-shard subset: npm + Go + PyPI. Override via RAMCOMPARE_SUBSET="npm,Go,PyPI,Maven".
 .PHONY: ram-compare-subset
 ram-compare-subset:
 	mkdir -p bench
@@ -100,43 +92,9 @@ ram-compare-subset:
 	@echo
 	@echo "Wrote bench/RAMCOMPARE-SUBSET.md and bench/ramcompare-subset.json"
 
-.PHONY: e2e
-e2e:
-	$(GO) test -tags=e2e -count=1 -timeout=60s ./e2e/...
-
-.PHONY: e2e-real
-e2e-real:
-	FASTVULN_ALLOW_REAL_OSV=1 $(GO) test -tags=realosv -count=1 -timeout=10m -v ./e2e/...
-
-.PHONY: smoke
-smoke:
-	scripts/smoke.sh
-
-.PHONY: run
-run:
-	@echo "Starting osv-proxy on :8088 with real OSV data (npm,Hex,crates.io)"
-	@echo "Swagger UI: http://localhost:8088/docs"
-	@echo "Stats:      http://localhost:8088/stats"
-	$(GO) run ./examples/osv-proxy --addr :8088 --shards npm,Hex,crates.io
-
-.PHONY: run-static
-run-static:
-	@echo "Starting osv-proxy on :8088 with offline static fixtures (npm,PyPI,Go)"
-	@echo "Swagger UI: http://localhost:8088/docs"
-	$(GO) run ./examples/osv-proxy --addr :8088 --shards npm,PyPI,Go --static
-
-.PHONY: snapshot
-snapshot:
-	mkdir -p tmp
-	$(GO) run ./cmd/fastvuln build --source-dir=testdata/osv-fixtures --out=tmp/snapshot.bin
-
-.PHONY: inspect
-inspect:
-	$(GO) run ./cmd/fastvuln inspect tmp/snapshot.bin
-
 .PHONY: clean
 clean:
-	rm -rf tmp bench/latest.txt bench/ram-report.json
+	rm -rf tmp bench/latest.txt
 
 # ---------- LSM secondary bench ----------
 .PHONY: lsm-bench
@@ -168,28 +126,22 @@ act-check:
 act-install:
 	brew install act
 
-.PHONY: act-build-fst
-act-build-fst: act-check ## Run WF1 (build-full) locally via act
+.PHONY: act-build
+act-build: act-check ## Run the build-full workflow locally via act
 	act workflow_dispatch \
-		-W .github/workflows/build-fst.yml \
+		-W .github/workflows/build.yml \
 		-P ubuntu-latest=catthehacker/ubuntu:act-latest
 
-.PHONY: act-delta-fst
-act-delta-fst: act-check ## Run WF2 (apply-delta) locally via act
+.PHONY: act-delta
+act-delta: act-check ## Run the build-delta workflow locally via act
 	act workflow_dispatch \
-		-W .github/workflows/delta-fst.yml \
+		-W .github/workflows/delta.yml \
 		-P ubuntu-latest=catthehacker/ubuntu:act-latest
 
-.PHONY: act-build-bloom
-act-build-bloom: act-check ## Run the bloom build-full workflow locally via act
+.PHONY: act-validate
+act-validate: act-check ## Run the validate-engine workflow locally via act
 	act workflow_dispatch \
-		-W .github/workflows/build-bloom.yml \
-		-P ubuntu-latest=catthehacker/ubuntu:act-latest
-
-.PHONY: act-delta-bloom
-act-delta-bloom: act-check ## Run the bloom apply-delta workflow locally via act
-	act workflow_dispatch \
-		-W .github/workflows/delta-bloom.yml \
+		-W .github/workflows/validate.yml \
 		-P ubuntu-latest=catthehacker/ubuntu:act-latest
 
 .PHONY: act-ram-compare

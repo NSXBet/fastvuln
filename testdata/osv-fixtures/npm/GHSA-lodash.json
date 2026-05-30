@@ -1,7 +1,0 @@
-{
-  "id": "GHSA-jf85-cpcp-j695",
-  "summary": "Prototype Pollution in lodash",
-  "affected": [
-    { "package": { "ecosystem": "npm", "name": "lodash" } }
-  ]
-}

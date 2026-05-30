@@ -28,14 +28,6 @@ jobs:
       - run: make bootstrap
       - run: make test
 
-  e2e:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-      - run: make bootstrap
-      - run: make e2e
-
   bench:
     runs-on: ubuntu-latest
     steps:
@@ -48,14 +40,3 @@ jobs:
         with:
           name: bench-latest
           path: bench/latest.txt
-
-  ram-proof:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
-      - run: make ram-proof
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ram-report
-          path: bench/ram-report.json

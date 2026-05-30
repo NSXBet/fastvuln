@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "=== act smoke test: build-fst-full ==="
-make act-build-fst
+echo "=== act smoke test: build-full ==="
+make act-build
 
 BUNDLE="bundle.tar.gz"
 if [ ! -f "$BUNDLE" ]; then

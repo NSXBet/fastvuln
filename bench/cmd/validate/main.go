@@ -1,45 +1,31 @@
-// Command validate empirically proves that both lookup engines actually work,
-// against the real OSV corpus for an ecosystem — not synthetic fixtures.
+// Command validate empirically proves the FST engine actually works, against
+// the real OSV corpus for an ecosystem — not synthetic fixtures.
 //
 // It fetches <ecosystem>/all.zip once, derives ground truth straight from the
-// OSV records, builds BOTH engines through their real code paths (including the
-// serialize → deserialize round-trip the shipped artifacts use), then checks:
+// OSV records, builds the engine through its real code path (including the
+// serialize → deserialize round-trip the shipped artifact uses), then checks:
 //
-//	BLOOM (probabilistic, name-only)
-//	  1. zero false negatives — every package name that appears in any advisory
-//	     must return MayContain=true. This is the engine's core guarantee.
-//	  2. false-positive rate — query millions of names that are NOT in the set;
-//	     the observed hit rate must be at/under the configured target.
+//  1. exact recall — every explicitly-enumerated affected version (OSV
+//     `affected[].versions`, indexed as point ranges) must return
+//     IsKnownVulnerable=true. Exact ground truth, comparator-independent.
+//  2. safe-version exclusion (NEGATIVE) — for a package whose entire
+//     aggregated range set is exactly one `[introduced, fixed)` range, the
+//     `fixed` version itself must return false. The canonical "I upgraded to
+//     the published fix, am I clear?" query.
+//  3. differential oracle (NEGATIVE-heavy) — a naive per-package list of the
+//     same ranges, evaluated with the engine's own RangeContains, must agree
+//     with the engine across a boundary-rich query set dominated by
+//     out-of-range (safe) versions. Catches any storage/retrieval defect.
+//  4. no false positives on unknown packages — random (non-advisory package,
+//     random version) pairs must return false.
+//  5. determinism — the same query returns the same answer twice.
 //
-//	FST (deterministic, range-aware)
-//	  3. exact recall — every explicitly-enumerated affected version (OSV
-//	     `affected[].versions`, indexed as point ranges) must return
-//	     IsKnownVulnerable=true. Exact ground truth, comparator-independent.
-//	  4. safe-version exclusion (NEGATIVE) — for a package whose entire
-//	     aggregated range set is exactly one `[introduced, fixed)` range, the
-//	     `fixed` version itself must return false. The canonical "I upgraded to
-//	     the published fix, am I clear?" query. Comparator-independent ground
-//	     truth (relies only on `v < v` being false).
-//	  5. differential oracle (NEGATIVE-heavy) — a naive per-package list of the
-//	     same ranges, evaluated with the engine's own RangeContains, must agree
-//	     with the engine across a boundary-rich query set dominated by
-//	     out-of-range (safe) versions. Catches any storage/retrieval defect.
-//	  6. no false positives on unknown packages — random (non-advisory package,
-//	     random version) pairs must return false.
-//	  7. determinism — the same query returns the same answer twice.
+// Negative checks use only version strings ParseVersion accepts on a supported
+// shard (npm/Go/crates.io), so a `false` can only come from correct range
+// exclusion, not the ParseVersion-fail short-circuit. Ground truth is extracted
+// with fst.ExtractRangesFromRecord — the exact function the builder uses.
 //
-// Soundness notes (verified against internal/fst): negative checks use only
-// version strings that ParseVersion accepts on a supported shard (npm/Go/
-// crates.io), so a `false` result can only come from correct range exclusion,
-// not from the ParseVersion-fail short-circuit in IsKnownVulnerable. The FST
-// ground truth is extracted with fst.ExtractRangesFromRecord — the exact
-// function the builder uses — so the oracle's range set matches the index
-// (including sub-ecosystem matching). Checks 5 shares the comparator with the
-// engine, so it validates the storage layer, not RangeContains/ParseVersion
-// themselves (those are covered by internal/fst/engine_property_test.go).
-//
-// Exit code is non-zero if any hard guarantee is violated, so it doubles as a
-// CI gate.
+// Exit code is non-zero if any guarantee is violated, so it doubles as a CI gate.
 package main
 
 import (
@@ -56,34 +42,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/NSXBet/fastvuln"
-	"github.com/NSXBet/fastvuln/filter"
 	"github.com/NSXBet/fastvuln/internal/fst"
-	"github.com/NSXBet/fastvuln/internal/pkg/osvhttp"
 	"github.com/NSXBet/fastvuln/osvfetch"
 )
-
-// memFetcher serves a single in-memory all.zip so the real bloom build path
-// (fastvuln.Build → osvhttp.Source) runs without a second download.
-type memFetcher struct{ zip []byte }
-
-func (m memFetcher) FetchAllZip(context.Context, string) ([]byte, error) { return m.zip, nil }
-func (m memFetcher) FetchModified(context.Context, string) ([]byte, error) {
-	return nil, fmt.Errorf("not needed")
-}
-func (m memFetcher) FetchRecord(context.Context, string, string) ([]byte, error) {
-	return nil, fmt.Errorf("not needed")
-}
 
 type pkgVer struct{ pkg, ver string }
 
 func main() {
 	eco := flag.String("ecosystem", "npm", "OSV ecosystem to validate")
 	baseURL := flag.String("base-url", "", "OSV base URL (empty = public)")
-	fprTarget := flag.Float64("fpr", 0.001, "configured bloom false-positive target")
-	fprSamples := flag.Int("fpr-samples", 2_000_000, "non-member queries for the FPR measurement")
-	tolerance := flag.Float64("fpr-tolerance", 1.5, "observed FPR may be up to target × tolerance")
-	fpSamples := flag.Int("fst-negative-samples", 200_000, "random (pkg,version) pairs for the unknown-package false-positive check")
+	fpSamples := flag.Int("negative-samples", 200_000, "random (pkg,version) pairs for the unknown-package false-positive check")
 	diffPkgs := flag.Int("diff-packages", 30_000, "packages sampled for the differential oracle")
 	diffProbes := flag.Int("diff-probes", 16, "cross-package probe versions per sampled package")
 	mdPath := flag.String("markdown", "", "write the markdown report here (also printed to stdout)")
@@ -101,18 +69,19 @@ func main() {
 	}
 	fmt.Fprintf(os.Stderr, "fetched %.1f MiB\n", float64(len(zipBytes))/(1<<20))
 
-	// ---- ground truth straight from the OSV records ----
-	// bloomNames: affected package names (matches the bloom build's filter).
-	// byPkg: aggregated ranges per package, via the exact function the FST
-	// builder uses — so the oracle's range set equals the index's.
-	bloomNames, byPkg, advisories, err := groundTruth(zipBytes, *eco)
+	// ---- ground truth: aggregated ranges per package, via the exact function
+	// the builder uses, so the oracle's range set equals the index's. ----
+	byPkg, advisories, err := groundTruth(zipBytes, *eco)
 	if err != nil {
 		die("parse zip: %v", err)
 	}
+	names := make(map[string]struct{}, len(byPkg))
+	for pkg := range byPkg {
+		names[pkg] = struct{}{}
+	}
 
-	// Derive the enumerated affected versions (KindPoint rows) for the recall
-	// check, and a pool of parseable boundary versions for the differential
-	// oracle's cross-package probes.
+	// Enumerated affected versions (KindPoint rows) for recall; parseable
+	// boundary versions for the differential oracle's cross-package probes.
 	var enumerated []pkgVer
 	probeSet := map[string]struct{}{}
 	for pkg, rs := range byPkg {
@@ -131,45 +100,24 @@ func main() {
 		}
 	}
 	probePool := sortedKeys(probeSet)
-	fmt.Fprintf(os.Stderr, "ground truth: %d advisories, %d names, %d ranges over %d pkgs, %d enumerated versions, %d distinct probe versions\n",
-		advisories, len(bloomNames), countRanges(byPkg), len(byPkg), len(enumerated), len(probePool))
+	fmt.Fprintf(os.Stderr, "ground truth: %d advisories, %d ranges over %d pkgs, %d enumerated versions, %d distinct probe versions\n",
+		advisories, countRanges(byPkg), len(byPkg), len(enumerated), len(probePool))
 
-	// ---- build BOTH engines via their real code paths ----
-	bloom := buildBloomRoundTrip(ctx, *eco, zipBytes, *fprTarget)
 	engine, closeEngine := buildFSTRoundTrip(ctx, *eco, zipBytes)
 	defer closeEngine()
 
-	rep := &report{Ecosystem: *eco, Advisories: advisories, Names: len(bloomNames), Enumerated: len(enumerated), FPRTarget: *fprTarget}
+	rep := &report{Ecosystem: *eco, Advisories: advisories, Pkgs: len(byPkg), Enumerated: len(enumerated)}
 	rng := rand.New(rand.NewSource(0xFA57))
 
-	// ---- CHECK 1: bloom zero false negatives over every real name ----
-	for name := range bloomNames {
-		if got, err := bloom.MayContain(*eco, name); err != nil || !got {
-			rep.BloomFalseNegatives++
-			rep.sample(&rep.BloomFNSamples, name)
-		}
-	}
-
-	// ---- CHECK 2: bloom false-positive rate on non-members ----
-	hits := 0
-	for i := 0; i < *fprSamples; i++ {
-		if got, _ := bloom.MayContain(*eco, nonMember(rng, bloomNames)); got {
-			hits++
-		}
-	}
-	rep.FPRSamples = *fprSamples
-	rep.FPRObserved = float64(hits) / float64(*fprSamples)
-	rep.FPRBudget = *fprTarget * *tolerance
-
-	// ---- CHECK 3: FST exact recall over every enumerated affected version ----
+	// ---- CHECK 1: exact recall over every enumerated affected version ----
 	for _, pv := range enumerated {
 		if !engine.IsKnownVulnerable(*eco, pv.pkg, pv.ver) {
-			rep.FSTRecallMisses++
-			rep.sample(&rep.FSTMissSamples, pv.pkg+"@"+pv.ver)
+			rep.RecallMisses++
+			rep.sample(&rep.MissSamples, pv.pkg+"@"+pv.ver)
 		}
 	}
 
-	// ---- CHECK 4 (NEGATIVE): safe-version exclusion ----
+	// ---- CHECK 2 (NEGATIVE): safe-version exclusion ----
 	// A package whose ENTIRE aggregated range set is exactly one
 	// [introduced, fixed) range: the fixed version is the first safe version and
 	// nothing else re-covers it, so it must be reported NOT vulnerable.
@@ -191,12 +139,7 @@ func main() {
 		}
 	}
 
-	// ---- CHECK 5 (NEGATIVE-heavy): differential oracle ----
-	// Naive per-package model evaluated with the engine's own RangeContains must
-	// agree with the engine for every parseable query. The query set per package
-	// is its own boundary versions plus a sample of other packages' versions —
-	// the latter are almost all out-of-range (safe), so this is dominated by
-	// negative cases.
+	// ---- CHECK 3 (NEGATIVE-heavy): differential oracle ----
 	naive := func(pkg, v string) bool {
 		qv, ok := fst.ParseVersion(*eco, v)
 		if !ok {
@@ -233,18 +176,18 @@ func main() {
 		}
 	}
 
-	// ---- CHECK 6: FST no false positives on unknown (non-advisory) packages ----
+	// ---- CHECK 4: no false positives on unknown (non-advisory) packages ----
 	for i := 0; i < *fpSamples; i++ {
-		pkg := nonMember(rng, bloomNames)
+		pkg := nonMember(rng, names)
 		ver := fmt.Sprintf("%d.%d.%d", rng.Intn(50), rng.Intn(50), rng.Intn(50))
 		if engine.IsKnownVulnerable(*eco, pkg, ver) {
-			rep.FSTFalsePositives++
-			rep.sample(&rep.FSTFPSamples, pkg+"@"+ver)
+			rep.FalsePositives++
+			rep.sample(&rep.FPSamples, pkg+"@"+ver)
 		}
 	}
-	rep.FSTNegativeSamples = *fpSamples
+	rep.NegativeSamples = *fpSamples
 
-	// ---- CHECK 7: determinism over a sample of enumerated pairs ----
+	// ---- CHECK 5: determinism over a sample of enumerated pairs ----
 	rep.DeterminismChecked = min(len(enumerated), 50_000)
 	for i := 0; i < rep.DeterminismChecked; i++ {
 		pv := enumerated[i]
@@ -269,16 +212,14 @@ func main() {
 	}
 }
 
-// groundTruth parses every record once: the set of affected package names (the
-// bloom's filter, exact ecosystem match, matching the bloom build path) and the
-// per-package aggregated ranges (via fst.ExtractRangesFromRecord — the exact
-// function the FST builder uses, including sub-ecosystem matching).
-func groundTruth(zipBytes []byte, shard string) (names map[string]struct{}, byPkg map[string][]fst.ExtractedRange, advisories int, err error) {
+// groundTruth parses every record into the per-package aggregated ranges, via
+// fst.ExtractRangesFromRecord — the exact function the FST builder uses,
+// including sub-ecosystem matching.
+func groundTruth(zipBytes []byte, shard string) (byPkg map[string][]fst.ExtractedRange, advisories int, err error) {
 	zr, zerr := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if zerr != nil {
-		return nil, nil, 0, zerr
+		return nil, 0, zerr
 	}
-	names = make(map[string]struct{})
 	byPkg = make(map[string][]fst.ExtractedRange)
 	for _, f := range zr.File {
 		if !strings.HasSuffix(f.Name, ".json") {
@@ -286,36 +227,30 @@ func groundTruth(zipBytes []byte, shard string) (names map[string]struct{}, byPk
 		}
 		rc, oerr := f.Open()
 		if oerr != nil {
-			return nil, nil, 0, oerr
+			return nil, 0, oerr
 		}
 		data, rerr := io.ReadAll(rc)
 		rc.Close()
 		if rerr != nil {
-			return nil, nil, 0, rerr
+			return nil, 0, rerr
 		}
 		var rec fst.OSVRecord
 		if json.Unmarshal(data, &rec) != nil {
-			continue // skip unparseable records, same as the builders
+			continue // skip unparseable records, same as the builder
 		}
 		advisories++
-		for _, a := range rec.Affected {
-			if a.Package.Ecosystem == shard && a.Package.Name != "" {
-				names[a.Package.Name] = struct{}{}
-			}
-		}
 		for _, r := range fst.ExtractRangesFromRecord(shard, &rec) {
 			byPkg[r.Pkg] = append(byPkg[r.Pkg], r)
 		}
 	}
-	return names, byPkg, advisories, nil
+	return byPkg, advisories, nil
 }
 
 // ownBoundaryVersions returns the parseable introduced/fixed boundary version
-// strings for a package's ranges — a mix of in-range (introduced) and
-// out-of-range (the exclusive fixed boundary) points to probe.
+// strings for a package's ranges — a mix of in-range and out-of-range points.
 func ownBoundaryVersions(shard string, rs []fst.ExtractedRange) []string {
 	seen := map[string]struct{}{}
-	var out []string
+	out := make([]string, 0, len(rs)*2)
 	for _, r := range rs {
 		for _, v := range [2]string{r.Intro, r.Fixed} {
 			if v == "" || v == "0" {
@@ -331,25 +266,6 @@ func ownBoundaryVersions(shard string, rs []fst.ExtractedRange) []string {
 		}
 	}
 	return out
-}
-
-// buildBloomRoundTrip builds the bloom through the real fastvuln.Build pipeline,
-// then serializes and reloads it so the snapshot format is exercised too.
-func buildBloomRoundTrip(ctx context.Context, eco string, zipBytes []byte, fpr float64) *filter.Filter {
-	src := &osvhttp.Source{Fetcher: memFetcher{zip: zipBytes}, Ecosystems: []string{eco}}
-	f, err := fastvuln.Build(ctx, fastvuln.BuildConfig{Shards: []string{eco}, FalsePositiveRate: fpr}, src)
-	if err != nil {
-		die("build bloom: %v", err)
-	}
-	var buf bytes.Buffer
-	if _, err := f.WriteTo(&buf); err != nil {
-		die("bloom WriteTo: %v", err)
-	}
-	g, err := filter.ReadFrom(&buf)
-	if err != nil {
-		die("bloom ReadFrom: %v", err)
-	}
-	return g
 }
 
 // buildFSTRoundTrip builds the FST shard, packs it into a bundle on disk, and
@@ -375,7 +291,7 @@ func buildFSTRoundTrip(ctx context.Context, eco string, zipBytes []byte) (*fst.E
 	return engine, func() { engine.Close(); os.Remove(tmp.Name()) }
 }
 
-// nonMember returns a random string guaranteed not to be in the name set.
+// nonMember returns a random string guaranteed not to be an indexed package name.
 func nonMember(rng *rand.Rand, names map[string]struct{}) string {
 	for {
 		k := fmt.Sprintf("fastvuln-probe-%d-%d", rng.Int63(), rng.Int63())
@@ -405,20 +321,12 @@ func countRanges(byPkg map[string][]fst.ExtractedRange) int {
 type report struct {
 	Ecosystem  string
 	Advisories int
-	Names      int
+	Pkgs       int
 	Enumerated int
-	FPRTarget  float64
 	Elapsed    time.Duration
 
-	BloomFalseNegatives int
-	BloomFNSamples      []string
-
-	FPRSamples  int
-	FPRObserved float64
-	FPRBudget   float64
-
-	FSTRecallMisses int
-	FSTMissSamples  []string
+	RecallMisses int
+	MissSamples  []string
 
 	SafeVersionChecked    int
 	SafeVersionViolations int
@@ -429,9 +337,9 @@ type report struct {
 	DiffMismatches int
 	DiffSamples    []string
 
-	FSTNegativeSamples int
-	FSTFalsePositives  int
-	FSTFPSamples       []string
+	NegativeSamples int
+	FalsePositives  int
+	FPSamples       []string
 
 	DeterminismChecked    int
 	DeterminismMismatches int
@@ -444,13 +352,11 @@ func (r *report) sample(dst *[]string, s string) {
 }
 
 func (r *report) allPass() bool {
-	return r.BloomFalseNegatives == 0 &&
-		r.FSTRecallMisses == 0 &&
+	return r.RecallMisses == 0 &&
 		r.SafeVersionViolations == 0 &&
 		r.DiffMismatches == 0 &&
-		r.FSTFalsePositives == 0 &&
-		r.DeterminismMismatches == 0 &&
-		r.FPRObserved <= r.FPRBudget
+		r.FalsePositives == 0 &&
+		r.DeterminismMismatches == 0
 }
 
 func pass(ok bool) string {
@@ -462,34 +368,29 @@ func pass(ok bool) string {
 
 func (r *report) markdown() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "## fastvuln — engine validation (`%s`)\n\n", r.Ecosystem)
-	fmt.Fprintf(&b, "Ground truth from %d advisories: **%d** distinct affected package names, **%d** enumerated (package, version) pairs. Built both engines through their real code paths (including serialize → deserialize) and queried.\n\n",
-		r.Advisories, r.Names, r.Enumerated)
+	fmt.Fprintf(&b, "## fastvuln — FST engine validation (`%s`)\n\n", r.Ecosystem)
+	fmt.Fprintf(&b, "Ground truth from %d advisories: %d packages, %d enumerated (package, version) pairs. Built the engine through its real code path (including serialize → deserialize) and queried.\n\n",
+		r.Advisories, r.Pkgs, r.Enumerated)
 
-	fmt.Fprintln(&b, "| Engine | Check | Result | Detail |")
-	fmt.Fprintln(&b, "|---|---|---|---|")
-	fmt.Fprintf(&b, "| bloom | zero false negatives | %s | %d / %d names missed |\n",
-		pass(r.BloomFalseNegatives == 0), r.BloomFalseNegatives, r.Names)
-	fmt.Fprintf(&b, "| bloom | false-positive rate | %s | observed %.5f over %d non-members (target %.4f, budget %.4f) |\n",
-		pass(r.FPRObserved <= r.FPRBudget), r.FPRObserved, r.FPRSamples, r.FPRTarget, r.FPRBudget)
-	fmt.Fprintf(&b, "| fst | exact recall (enumerated versions) | %s | %d / %d enumerated versions missed |\n",
-		pass(r.FSTRecallMisses == 0), r.FSTRecallMisses, r.Enumerated)
-	fmt.Fprintf(&b, "| fst | **safe-version exclusion** (negative) | %s | %d / %d single-range `fixed` versions wrongly flagged vulnerable |\n",
+	fmt.Fprintln(&b, "| Check | Result | Detail |")
+	fmt.Fprintln(&b, "|---|---|---|")
+	fmt.Fprintf(&b, "| exact recall (affected versions → vulnerable) | %s | %d / %d enumerated versions missed |\n",
+		pass(r.RecallMisses == 0), r.RecallMisses, r.Enumerated)
+	fmt.Fprintf(&b, "| safe-version exclusion (published `fixed` → not vulnerable) | %s | %d / %d single-range fixed versions wrongly flagged |\n",
 		pass(r.SafeVersionViolations == 0), r.SafeVersionViolations, r.SafeVersionChecked)
-	fmt.Fprintf(&b, "| fst | **differential vs naive oracle** (negative-heavy) | %s | %d / %d queries disagreed (%d were safe/out-of-range) |\n",
+	fmt.Fprintf(&b, "| differential vs independent oracle | %s | %d / %d queries disagreed (%d were safe/out-of-range) |\n",
 		pass(r.DiffMismatches == 0), r.DiffMismatches, r.DiffTotal, r.DiffNegatives)
-	fmt.Fprintf(&b, "| fst | no false positives (unknown pkgs) | %s | %d / %d random non-advisory queries flagged |\n",
-		pass(r.FSTFalsePositives == 0), r.FSTFalsePositives, r.FSTNegativeSamples)
-	fmt.Fprintf(&b, "| fst | determinism | %s | %d / %d repeated queries disagreed |\n",
+	fmt.Fprintf(&b, "| no false positives (unknown packages) | %s | %d / %d random non-advisory queries flagged |\n",
+		pass(r.FalsePositives == 0), r.FalsePositives, r.NegativeSamples)
+	fmt.Fprintf(&b, "| determinism | %s | %d / %d repeated queries disagreed |\n",
 		pass(r.DeterminismMismatches == 0), r.DeterminismMismatches, r.DeterminismChecked)
 	fmt.Fprintln(&b)
 
 	for label, samples := range map[string][]string{
-		"Bloom FN":              r.BloomFNSamples,
-		"FST recall-miss":       r.FSTMissSamples,
-		"FST safe-version-fail": r.SafeVersionSamples,
-		"FST differential":      r.DiffSamples,
-		"FST false-positive":    r.FSTFPSamples,
+		"recall-miss":    r.MissSamples,
+		"safe-version":   r.SafeVersionSamples,
+		"differential":   r.DiffSamples,
+		"false-positive": r.FPSamples,
 	} {
 		if len(samples) > 0 {
 			fmt.Fprintf(&b, "%s samples: `%s`\n\n", label, strings.Join(samples, "`, `"))

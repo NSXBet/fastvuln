@@ -24,7 +24,7 @@ func main() {
 	} else {
 		engine, err = fst.OpenFromGitHubArtifact(ctx, fst.Config{
 			Repo:         "NSXBet/fastvuln",
-			ArtifactName: "fastvuln-fst-bundle",
+			ArtifactName: "fastvuln-bundle",
 			Token:        os.Getenv("GITHUB_TOKEN"),
 			Shards:       []string{"npm"},
 		})

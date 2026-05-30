@@ -1,8 +1,0 @@
-.git
-.github
-bench
-tmp
-*.md
-e2e
-docker-compose.yml
-Dockerfile

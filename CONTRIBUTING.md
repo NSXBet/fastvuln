@@ -18,12 +18,11 @@ will go green.
 - `make test-property` — property tests (`-tags=property`)
 - `make bench` — write `bench/latest.txt`
 - `make bench-compare` — diff vs `bench/main.txt`
-- `make ram-proof` — measure RAM, write `bench/ram-report.json`
-- `make e2e` — docker-compose end-to-end
+- `make validate` — prove the engine against the real OSV catalog (recall + negatives)
+- `make ram-compare` — compare candidate in-memory layouts on the npm shard
 
 ## Style
 
 - Go formatted by `gofumpt` (run via `make fmt`).
 - No `Co-Authored-By` trailers on commits.
-- No deps added to the core `go.mod` without a strong reason. Optional integrations
-  live in sub-modules (`prom/`, `fastvulnfx/`).
+- No deps added to the core `go.mod` without a strong reason.

@@ -1,310 +1,370 @@
-// Command fastvuln is the ops CLI: build, inspect, query, serve.
 package main
 
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
+	"sort"
+	"strings"
 	"time"
 
-	"strings"
-
-	"github.com/NSXBet/fastvuln"
-	"github.com/NSXBet/fastvuln/filter"
-	"github.com/NSXBet/fastvuln/internal/pkg/config"
-	"github.com/NSXBet/fastvuln/internal/pkg/manager"
-	"github.com/NSXBet/fastvuln/internal/pkg/reloader"
-	"github.com/NSXBet/fastvuln/store"
+	"github.com/NSXBet/fastvuln/internal/fst"
+	"github.com/NSXBet/fastvuln/internal/pkg/osvhttp"
+	"github.com/NSXBet/fastvuln/osvfetch"
 )
+
+// runSummary is the JSON shape written by --summary; the same data feeds the
+// human-readable markdown written by --markdown. Workflows read it to decide
+// whether to upload the new bundle and to render the GH Actions step summary.
+type runSummary struct {
+	Operation    string         `json:"operation"`
+	StartedAt    time.Time      `json:"started_at"`
+	FinishedAt   time.Time      `json:"finished_at"`
+	CursorBefore string         `json:"cursor_before,omitempty"`
+	CursorAfter  string         `json:"cursor_after,omitempty"`
+	AnyChanges   bool           `json:"any_changes"`
+	Shards       []shardSummary `json:"shards"`
+	BundlePath   string         `json:"bundle_path,omitempty"`
+}
+
+type shardSummary struct {
+	Name             string `json:"name"`
+	DeltaAdvisoryIDs int    `json:"delta_advisory_ids"`
+	ModifiedRanges   int    `json:"modified_ranges"`
+	AdvisoriesAfter  int    `json:"advisories_after,omitempty"`
+	RangesAfter      int    `json:"ranges_after,omitempty"`
+	PkgsAfter        int    `json:"pkgs_after,omitempty"`
+	Status           string `json:"status"` // "applied" | "noop" | "rebuilt" | "error"
+	Error            string `json:"error,omitempty"`
+}
+
+func writeSummary(s *runSummary, jsonPath, mdPath string) {
+	if jsonPath != "" {
+		body, _ := json.MarshalIndent(s, "", "  ")
+		if err := os.WriteFile(jsonPath, body, 0o644); err != nil {
+			slog.Warn("write summary json failed", "err", err)
+		}
+	}
+	if mdPath != "" {
+		if err := os.WriteFile(mdPath, renderSummaryMarkdown(s), 0o644); err != nil {
+			slog.Warn("write summary md failed", "err", err)
+		}
+	}
+}
+
+func renderSummaryMarkdown(s *runSummary) []byte {
+	var b strings.Builder
+	title := "fastvuln — " + s.Operation
+	fmt.Fprintf(&b, "## %s\n\n", title)
+
+	switch {
+	case !s.AnyChanges && s.Operation == "apply-delta":
+		fmt.Fprintf(&b, "**Result:** no changes. Bundle was not regenerated.\n\n")
+	case s.AnyChanges:
+		fmt.Fprintf(&b, "**Result:** changes applied, bundle regenerated.\n\n")
+	default:
+		fmt.Fprintf(&b, "**Result:** bundle rebuilt.\n\n")
+	}
+
+	if s.CursorBefore != "" || s.CursorAfter != "" {
+		if s.CursorBefore == s.CursorAfter && s.CursorBefore != "" {
+			fmt.Fprintf(&b, "**Cursor:** `%s` (unchanged)\n\n", s.CursorBefore)
+		} else {
+			fmt.Fprintf(&b, "**Cursor:** `%s` → `%s`\n\n",
+				orDash(s.CursorBefore), orDash(s.CursorAfter))
+		}
+	}
+
+	fmt.Fprintln(&b, "| Shard | Status | Δ Advisories | Δ Ranges | Total advisories | Total ranges | Total pkgs |")
+	fmt.Fprintln(&b, "|---|---|---:|---:|---:|---:|---:|")
+	shards := append([]shardSummary(nil), s.Shards...)
+	sort.Slice(shards, func(i, j int) bool { return shards[i].Name < shards[j].Name })
+	for _, sh := range shards {
+		icon := statusIcon(sh.Status)
+		fmt.Fprintf(&b, "| `%s` | %s %s | %d | %d | %s | %s | %s |\n",
+			sh.Name, icon, sh.Status,
+			sh.DeltaAdvisoryIDs, sh.ModifiedRanges,
+			intOrDash(sh.AdvisoriesAfter), intOrDash(sh.RangesAfter), intOrDash(sh.PkgsAfter))
+	}
+
+	fmt.Fprintln(&b)
+	fmt.Fprintf(&b, "_Run took %s · finished at %s._\n",
+		s.FinishedAt.Sub(s.StartedAt).Round(time.Millisecond),
+		s.FinishedAt.UTC().Format(time.RFC3339))
+	return []byte(b.String())
+}
+
+func statusIcon(status string) string {
+	switch status {
+	case "applied", "rebuilt":
+		return "✅"
+	case "noop":
+		return "⚪"
+	case "error":
+		return "❌"
+	default:
+		return "•"
+	}
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "—"
+	}
+	return s
+}
+
+func intOrDash(n int) string {
+	if n == 0 {
+		return "—"
+	}
+	return fmt.Sprintf("%d", n)
+}
 
 func main() {
 	if len(os.Args) < 2 {
-		usage()
-		os.Exit(2)
+		fmt.Fprintf(os.Stderr, "usage: fastvuln <build-full|apply-delta> [flags]\n")
+		os.Exit(1)
 	}
-	cmd := os.Args[1]
-	args := os.Args[2:]
-	var err error
-	switch cmd {
-	case "build":
-		err = runBuild(args)
-	case "inspect":
-		err = runInspect(args)
-	case "query":
-		err = runQuery(args)
-	case "serve":
-		err = runServe(args)
-	case "-h", "--help", "help":
-		usage()
+	switch os.Args[1] {
+	case "build-full":
+		runBuildFull(os.Args[2:])
+	case "apply-delta":
+		runApplyDelta(os.Args[2:])
 	default:
-		usage()
-		os.Exit(2)
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "fastvuln:", err)
+		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", os.Args[1])
 		os.Exit(1)
 	}
 }
 
-func usage() {
-	fmt.Println(`fastvuln <command> [flags]
-
-Commands:
-  build    --source-dir DIR --out FILE         build a snapshot from static fixtures
-  inspect  FILE                                 dump snapshot metadata as JSON
-  query    --snapshot FILE --shard S --key K   probe a snapshot
-  serve    --config FILE --addr ADDR           run Manager + HTTP API (with hot reload)`)
-}
-
-func runBuild(args []string) error {
-	fs := flag.NewFlagSet("build", flag.ExitOnError)
-	dir := fs.String("source-dir", "testdata/osv-fixtures", "static source directory (ignored when --http is set)")
-	out := fs.String("out", "snapshot.bin", "output snapshot path (ignored when an S3 destination is set)")
-	fpr := fs.Float64("fpr", 0.001, "false positive rate")
-	useHTTP := fs.Bool("http", false, "fetch from OSV HTTP source instead of --source-dir")
-	ecosystemsCSV := fs.String("ecosystems", "npm,Hex,crates.io", "comma-separated ecosystems for --http")
-	baseURL := fs.String("osv-data-url", "", "override OSV HTTP base URL (default: public GCS bucket)")
-	s3Endpoint := fs.String("s3-endpoint", "", "S3 endpoint (e.g. minio:9000); enables S3 destination")
-	s3Bucket := fs.String("s3-bucket", "", "S3 bucket")
-	s3Key := fs.String("s3-key", "snapshot.bin", "S3 object key for the snapshot")
-	s3AccessKey := fs.String("s3-access-key", "", "S3 access key")
-	s3SecretKey := fs.String("s3-secret-key", "", "S3 secret key")
-	s3UseSSL := fs.Bool("s3-ssl", false, "use HTTPS for S3 endpoint")
+func runBuildFull(args []string) {
+	fs := flag.NewFlagSet("build-full", flag.ExitOnError)
+	ecosystems := fs.String("ecosystems", "npm", "comma-separated ecosystem list")
+	out := fs.String("out", "bundle.tar.gz", "output bundle path")
+	baseURL := fs.String("base-url", "", "OSV base URL (empty = public)")
+	summaryJSON := fs.String("summary", "", "write a JSON run summary here")
+	summaryMD := fs.String("markdown", "", "write a markdown run summary here")
 	_ = fs.Parse(args)
 
-	var src fastvuln.Source
-	if *useHTTP {
-		shards := splitCSV(*ecosystemsCSV)
-		src = &fastvuln.OSVHTTPSource{
-			BaseURL:    *baseURL,
-			Ecosystems: shards,
-			MaxRetries: 3,
-		}
-	} else {
-		src = &fastvuln.StaticSource{Root: *dir}
-	}
+	ctx := context.Background()
+	shards := strings.Split(*ecosystems, ",")
 
-	t0 := time.Now()
-	f, err := fastvuln.Build(context.Background(), fastvuln.BuildConfig{FalsePositiveRate: *fpr}, src)
-	if err != nil {
-		return err
-	}
-	elapsed := time.Since(t0)
-
-	if *s3Endpoint != "" {
-		if *s3Bucket == "" {
-			return errors.New("build: --s3-bucket required when --s3-endpoint is set")
-		}
-		st, err := store.NewS3(store.S3Config{
-			Endpoint:  *s3Endpoint,
-			Bucket:    *s3Bucket,
-			Key:       *s3Key,
-			AccessKey: *s3AccessKey,
-			SecretKey: *s3SecretKey,
-			UseSSL:    *s3UseSSL,
-		})
-		if err != nil {
-			return err
-		}
-		if err := st.Save(context.Background(), f); err != nil {
-			return err
-		}
-		fmt.Printf("uploaded s3://%s/%s: shards=%v total_bytes=%d build_elapsed=%s\n",
-			*s3Bucket, *s3Key, f.Shards(), f.Stats().TotalBytes, elapsed)
-		return nil
-	}
-
-	w, err := os.Create(*out)
-	if err != nil {
-		return err
-	}
-	defer w.Close()
-	if _, err := f.WriteTo(w); err != nil {
-		return err
-	}
-	fmt.Printf("wrote %s: shards=%v total_bytes=%d build_elapsed=%s\n",
-		*out, f.Shards(), f.Stats().TotalBytes, elapsed)
-	return nil
-}
-
-func splitCSV(s string) []string {
-	parts := []string{}
-	for _, p := range strings.Split(s, ",") {
-		p = strings.TrimSpace(p)
-		if p != "" {
-			parts = append(parts, p)
-		}
-	}
-	return parts
-}
-
-func runInspect(args []string) error {
-	if len(args) != 1 {
-		return errors.New("inspect: pass a single snapshot path")
-	}
-	r, err := os.Open(args[0])
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	f, err := filter.ReadFrom(r)
-	if err != nil {
-		return err
-	}
-	enc := json.NewEncoder(os.Stdout)
-	enc.SetIndent("", "  ")
-	return enc.Encode(f.Stats())
-}
-
-func runQuery(args []string) error {
-	fs := flag.NewFlagSet("query", flag.ExitOnError)
-	snap := fs.String("snapshot", "", "snapshot file")
-	shard := fs.String("shard", "", "shard name")
-	key := fs.String("key", "", "key to probe")
-	_ = fs.Parse(args)
-	if *snap == "" || *shard == "" || *key == "" {
-		return errors.New("query: --snapshot, --shard, --key required")
-	}
-	r, err := os.Open(*snap)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	f, err := filter.ReadFrom(r)
-	if err != nil {
-		return err
-	}
-	got, err := f.MayContain(*shard, *key)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("%v\n", got)
-	return nil
-}
-
-func runServe(args []string) error {
-	fs := flag.NewFlagSet("serve", flag.ExitOnError)
-	cfgPath := fs.String("config", "", "YAML config path")
-	addr := fs.String("addr", ":8080", "HTTP listen address")
-	_ = fs.Parse(args)
-	if *cfgPath == "" {
-		return errors.New("serve: --config is required")
-	}
-
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
-
-	file, err := config.Load(*cfgPath)
-	if err != nil {
-		return err
-	}
-	mcfg, err := file.ToManagerConfig()
-	if err != nil {
-		return err
-	}
-	mcfg.Logger = logger
-	mgr, err := manager.New(context.Background(), mcfg)
-	if err != nil {
-		return err
-	}
-	defer mgr.Close()
-
-	rl := reloader.New(mgr, *cfgPath, logger)
-	if err := rl.Start(context.Background()); err != nil {
-		return err
-	}
-	defer rl.Close()
-
-	mux := http.NewServeMux()
-	// Liveness: process is up. A sentinel filter is still a healthy process —
-	// do NOT restart on degradation.
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		if mgr.Filter() == nil {
-			http.Error(w, "no filter loaded", http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte("ok"))
-	})
-	// Readiness: only serve traffic when a real snapshot is loaded. A
-	// fail-closed sentinel returns 503 so K8s pulls the pod out of the
-	// Service — otherwise every replica in sentinel would amplify load on
-	// the slow path (cascade DoS on the upstream).
-	mux.HandleFunc("/ready", func(w http.ResponseWriter, _ *http.Request) {
-		f := mgr.Filter()
-		if f == nil {
-			http.Error(w, "no filter loaded", http.StatusServiceUnavailable)
-			return
-		}
-		if f.IsSentinel() {
-			http.Error(w, "sentinel filter (degraded)", http.StatusServiceUnavailable)
-			return
-		}
-		_, _ = w.Write([]byte("ok"))
-	})
-	// Admin: force a refresh. Auth is the operator's responsibility — bind
-	// to a non-routable interface, front with a sidecar, or check a header
-	// here in a fork. Only POST is accepted.
-	mux.HandleFunc("/admin/refresh", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			http.Error(w, "POST required", http.StatusMethodNotAllowed)
-			return
-		}
-		if err := mgr.Refresh(r.Context()); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"revision": mgr.Revision()})
-	})
-	mux.HandleFunc("/stats", func(w http.ResponseWriter, _ *http.Request) {
-		f := mgr.Filter()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"revision":           mgr.Revision(),
-			"reload_successes":   rl.Successes(),
-			"reload_failures":    rl.Failures(),
-			"stats":              f.Stats(),
-			"shards":             f.Shards(),
-		})
-	})
-	mux.HandleFunc("/query", func(w http.ResponseWriter, r *http.Request) {
-		shard := r.URL.Query().Get("shard")
-		key := r.URL.Query().Get("key")
-		if shard == "" || key == "" {
-			http.Error(w, "shard and key required", http.StatusBadRequest)
-			return
-		}
-		got, err := mgr.Filter().MayContain(shard, key)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusNotFound)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"may_contain": got})
-	})
-
-	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	errCh := make(chan error, 1)
-	go func() {
-		logger.Info("serve", "addr", *addr)
-		errCh <- srv.ListenAndServe()
+	summary := &runSummary{Operation: "build-full", StartedAt: time.Now()}
+	defer func() {
+		summary.FinishedAt = time.Now()
+		writeSummary(summary, *summaryJSON, *summaryMD)
 	}()
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	select {
-	case s := <-sig:
-		logger.Info("shutting down", "signal", s.String())
-	case err := <-errCh:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+	fetcher := &osvfetch.HTTPFetcher{BaseURL: *baseURL}
+	results := make([]*fst.BuildShardResult, 0, len(shards))
+
+	for _, eco := range shards {
+		eco = strings.TrimSpace(eco)
+		slog.Info("fetching zip", "shard", eco)
+		zipBytes, err := fetcher.FetchAllZip(ctx, eco)
+		if err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
+			slog.Error("fetch zip failed", "shard", eco, "err", err)
+			os.Exit(1)
+		}
+		slog.Info("building shard", "shard", eco, "zip_bytes", len(zipBytes))
+		result, err := fst.BuildShardFromZip(eco, zipBytes)
+		if err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
+			slog.Error("build shard failed", "shard", eco, "err", err)
+			os.Exit(1)
+		}
+		results = append(results, result)
+		slog.Info("shard built", "shard", eco)
+	}
+
+	manifest := &fst.Manifest{
+		BuiltAt: time.Now(),
+		Cursor:  time.Now(),
+		Shards:  shards,
+	}
+
+	f, err := os.Create(*out)
+	if err != nil {
+		slog.Error("create output failed", "err", err)
+		os.Exit(1)
+	}
+	defer f.Close()
+
+	if err := fst.PackBundleFromResults(f, manifest, results); err != nil {
+		slog.Error("pack bundle failed", "err", err)
+		os.Exit(1)
+	}
+
+	summary.AnyChanges = true
+	summary.BundlePath = *out
+	summary.CursorAfter = manifest.Cursor.Format(time.RFC3339)
+	slog.Info("bundle written", "out", *out, "shards", len(results))
+	for name, meta := range manifest.ShardMeta {
+		summary.Shards = append(summary.Shards, shardSummary{
+			Name:            name,
+			Status:          "rebuilt",
+			AdvisoriesAfter: meta.AdvisoryCount,
+			RangesAfter:     meta.RangeCount,
+			PkgsAfter:       meta.PkgCount,
+		})
+		slog.Info("shard meta",
+			"shard", name,
+			"advisories", meta.AdvisoryCount,
+			"with_ranges", meta.AdvisoriesWithRanges,
+			"coverage_pct", fmt.Sprintf("%.2f", meta.CoveragePct),
+			"range_count", meta.RangeCount,
+			"pkg_count", meta.PkgCount,
+			"fst_size_bytes", meta.FSTSizeBytes,
+		)
+	}
+}
+
+func runApplyDelta(args []string) {
+	fs := flag.NewFlagSet("apply-delta", flag.ExitOnError)
+	ecosystems := fs.String("ecosystems", "npm", "comma-separated ecosystem list")
+	in := fs.String("in", "", "input bundle path (required)")
+	out := fs.String("out", "bundle.tar.gz", "output bundle path")
+	threshold := fs.Int("compaction-threshold", fst.DefaultCompactionThreshold, "dirty pkg compaction threshold")
+	baseURL := fs.String("base-url", "", "OSV base URL (empty = public)")
+	summaryJSON := fs.String("summary", "", "write a JSON run summary here")
+	summaryMD := fs.String("markdown", "", "write a markdown run summary here")
+	_ = fs.Parse(args)
+
+	if *in == "" {
+		fmt.Fprintf(os.Stderr, "apply-delta: --in is required\n")
+		os.Exit(1)
+	}
+
+	ctx := context.Background()
+	shards := strings.Split(*ecosystems, ",")
+	summary := &runSummary{Operation: "apply-delta", StartedAt: time.Now()}
+	defer func() {
+		summary.FinishedAt = time.Now()
+		writeSummary(summary, *summaryJSON, *summaryMD)
+	}()
+
+	inf, err := os.Open(*in)
+	if err != nil {
+		slog.Error("open input bundle failed", "err", err)
+		os.Exit(1)
+	}
+	defer inf.Close()
+
+	manifest, results, err := fst.UnpackBundleForUpdate(inf)
+	if err != nil {
+		slog.Error("unpack bundle failed", "err", err)
+		os.Exit(1)
+	}
+
+	cursor := manifest.Cursor.Format(time.RFC3339)
+	summary.CursorBefore = cursor
+	fetcher := &osvfetch.HTTPFetcher{BaseURL: *baseURL}
+	source := &osvhttp.Source{BaseURL: *baseURL}
+
+	// Build a lookup map from shard name → result index.
+	byName := make(map[string]int, len(results))
+	for i, r := range results {
+		byName[r.Shard] = i
+	}
+
+	newCursor := cursor
+	for _, eco := range shards {
+		eco = strings.TrimSpace(eco)
+		slog.Info("fetching delta", "shard", eco, "cursor", cursor)
+		ids, newestCursor, err := source.Delta(ctx, eco, cursor)
+		if err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
+			slog.Error("delta fetch failed", "shard", eco, "err", err)
+			os.Exit(1)
+		}
+		if newestCursor != "" && newestCursor > newCursor {
+			newCursor = newestCursor
+		}
+		if len(ids) == 0 {
+			slog.Info("no delta", "shard", eco)
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "noop"})
+			continue
+		}
+		slog.Info("delta ids", "shard", eco, "count", len(ids))
+
+		var modified []fst.ExtractedRange
+		for _, id := range ids {
+			body, err := fetcher.FetchRecord(ctx, eco, id)
+			if err != nil {
+				slog.Warn("fetch record failed", "shard", eco, "id", id, "err", err)
+				continue
+			}
+			var rec fst.OSVRecord
+			if err := json.Unmarshal(body, &rec); err != nil {
+				slog.Warn("parse record failed", "shard", eco, "id", id, "err", err)
+				continue
+			}
+			modified = append(modified, fst.ExtractRangesFromRecord(eco, &rec)...)
+		}
+
+		idx, ok := byName[eco]
+		if !ok {
+			slog.Error("shard not found in bundle", "shard", eco)
+			os.Exit(1)
+		}
+		updated, err := fst.ApplyDeltaToResult(results[idx], modified, *threshold)
+		if err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
+			slog.Error("apply delta failed", "shard", eco, "err", err)
+			os.Exit(1)
+		}
+		results[idx] = updated
+		summary.Shards = append(summary.Shards, shardSummary{
+			Name:             eco,
+			DeltaAdvisoryIDs: len(ids),
+			ModifiedRanges:   len(modified),
+			Status:           "applied",
+		})
+		summary.AnyChanges = true
+		slog.Info("delta applied", "shard", eco, "modified_ranges", len(modified))
+	}
+
+	// Parse and update cursor.
+	if newCursor != cursor {
+		t, err := time.Parse(time.RFC3339, newCursor)
+		if err == nil {
+			manifest.Cursor = t
 		}
 	}
-	shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutCtx)
+	summary.CursorAfter = manifest.Cursor.Format(time.RFC3339)
+
+	// If nothing changed, skip the output bundle entirely. The workflow uses
+	// this absence as the signal to skip the artifact upload.
+	if !summary.AnyChanges {
+		slog.Info("no changes — skipping bundle write", "in", *in, "out", *out)
+		return
+	}
+
+	outf, err := os.Create(*out)
+	if err != nil {
+		slog.Error("create output failed", "err", err)
+		os.Exit(1)
+	}
+	defer outf.Close()
+
+	if err := fst.PackBundleFromResults(outf, manifest, results); err != nil {
+		slog.Error("pack bundle failed", "err", err)
+		os.Exit(1)
+	}
+
+	// After repack, populate "after" totals from the freshly computed shard
+	// meta so the markdown table shows the post-state.
+	for i, sh := range summary.Shards {
+		if meta, ok := manifest.ShardMeta[sh.Name]; ok {
+			summary.Shards[i].AdvisoriesAfter = meta.AdvisoryCount
+			summary.Shards[i].RangesAfter = meta.RangeCount
+			summary.Shards[i].PkgsAfter = meta.PkgCount
+		}
+	}
+	summary.BundlePath = *out
+	slog.Info("bundle written", "out", *out)
 }

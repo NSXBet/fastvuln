@@ -1,1 +1,0 @@
-{"id":"GHSA-pypi-6","summary":"sample pypi vuln 6","affected":[{"package":{"ecosystem":"PyPI","name":"pypi-vuln-pkg-6"}}]}

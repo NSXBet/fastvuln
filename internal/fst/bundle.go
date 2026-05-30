@@ -246,4 +246,3 @@ func decodeSecondaryRanges(b []byte) (map[string][]ExtractedRange, error) {
 	}
 	return m, nil
 }
-

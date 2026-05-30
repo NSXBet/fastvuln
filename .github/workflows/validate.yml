@@ -1,8 +1,8 @@
-name: validate-engines
-# Empirically proves BOTH engines work against the real OSV corpus and uploads
-# the report as an artifact. Manual + weekly. The harness exits non-zero on any
-# violation (bloom false negative, FST recall miss / false positive, or FPR over
-# budget), so a red run is a real regression signal.
+name: validate-engine
+# Empirically proves the FST engine works against the real OSV corpus and
+# uploads the report as an artifact. Manual + weekly. The harness exits non-zero
+# on any violation (recall miss, safe-version flagged, oracle disagreement, or
+# false positive), so a red run is a real regression signal.
 on:
   workflow_dispatch:
     inputs:
@@ -23,7 +23,7 @@ jobs:
       - uses: jdx/mise-action@v2
       - run: make bootstrap
 
-      - name: Validate both engines
+      - name: Validate the FST engine
         run: make validate VALIDATE_ECO=${{ inputs.ecosystem || 'npm' }}
 
       - name: Append report to job summary
