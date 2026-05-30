@@ -112,9 +112,14 @@ Most recent npm run:
 |---|---|---|
 | bloom | zero false negatives | **0 / 216,643** affected names missed |
 | bloom | false-positive rate | observed **0.00098** vs 0.001 target (2,000,000 non-members) |
-| fst | exact recall | **0 / 34,719** enumerated affected versions missed |
-| fst | no false positives | **0 / 200,000** random non-advisory queries flagged |
+| fst | exact recall (affected versions → vulnerable) | **0 / 34,719** enumerated affected versions missed |
+| fst | safe-version exclusion (a published `fixed` → *not* vulnerable) | **0 / 150** single-range fixed versions wrongly flagged |
+| fst | differential vs an independent oracle | **0 / 486,353** queries disagreed (**28,255** were safe/out-of-range) |
+| fst | no false positives (unknown packages) | **0 / 200,000** random non-advisory queries flagged |
 | fst | determinism | **0 / 34,719** repeated queries disagreed |
+
+Both directions are covered: affected versions are flagged, and *not-affected* inputs —
+unknown packages, **and known-vulnerable packages queried at a safe version** — are not.
 
 Re-run with `make validate` (override the ecosystem via `VALIDATE_ECO=PyPI`), or
 trigger the `validate-engines` workflow, which uploads the report as the
