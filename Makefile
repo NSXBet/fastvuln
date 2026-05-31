@@ -54,10 +54,10 @@ validate: ## Validate the FST engine against real OSV; writes bench/validation-<
 		-ecosystem $(or $(VALIDATE_ECO),npm) \
 		-markdown bench/validation-$(or $(VALIDATE_ECO),npm).md
 
-# Compare candidate in-memory layouts (FST, front-coded, blob+offsets, map,
-# slice, a name-only bloom baseline, rawjson) against the OSV npm shard — the
-# evidence behind ADR-0001's choice of the FST. Downloads the OSV dump on first
-# run; cache controlled via BENCH_CACHE (default $TMPDIR/...).
+# Compare full-catalog in-memory representations (the FST engine, the same range
+# set held naively in a Go slice/map, and the raw OSV dump) against the OSV npm
+# shard — all 100% coverage, the evidence behind ADR-0001's choice of the FST.
+# Downloads the OSV dump on first run; cache controlled via BENCH_CACHE.
 .PHONY: ram-compare
 ram-compare:
 	mkdir -p bench

@@ -15,9 +15,3 @@ Three entry points, by intent:
 
 The split is intentional: `how-it-works.md` answers *what happens at runtime*;
 ADRs answer *why we chose that over the alternatives*. Don't mix them.
-
-## Historical / contributor-only
-
-- [`/bench/FST-POC-PLAN.md`](../bench/FST-POC-PLAN.md) — the frozen FST POC
-  implementation contract (names predate the rename to the primary `fastvuln`
-  CLI/workflows; kept as a historical record).

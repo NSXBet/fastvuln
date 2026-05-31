@@ -108,20 +108,25 @@ as a regression gate.
 
 ## Benchmarks
 
-Candidate in-memory layouts compared on npm (the FST won — see
-[`docs/adr/0001-fst-engine.md`](docs/adr/0001-fst-engine.md) for why):
+Every way of holding npm's **complete** vulnerable-range catalog (100% of
+advisories — every CVE, range-only and enumerated alike) in memory, compared by
+size — the only axis that matters once full coverage is non-negotiable. The FST
+engine is the smallest real option; the rest are reference points (the same
+range set held naively in a Go slice/map, and the raw OSV dump held as-is). See
+[`docs/adr/0001-fst-engine.md`](docs/adr/0001-fst-engine.md) for why the FST:
 
 <!-- BENCH_TABLE_START -->
-| Mode | Entries | HeapAlloc | Serialized | Coverage | Notes |
-|---|---:|---:|---:|---|---|
-| bloom (probabilistic) | 34,539 pairs | 0.32 MB | 0.06 MB | enumerated only (8%) | 0.1% FP rate |
-| FST exact pairs | 34,539 pairs | 0.76 MB | 0.38 MB | enumerated only (8%) | deterministic, range-only advisories miss |
-| **`fst_ranges` (range-aware)** | **247,147 ranges** | **8.45 MB** | **6.19 MB** | **100% of 219,741 advisories** | **deterministic, this engine** |
-| raw JSON (all records) | 219,742 | 356.92 MB | — | 100% | reference worst-case |
+| Representation | Ranges | HeapAlloc | HeapInuse | Serialized | Bytes/range | Build (ms) | Notes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `baseline` | — | 0.21 MB | 0.73 MB | — | — | 0 | go runtime overhead with the dataset on disk but nothing loaded (floor) |
+| `fst_ranges` | 247460 | 8.45 MB | 9.06 MB | 6.20 MB | 35.8 | 10084 | the engine: FST(pkg)→packed ranges blob + front-coded dicts; 216642 pkgs, 7963 versions, 219996 advisories |
+| `slice_ranges` | 247460 | 29.13 MB | 33.40 MB | — | 123.4 | 11211 | every vulnerable range in a flat []struct (full coverage, no lookup index) |
+| `map_ranges` | 247460 | 52.84 MB | 60.43 MB | — | 223.9 | 10847 | every vulnerable range in map[pkg][]struct (full coverage, naive Go map) |
+| `rawjson` | 219997 | 357.72 MB | 448.79 MB | 328.68 MB | 1705.0 | 9456 | every OSV record body in []byte — the full catalog held as-is (worst case) |
 <!-- BENCH_TABLE_END -->
 
-Measured on npm @ 2026-05-28. Reproduce with `make ram-compare`. Full
-methodology and all 44 OSV ecosystems in [`docs/benchmarks.md`](docs/benchmarks.md).
+Reproduce with `make ram-compare`. Full methodology and all 44 OSV ecosystems
+in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## Documentation
 

@@ -139,7 +139,7 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 		return nil, nil, fmt.Errorf("bundle: unmarshal manifest: %w", err)
 	}
 	if manifest.FormatVersion != BundleFormatVersion {
-		return nil, nil, fmt.Errorf("bundle: format version %d, want %d (see bench/FST-POC-PLAN.md)", manifest.FormatVersion, BundleFormatVersion)
+		return nil, nil, fmt.Errorf("bundle: format version %d, want %d", manifest.FormatVersion, BundleFormatVersion)
 	}
 
 	shards := make(map[string]*shardData, len(manifest.Shards))

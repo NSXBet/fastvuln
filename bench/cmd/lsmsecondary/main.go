@@ -404,8 +404,8 @@ func renderMarkdown(results []result) []byte {
 	b.WriteString("> Reproduce: `make lsm-bench`.\n\n")
 
 	// Decision: the secondary is consulted on every lookup BEFORE the FST,
-	// so lookup latency dominates. At the operating threshold (N=10k per
-	// FST-POC-PLAN decision #11) `map` is ~13× faster on lookup-hit than
+	// so lookup latency dominates. At the operating threshold (N=10k, the
+	// compaction threshold in ADR-0004) `map` is ~13× faster on lookup-hit than
 	// `sorted_slice` (7.7 vs 98 ns) at ~1.5× the RAM (0.81 vs 0.55 MB) —
 	// 0.26 MB of extra heap is trivial. `skiplist_diy` loses on both axes.
 	// Choose **`map[string]struct{}`**. Document this here; engine code
@@ -414,9 +414,9 @@ func renderMarkdown(results []result) []byte {
 	target := findResult(results, chosen, 10000)
 	if target != nil {
 		b.WriteString("## Decision: `map[string]struct{}`\n\n")
-		fmt.Fprintf(&b, "Operating threshold (N=10 000 per [`FST-POC-PLAN.md`](FST-POC-PLAN.md) decision #11): `%s` — HeapAlloc %.2f MB, lookup-hit %.1f ns, lookup-miss %.1f ns, insert %.1f ns/op.\n\n",
+		fmt.Fprintf(&b, "Operating threshold (N=10 000, the compaction threshold in [ADR-0004](../docs/adr/0004-lsm-incremental.md)): `%s` — HeapAlloc %.2f MB, lookup-hit %.1f ns, lookup-miss %.1f ns, insert %.1f ns/op.\n\n",
 			chosen, target.HeapAllocMB, target.LookupHitNsPerOp, target.LookupMissNs, target.InsertNsPerOp)
-		b.WriteString("Rationale: secondary sits in front of the FST in the lookup pipeline; every query pays its lookup cost. `map` is O(1) on both insert and lookup; the modest RAM premium over `sorted_slice` (~0.26 MB at threshold) is irrelevant against a per-shard FST baseline of multiple MB. `skiplist_diy` loses on both RAM and latency. All candidates are stdlib-only — no external dep meets the 1.3× threshold to displace the stdlib winner (decision rule from FST-POC-PLAN Phase 2.1).\n\n")
+		b.WriteString("Rationale: secondary sits in front of the FST in the lookup pipeline; every query pays its lookup cost. `map` is O(1) on both insert and lookup; the modest RAM premium over `sorted_slice` (~0.26 MB at threshold) is irrelevant against a per-shard FST baseline of multiple MB. `skiplist_diy` loses on both RAM and latency. All candidates are stdlib-only — no external dep meets the 1.3× threshold to displace the stdlib winner.\n\n")
 	}
 
 	for _, s := range sizes {

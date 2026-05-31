@@ -67,8 +67,9 @@ concrete in-range versions. Two fatal consequences:
 - **Coverage collapse without a registry.** OSV enumerates versions for only
   ~8% of advisories; the other ~92% are ranges. Enumerating a range requires the
   package registry's version list — a dependency this design rejects
-  ([ADR-0003](0003-osv-source-of-truth.md)). Measured: an enumerated-pair filter
-  reaches ~8% coverage (`bench/cmd/ramcompare`, `bloom_pkg` mode).
+  ([ADR-0003](0003-osv-source-of-truth.md)). Measured for npm: enumerable
+  versions cover only ~8% of advisories, so a pair-based filter built from OSV
+  alone tops out there.
 - **False negatives even with a registry.** A version published *after* the
   snapshot that falls in an open-ended range (`>=1.0.0`, no fix) was never
   enumerated → the filter says "not vulnerable" → a **false negative**, the one
