@@ -848,7 +848,7 @@ func renderMarkdown(eco string, results []modeResult) []byte {
 			r.GoVersion, r.OS, r.Arch, r.DatasetSizeBytes, r.Timestamp)
 	}
 
-	fmt.Fprintln(&b, "| Representation | Ranges | HeapAlloc | HeapInuse | Serialized | Bytes/range | Build (ms) | Notes |")
+	fmt.Fprintln(&b, "| Representation | Entries | HeapAlloc | HeapInuse | Serialized | Bytes/entry | Build (ms) | Notes |")
 	fmt.Fprintln(&b, "|---|---:|---:|---:|---:|---:|---:|---|")
 	for _, r := range results {
 		ser := "—"
@@ -859,9 +859,15 @@ func renderMarkdown(eco string, results []modeResult) []byte {
 		if r.BytesPerEntry > 0 {
 			bpe = fmt.Sprintf("%.1f", r.BytesPerEntry)
 		}
+		// rawjson holds whole OSV records; everything else holds vulnerable
+		// ranges. Label the unit so the counts aren't mistaken for each other.
 		entries := "—"
 		if r.Entries > 0 {
-			entries = fmt.Sprintf("%d", r.Entries)
+			unit := "ranges"
+			if r.Mode == "rawjson" {
+				unit = "records"
+			}
+			entries = fmt.Sprintf("%d %s", r.Entries, unit)
 		}
 		fmt.Fprintf(&b, "| `%s` | %s | %.2f MB | %.2f MB | %s | %s | %d | %s |\n",
 			r.Mode, entries, r.HeapAllocMB, r.HeapInuseMB, ser, bpe, r.BuildMillis, r.Notes)
