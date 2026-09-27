@@ -33,10 +33,11 @@ jobs:
 
       # `-ecosystem all` keeps both the downloaded zip AND its extracted copy on
       # disk for every shard, because `fst_ranges_aggregate` re-reads all of them
-      # in one process afterwards. Measured peak: 2.71 GB of zips + 13.55 GB
-      # extracted = ~16.3 GB. A stock `ubuntu-latest` guarantees only 14 GB free,
-      # so the run died mid-download with an opaque `No space left on device`
-      # from the runner agent itself (job 108541429641).
+      # in one process afterwards. Measured peak: 2.71 GB of zips + 18.80 GB
+      # extracted (4 KiB blocks; 2.31M small files) = ~21.5 GB. A stock
+      # `ubuntu-latest` gives this repo only 14 GB free, so the run died
+      # mid-download with an opaque `No space left on device` from the runner
+      # agent itself (job 108541429641).
       #
       # Reclaim the preinstalled toolchains this Go job never touches rather
       # than shrinking the benchmark. Measured on this image: ~20 GB free ->
@@ -61,7 +62,7 @@ jobs:
 
       # No actions/cache step here on purpose. `ensureDataset` keeps zips and
       # extracted copies side by side, so the cacheable path is the whole
-      # ~16.3 GB working set — over the 10 GB per-repository cache limit — and
+      # ~21.5 GB working set — over the 10 GB per-repository cache limit — and
       # the previous key embedded `github.run_id`, which is unique per run, so
       # it could never be restored anyway. A cold download is ~10 min, which is
       # what the job already paid.
