@@ -31,44 +31,79 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      # `-ecosystem all` keeps both the downloaded zip AND its extracted copy on
+      # disk for every shard, because `fst_ranges_aggregate` re-reads all of them
+      # in one process afterwards. Measured peak: 2.71 GB of zips + 13.55 GB
+      # extracted = ~16.3 GB. A stock `ubuntu-latest` guarantees only 14 GB free,
+      # so the run died mid-download with an opaque `No space left on device`
+      # from the runner agent itself (job 108541429641).
+      #
+      # Reclaim the preinstalled toolchains this Go job never touches rather
+      # than shrinking the benchmark. Measured on this image: ~20 GB free ->
+      # ~43 GB. Paths taken from the Ubuntu 24.04 image manifest.
+      - name: Reclaim runner disk
+        run: |
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL
+          docker image prune -af || true
+          echo "--- after reclaim ---"
+          df -h /
 
-      - name: Cache OSV dumps
-        uses: actions/cache@v4
-        with:
-          path: .cache/osv
-          # Single-shard and multi-shard share the cache; bust monthly so we
-          # don't drift too far behind upstream.
-          key: osv-${{ env.TARGET }}-${{ github.run_id }}
-          restore-keys: |
-            osv-${{ env.TARGET }}-
-            osv-
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
 
       - run: make bootstrap
 
+      # No actions/cache step here on purpose. `ensureDataset` keeps zips and
+      # extracted copies side by side, so the cacheable path is the whole
+      # ~16.3 GB working set — over the 10 GB per-repository cache limit — and
+      # the previous key embedded `github.run_id`, which is unique per run, so
+      # it could never be restored anyway. A cold download is ~10 min, which is
+      # what the job already paid.
+
       - name: Run ram-compare
         run: |
+          # Turn a future reclamation regression into a legible error instead of
+          # an ENOSPC from the runner agent halfway through the download.
+          free_gb=$(( $(df -Pk / | awk 'NR==2 {print $4}') / 1024 / 1024 ))
+          echo "Free before run: ${free_gb} GB"
+          if [ "$TARGET" = "all" ] && [ "$free_gb" -lt 22 ]; then
+            echo "::error::-ecosystem all peaks near 16.3 GB; only ${free_gb} GB free."
+            exit 1
+          fi
+
           if [ "$TARGET" = "all" ]; then
             make ram-compare-all
           else
             make ram-compare
           fi
 
+      # `if: always()` from here down: a failed run must still surface whatever
+      # it produced. The previous version skipped every remaining step on
+      # failure, which is how this stayed broken for months with no artifact,
+      # no report, and no job summary to look at.
       - name: Display report
+        if: always()
         run: |
           if [ "$TARGET" = "all" ]; then
-            cat bench/RAMCOMPARE-ALL.md
+            cat bench/RAMCOMPARE-ALL.md 2>/dev/null || echo "No report produced."
           else
-            cat bench/RAMCOMPARE.md
+            cat bench/RAMCOMPARE.md 2>/dev/null || echo "No report produced."
           fi
 
       - name: Upload artifacts
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: ram-compare-${{ env.TARGET }}
           path: |
             bench/RAMCOMPARE*.md
             bench/ramcompare-*.json
+          if-no-files-found: warn
 
       - name: Append to job summary
         if: always()
@@ -77,10 +112,10 @@ jobs:
             if [ "$TARGET" = "all" ]; then
               echo "## RAM comparison — all OSV ecosystems"
               echo
-              cat bench/RAMCOMPARE-ALL.md
+              cat bench/RAMCOMPARE-ALL.md 2>/dev/null || echo "_No report produced._"
             else
               echo "## RAM comparison — \`${{ env.RAMCOMPARE_ECO }}\`"
               echo
-              cat bench/RAMCOMPARE.md
+              cat bench/RAMCOMPARE.md 2>/dev/null || echo "_No report produced._"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

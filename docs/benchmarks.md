@@ -132,8 +132,10 @@ RAMCOMPARE_ECO=PyPI make ram-compare
 ```
 
 OSV dumps are cached under `$BENCH_CACHE` (default
-`$TMPDIR/fastvuln-ramcompare-cache`). First run downloads ~7 GB total across
-every ecosystem; subsequent runs reuse the cache.
+`$TMPDIR/fastvuln-ramcompare-cache`). A cold `ram-compare-all` downloads
+2.71 GB of zips and expands them to 13.55 GB; because `fst_ranges_aggregate`
+re-reads every shard afterwards, the zip and its extracted copy coexist, so
+budget ~16.3 GB of free disk for the all-ecosystems run.
 
 CI: `.github/workflows/ram-compare.yml` runs weekly + on-demand and uploads
 the markdown + JSON.
