@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make lint
 
   test:
@@ -24,7 +24,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bootstrap
       - run: make test
 
@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bench
       - name: compare against baseline
         run: make bench-compare || true # informational on first PR; tighten when baseline lands

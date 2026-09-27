@@ -23,11 +23,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: jdx/mise-action@v2
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bootstrap
 
       - name: Download latest bundle
-        uses: dawidd6/action-download-artifact@v6
+        uses: nsx-actions/dawidd6_action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
         with:
           # workflow_search broadens the lookup to any workflow in the repo;
           # search_artifacts makes the action iterate past successful runs
