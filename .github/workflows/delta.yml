@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   delta:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted-amd64
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
