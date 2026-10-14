@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   ram-compare:
-    runs-on: ubuntu-latest
+    runs-on: self-hosted-amd64
     timeout-minutes: 45
     env:
       RAMCOMPARE_ECO: ${{ inputs.ecosystem || 'npm' }}
