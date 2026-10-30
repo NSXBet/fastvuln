@@ -14,7 +14,11 @@ import (
 	"time"
 )
 
-const BundleFormatVersion = 2
+// BundleFormatVersion 3: advisories.dict is sized by ShardMeta.AdvisoryDictSize.
+// v2 sized it by AdvisoryCount, which diverges from the dictionary after the
+// first compaction and corrupts advisory identity, so v2 bundles are refused
+// rather than read — rebuild them with build-full.
+const BundleFormatVersion = 3
 
 // Manifest is the JSON sidecar that catalogs the bundle.
 type Manifest struct {
@@ -33,11 +37,16 @@ type ShardMeta struct {
 	RangeCount           int     `json:"range_count"`
 	PkgCount             int     `json:"pkg_count"`
 	UniqueVersions       int     `json:"unique_versions"`
-	FSTSha256            string  `json:"fst_sha256"`
-	FSTSizeBytes         int     `json:"fst_size_bytes"`
-	RangesBlobSha256     string  `json:"ranges_blob_sha256"`
-	RangesBlobSizeBytes  int     `json:"ranges_blob_size_bytes"`
-	SecondaryDirtyPkgs   int     `json:"secondary_dirty_pkgs"`
+	// AdvisoryDictSize is the number of entries in advisories.dict — the
+	// advisories that contributed at least one range. It is NOT AdvisoryCount
+	// (every advisory naming the shard, ranged or not), which compaction
+	// carries forward from the previous base.
+	AdvisoryDictSize    int    `json:"advisory_dict_size"`
+	FSTSha256           string `json:"fst_sha256"`
+	FSTSizeBytes        int    `json:"fst_size_bytes"`
+	RangesBlobSha256    string `json:"ranges_blob_sha256"`
+	RangesBlobSizeBytes int    `json:"ranges_blob_size_bytes"`
+	SecondaryDirtyPkgs  int    `json:"secondary_dirty_pkgs"`
 }
 
 // shardData is the in-memory representation of one shard during pack/unpack.
@@ -179,7 +188,7 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 			sd.verDict = vd
 		}
 		if len(sd.advisoriesDict) > 0 {
-			ad, err := decodeFrontCodedBinary(sd.advisoriesDict, meta.AdvisoryCount, 8)
+			ad, err := decodeFrontCodedBinary(sd.advisoriesDict, meta.AdvisoryDictSize, 8)
 			if err != nil {
 				return nil, nil, fmt.Errorf("bundle: shard %q: advisories dict: %w", name, err)
 			}

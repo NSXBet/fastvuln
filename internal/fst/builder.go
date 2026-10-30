@@ -268,6 +268,8 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 			RangeCount:     len(ranges),
 			PkgCount:       len(pkgs),
 			UniqueVersions: len(versions),
+			// Sizes the dictionary on unpack; see ShardMeta.AdvisoryDictSize.
+			AdvisoryDictSize: len(advs),
 		},
 	}, nil
 }
@@ -296,6 +298,12 @@ func decodeFrontCodedBinary(b []byte, n, bucket int) (*FrontCodedDict, error) {
 	anchors := make([]uint32, nAnchors)
 	for i := range anchors {
 		anchors[i] = binary.LittleEndian.Uint32(b[4+4*i:])
+	}
+	// One anchor per bucket. A count that doesn't match n means the dictionary
+	// was sized from the wrong field; Lookup would silently return "" (or index
+	// past the anchors) for the tail, so refuse to load it.
+	if want := (n + bucket - 1) / bucket; nAnchors != want {
+		return nil, fmt.Errorf("fst: front-coded dict has %d anchors, want %d for %d entries", nAnchors, want, n)
 	}
 	body := b[4+4*nAnchors:]
 	return newFrontCodedDict(body, anchors, n, bucket), nil
