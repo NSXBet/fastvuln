@@ -14,13 +14,20 @@ import (
 
 // OSVRecord is the subset of an OSV advisory the builder consumes.
 type OSVRecord struct {
-	ID       string `json:"id"`
-	Affected []struct {
+	ID string `json:"id"`
+	// Withdrawn is set when the advisory was retracted. A withdrawn record
+	// stays in OSV's dumps with its ranges intact, so it must be skipped
+	// explicitly or it keeps flagging versions nobody considers vulnerable.
+	Withdrawn string `json:"withdrawn,omitempty"`
+	Affected  []struct {
 		Package struct {
 			Name      string `json:"name"`
 			Ecosystem string `json:"ecosystem"`
 		} `json:"package"`
 		Ranges []struct {
+			// Type is SEMVER, ECOSYSTEM or GIT. GIT ranges are bounded by
+			// commit hashes, not versions, and are skipped.
+			Type   string `json:"type"`
 			Events []struct {
 				Introduced   string `json:"introduced,omitempty"`
 				Fixed        string `json:"fixed,omitempty"`
@@ -329,6 +336,10 @@ func extractRangesFromZip(zr *zip.Reader, shard string) ([]ExtractedRange, int, 
 		}
 		var r OSVRecord
 		if err := json.Unmarshal(body, &r); err != nil {
+			// Skipping it would publish an index silently missing an advisory.
+			return nil, 0, 0, fmt.Errorf("fst: parse %s in zip: %w", f.Name, err)
+		}
+		if r.Withdrawn != "" {
 			continue
 		}
 		extracted := extractRangesFromRecord(&r, shard)
@@ -352,12 +363,18 @@ func ExtractRangesFromRecord(shard string, r *OSVRecord) []ExtractedRange {
 }
 
 func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
+	if r.Withdrawn != "" {
+		return nil
+	}
 	var out []ExtractedRange
 	for _, a := range r.Affected {
 		if !shardMatches(a.Package.Ecosystem, shard) {
 			continue
 		}
 		for _, rg := range a.Ranges {
+			if rg.Type == "GIT" {
+				continue
+			}
 			var intro string
 			introSet := false
 			for _, e := range rg.Events {
