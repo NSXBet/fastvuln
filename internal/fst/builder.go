@@ -181,6 +181,11 @@ func BuildShardFromZip(shard string, allZip []byte) (*BuildShardResult, error) {
 	return &BuildShardResult{Shard: shard, Data: data, Cursor: cursor}, nil
 }
 
+const (
+	maxRowLen     = 1<<24 - 1 // 24-bit length field of the FST value
+	maxBlobOffset = 1<<40 - 1 // 40-bit offset field
+)
+
 // BuildShardFromRanges builds the shard index from pre-extracted ranges.
 // Used by tests and the delta-compaction path.
 func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, error) {
@@ -230,7 +235,7 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 
 	var blob bytes.Buffer
 	tmp := make([]byte, binary.MaxVarintLen64)
-	pkgOffsets := make(map[string][2]uint32, len(pkgs))
+	pkgOffsets := make(map[string][2]uint64, len(pkgs))
 	for _, p := range pkgs {
 		rs := byPkg[p]
 		sort.Slice(rs, func(i, j int) bool {
@@ -247,7 +252,7 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 			}
 			return advID[rs[i].Adv] < advID[rs[j].Adv]
 		})
-		off := uint32(blob.Len())
+		off := blob.Len()
 		n := binary.PutUvarint(tmp, uint64(len(rs)))
 		blob.Write(tmp[:n])
 		for _, r := range rs {
@@ -259,8 +264,13 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 			n = binary.PutUvarint(tmp, uint64(advID[r.Adv]))
 			blob.Write(tmp[:n])
 		}
-		length := uint32(blob.Len()) - off
-		pkgOffsets[p] = [2]uint32{off, length}
+		// The FST value packs offset:40 | length:24. Truncating either would
+		// point the package at someone else's ranges (or garbage), so refuse.
+		length := blob.Len() - off
+		if length > maxRowLen || off > maxBlobOffset {
+			return nil, fmt.Errorf("fst: pkg %q: ranges row [%d,+%d) does not fit the FST value (offset ≤ %d, length ≤ %d)", p, off, length, maxBlobOffset, maxRowLen)
+		}
+		pkgOffsets[p] = [2]uint64{uint64(off), uint64(length)}
 	}
 
 	var fstBuf bytes.Buffer
@@ -270,7 +280,7 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 	}
 	for _, p := range pkgs {
 		of := pkgOffsets[p]
-		packed := uint64(of[0])<<24 | uint64(of[1]&0xFFFFFF)
+		packed := of[0]<<24 | of[1]
 		if err := fb.Insert([]byte(p), packed); err != nil {
 			return nil, fmt.Errorf("fst: vellum insert: %w", err)
 		}

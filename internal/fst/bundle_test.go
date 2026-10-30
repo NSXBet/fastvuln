@@ -1,7 +1,9 @@
 package fst
 
 import (
+	"archive/tar"
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -69,4 +71,54 @@ func writeBundle(t *testing.T, dir, shard string, data *shardData, cursor time.T
 		t.Fatal(err)
 	}
 	return path
+}
+
+// Every shard file is checksummed and required: corrupting or dropping any of
+// them must fail the unpack, not load a shard that answers differently.
+func TestUnpackRejectsCorruptOrMissingShardFiles(t *testing.T) {
+	data := mustBuild(t, "npm", []ExtractedRange{{Pkg: "p", Intro: "1.0.0", Fixed: "2.0.0", Adv: "A"}})
+	data = mustApply(t, data, []string{"B"}, []ExtractedRange{{Pkg: "q", Intro: "1.0.0", Fixed: "2.0.0", Adv: "B"}}, 1000)
+	var buf bytes.Buffer
+	if err := PackBundle(&buf, &Manifest{Shards: []string{"npm"}}, map[string]*shardData{"npm": data}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := UnpackBundle(bytes.NewReader(buf.Bytes())); err != nil {
+		t.Fatalf("intact bundle rejected: %v", err)
+	}
+	for _, file := range []string{"fst.bin", "ranges.bin", "versions.dict", "advisories.dict", "secondary.bin"} {
+		for _, mode := range []string{"corrupt", "drop"} {
+			t.Run(file+"/"+mode, func(t *testing.T) {
+				out := rewriteTar(t, buf.Bytes(), "npm/"+file, mode)
+				if _, _, err := UnpackBundle(bytes.NewReader(out)); err == nil {
+					t.Fatalf("%s %s: unpack succeeded", mode, file)
+				}
+			})
+		}
+	}
+}
+
+func rewriteTar(t *testing.T, in []byte, target, mode string) []byte {
+	t.Helper()
+	tr := tar.NewReader(bytes.NewReader(in))
+	var out bytes.Buffer
+	tw := tar.NewWriter(&out)
+	for {
+		hdr, err := tr.Next()
+		if err != nil {
+			break
+		}
+		body, _ := io.ReadAll(tr)
+		if hdr.Name == target {
+			if mode == "drop" {
+				continue
+			}
+			body = append([]byte(nil), body...)
+			body[len(body)-1] ^= 0xFF
+		}
+		hdr.Size = int64(len(body))
+		_ = tw.WriteHeader(hdr)
+		_, _ = tw.Write(body)
+	}
+	_ = tw.Close()
+	return out.Bytes()
 }

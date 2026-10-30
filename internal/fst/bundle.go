@@ -53,7 +53,12 @@ type ShardMeta struct {
 	FSTSizeBytes        int    `json:"fst_size_bytes"`
 	RangesBlobSha256    string `json:"ranges_blob_sha256"`
 	RangesBlobSizeBytes int    `json:"ranges_blob_size_bytes"`
-	SecondaryDirtyPkgs  int    `json:"secondary_dirty_pkgs"`
+	// Every file of a shard is checksummed: a corrupted versions.dict or
+	// secondary.bin decodes fine and silently changes which versions match.
+	VersionsDictSha256   string `json:"versions_dict_sha256"`
+	AdvisoriesDictSha256 string `json:"advisories_dict_sha256"`
+	SecondarySha256      string `json:"secondary_sha256"`
+	SecondaryDirtyPkgs   int    `json:"secondary_dirty_pkgs"`
 }
 
 // shardData is the in-memory representation of one shard during pack/unpack.
@@ -87,9 +92,11 @@ func PackBundle(w io.Writer, manifest *Manifest, shards map[string]*shardData) e
 		fstSum := sha256.Sum256(s.fstBytes)
 		s.meta.FSTSha256 = hex.EncodeToString(fstSum[:])
 		s.meta.FSTSizeBytes = len(s.fstBytes)
-		rangesSum := sha256.Sum256(s.rangesBlob)
-		s.meta.RangesBlobSha256 = hex.EncodeToString(rangesSum[:])
+		s.meta.RangesBlobSha256 = sha256Hex(s.rangesBlob)
 		s.meta.RangesBlobSizeBytes = len(s.rangesBlob)
+		s.meta.VersionsDictSha256 = sha256Hex(s.versionsDict)
+		s.meta.AdvisoriesDictSha256 = sha256Hex(s.advisoriesDict)
+		s.meta.SecondarySha256 = sha256Hex(s.secondaryBin)
 		manifest.ShardMeta[name] = s.meta
 	}
 
@@ -164,18 +171,24 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 		if !ok {
 			return nil, nil, fmt.Errorf("bundle: shard %q: fst.bin missing", name)
 		}
-		meta := manifest.ShardMeta[name]
-		fstSum := sha256.Sum256(fstBytes)
-		if got := hex.EncodeToString(fstSum[:]); got != meta.FSTSha256 {
-			return nil, nil, fmt.Errorf("bundle: shard %q: fst sha256 mismatch (got %s want %s)", name, got, meta.FSTSha256)
+		meta, ok := manifest.ShardMeta[name]
+		if !ok {
+			return nil, nil, fmt.Errorf("bundle: shard %q has no shard_meta", name)
 		}
-		rangesBlob := files[name+"/ranges.bin"]
-		if rangesBlob != nil {
-			rangesSum := sha256.Sum256(rangesBlob)
-			if got := hex.EncodeToString(rangesSum[:]); got != meta.RangesBlobSha256 {
-				return nil, nil, fmt.Errorf("bundle: shard %q: ranges blob sha256 mismatch (got %s want %s)", name, got, meta.RangesBlobSha256)
+		// A missing file checks as empty, so a dropped ranges.bin or dictionary
+		// fails here instead of loading as a shard that matches nothing.
+		for _, c := range []struct{ file, want string }{
+			{"fst.bin", meta.FSTSha256},
+			{"ranges.bin", meta.RangesBlobSha256},
+			{"versions.dict", meta.VersionsDictSha256},
+			{"advisories.dict", meta.AdvisoriesDictSha256},
+			{"secondary.bin", meta.SecondarySha256},
+		} {
+			if got := sha256Hex(files[name+"/"+c.file]); got != c.want {
+				return nil, nil, fmt.Errorf("bundle: shard %q: %s sha256 mismatch (got %s want %s)", name, c.file, got, c.want)
 			}
 		}
+		rangesBlob := files[name+"/ranges.bin"]
 
 		sd := &shardData{
 			name:           name,
@@ -187,20 +200,16 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 			meta:           meta,
 		}
 
-		if len(sd.versionsDict) > 0 {
-			vd, err := decodeFrontCodedBinary(sd.versionsDict, meta.UniqueVersions, 8)
-			if err != nil {
-				return nil, nil, fmt.Errorf("bundle: shard %q: versions dict: %w", name, err)
-			}
-			sd.verDict = vd
+		vd, err := decodeFrontCodedBinary(sd.versionsDict, meta.UniqueVersions, 8)
+		if err != nil {
+			return nil, nil, fmt.Errorf("bundle: shard %q: versions dict: %w", name, err)
 		}
-		if len(sd.advisoriesDict) > 0 {
-			ad, err := decodeFrontCodedBinary(sd.advisoriesDict, meta.AdvisoryDictSize, 8)
-			if err != nil {
-				return nil, nil, fmt.Errorf("bundle: shard %q: advisories dict: %w", name, err)
-			}
-			sd.advDict = ad
+		sd.verDict = vd
+		ad, err := decodeFrontCodedBinary(sd.advisoriesDict, meta.AdvisoryDictSize, 8)
+		if err != nil {
+			return nil, nil, fmt.Errorf("bundle: shard %q: advisories dict: %w", name, err)
 		}
+		sd.advDict = ad
 
 		shards[name] = sd
 	}
@@ -276,4 +285,9 @@ func (m *Manifest) SetCursor(shard string, t time.Time) {
 			first = false
 		}
 	}
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }
