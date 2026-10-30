@@ -1,6 +1,8 @@
 package fst
 
 import (
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -60,4 +62,28 @@ func TestSnapshotReportsCursors(t *testing.T) {
 	if !ok || !info.Cursors["npm"].Equal(cursor) || info.LoadedAt.IsZero() {
 		t.Errorf("Snapshot = %+v, ok=%v; want npm cursor %v and a load time", info, ok, cursor)
 	}
+}
+
+// The lazy version cache is filled by concurrent lookups; run under -race.
+func TestCheckConcurrentLookupsFillCacheSafely(t *testing.T) {
+	var rs []ExtractedRange
+	for i := 0; i < 200; i++ {
+		v := fmt.Sprintf("1.%d", i)
+		rs = append(rs, ExtractedRange{Pkg: "p", Intro: v, Fixed: v, Kind: KindPoint, Adv: "A"})
+	}
+	e := makeTestEngine(t, "PyPI", rs)
+	var wg sync.WaitGroup
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				if e.Check("PyPI", "p", fmt.Sprintf("1.%d", i)) != VerdictVulnerable {
+					t.Errorf("p@1.%d not vulnerable", i)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
 }

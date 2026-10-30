@@ -6,11 +6,9 @@ import (
 	"math/rand"
 	"testing"
 	"time"
-
-	"github.com/blevesearch/vellum"
 )
 
-func makeTestEngine(t *testing.T, shard string, ranges []ExtractedRange) *Engine {
+func makeTestEngine(t testing.TB, shard string, ranges []ExtractedRange) *Engine {
 	t.Helper()
 	data, err := BuildShardFromRanges(shard, ranges)
 	if err != nil {
@@ -37,18 +35,11 @@ func makeTestEngine(t *testing.T, shard string, ranges []ExtractedRange) *Engine
 	state := &engineState{shards: make(map[string]*shardState)}
 	for _, name := range manifest2.Shards {
 		s := shards[name]
-		f, err := vellum.Load(s.fstBytes)
+		ss, err := newShardState(name, s)
 		if err != nil {
-			t.Fatalf("vellum.Load shard %q: %v", name, err)
+			t.Fatalf("newShardState %q: %v", name, err)
 		}
-		state.shards[name] = &shardState{
-			fst:      f,
-			fstBytes: s.fstBytes,
-			blob:     s.rangesBlob,
-			verDict:  s.verDict,
-			advDict:  s.advDict,
-			shard:    name,
-		}
+		state.shards[name] = ss
 	}
 
 	e := &Engine{

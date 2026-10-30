@@ -6,8 +6,6 @@ import (
 	"math/rand"
 	"testing"
 	"time"
-
-	"github.com/blevesearch/vellum"
 )
 
 // buildEngineFromShardData assembles an *Engine from an already-built *shardData.
@@ -33,28 +31,11 @@ func buildEngineFromShardData(t *testing.T, shard string, data *shardData) *Engi
 	state := &engineState{shards: make(map[string]*shardState)}
 	for _, name := range manifest2.Shards {
 		s := shards[name]
-		f, err := vellum.Load(s.fstBytes)
+		ss, err := newShardState(name, s)
 		if err != nil {
-			t.Fatalf("vellum.Load shard %q: %v", name, err)
+			t.Fatalf("newShardState %q: %v", name, err)
 		}
-
-		var secondary map[string][]ExtractedRange
-		if len(s.secondaryBin) > 0 {
-			secondary, err = decodeSecondaryRanges(s.secondaryBin)
-			if err != nil {
-				t.Fatalf("decodeSecondaryRanges: %v", err)
-			}
-		}
-
-		state.shards[name] = &shardState{
-			fst:       f,
-			fstBytes:  s.fstBytes,
-			blob:      s.rangesBlob,
-			verDict:   s.verDict,
-			advDict:   s.advDict,
-			secondary: secondary,
-			shard:     name,
-		}
+		state.shards[name] = ss
 	}
 
 	e := &Engine{

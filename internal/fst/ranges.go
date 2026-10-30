@@ -84,61 +84,63 @@ func RangeContains(shard string, qv CanonicalVersion, intro, fixed string, kind 
 	return contains
 }
 
+// bound is one side of a range, already parsed.
+type bound struct {
+	v         CanonicalVersion // nil when the string didn't parse
+	unbounded bool             // "" (or "0" for an introduced bound)
+}
+
+func parseBound(shard, raw string, isIntro bool) bound {
+	if raw == "" || (isIntro && raw == "0") {
+		return bound{unbounded: true}
+	}
+	v, ok := ParseVersion(shard, raw)
+	if !ok {
+		return bound{}
+	}
+	return bound{v: v}
+}
+
 // rangeContains is RangeContains plus whether the range could be evaluated at
 // all: evaluable=false means a bound didn't parse (or the kind is unknown), so
 // "not contained" is not a real answer.
 func rangeContains(shard string, qv CanonicalVersion, intro, fixed string, kind uint8) (contains, evaluable bool) {
-	introUnbounded := intro == "" || intro == "0"
-	fixedUnbounded := fixed == "" && kind != KindPoint
+	return evalRange(qv, parseBound(shard, intro, true), parseBound(shard, fixed, false), kind)
+}
 
+func evalRange(qv CanonicalVersion, intro, fixed bound, kind uint8) (contains, evaluable bool) {
 	// An enumerated version that doesn't parse can never equal a query that
 	// did (both go through the same parser), so it definitively doesn't match.
 	// Interval bounds have no such shortcut: an unparseable one leaves the
 	// range genuinely undecided.
-	if kind == KindPoint && !introUnbounded {
-		v, ok := ParseVersion(shard, intro)
-		if !ok {
+	if kind == KindPoint {
+		if intro.unbounded {
+			return false, false
+		}
+		if intro.v == nil {
 			return false, true
 		}
-		return v.Equal(qv), true
+		return intro.v.Equal(qv), true
 	}
 
-	var introV, fixedV CanonicalVersion
-	if !introUnbounded {
-		v, ok := ParseVersion(shard, intro)
-		if !ok {
-			return false, false
-		}
-		introV = v
+	if (!intro.unbounded && intro.v == nil) || (!fixed.unbounded && fixed.v == nil) {
+		return false, false
 	}
-	if !fixedUnbounded {
-		v, ok := ParseVersion(shard, fixed)
-		if !ok {
-			return false, false
-		}
-		fixedV = v
-	}
-
-	if !introUnbounded && qv.Less(introV) {
+	if !intro.unbounded && qv.Less(intro.v) {
 		return false, true
 	}
 
 	switch kind {
-	case KindPoint:
-		if introUnbounded {
-			return false, false
-		}
-		return introV.Equal(qv), true
 	case KindFixedExclusive:
-		if fixedUnbounded {
+		if fixed.unbounded {
 			return true, true
 		}
-		return qv.Less(fixedV), true
+		return qv.Less(fixed.v), true
 	case KindLastAffected:
-		if fixedUnbounded {
+		if fixed.unbounded {
 			return true, true
 		}
-		return !fixedV.Less(qv), true
+		return !fixed.v.Less(qv), true
 	}
 	return false, false
 }

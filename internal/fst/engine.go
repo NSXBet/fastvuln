@@ -34,6 +34,14 @@ type engineState struct {
 }
 
 type shardState struct {
+	// versions caches parsed versions.dict entries, indexed like the
+	// dictionary, so a stored bound is parsed at most once per snapshot rather
+	// than on every lookup. That is what keeps PyPI/Maven lookups (regex +
+	// big.Int parsing) in the µs range for packages with thousands of
+	// enumerated versions. Filled lazily: parsing a whole PyPI dictionary up
+	// front costs ~16 MB and is redone on every refresh, while lookups only
+	// ever touch the versions of the packages actually queried.
+	versions  []atomic.Pointer[parsedVersion]
 	fst       *vellum.FST
 	fstBytes  []byte
 	blob      []byte
@@ -226,15 +234,13 @@ func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) Verdict
 		b = b[n3:]
 
 		// ID 0 = unbounded; IDs are 1-based for versions.
-		var intro, fixed string
-		if introID > 0 {
-			intro = s.verDict.Lookup(int(introID) - 1)
-		}
-		if fixID > 0 {
-			fixed = s.verDict.Lookup(int(fixID) - 1)
+		intro, ok1 := s.bound(introID)
+		fixed, ok2 := s.bound(fixID)
+		if !ok1 || !ok2 {
+			return VerdictUnknown
 		}
 
-		contains, evaluable := rangeContains(s.shard, qv, intro, fixed, kind)
+		contains, evaluable := evalRange(qv, intro, fixed, kind)
 		if contains {
 			return VerdictVulnerable
 		}
@@ -243,6 +249,57 @@ func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) Verdict
 		}
 	}
 	return v
+}
+
+// parsedVersion is one cache slot; v is nil when the comparator rejected it.
+type parsedVersion struct{ v CanonicalVersion }
+
+// bound resolves a 1-based version ID from the ranges blob (0 = unbounded).
+// ok=false means the ID is outside the dictionary — a corrupt row.
+//
+// A stored "0" is never written by the builder (it means "unbounded" and is
+// mapped to ID 0), so every entry is parsed as a real version. Two lookups
+// racing on an empty slot both parse and store the same value, which is safe.
+func (s *shardState) bound(id uint64) (bound, bool) {
+	if id == 0 {
+		return bound{unbounded: true}, true
+	}
+	if id > uint64(len(s.versions)) {
+		return bound{}, false
+	}
+	slot := &s.versions[id-1]
+	p := slot.Load()
+	if p == nil {
+		v, _ := ParseVersion(s.shard, s.verDict.Lookup(int(id)-1))
+		p = &parsedVersion{v: v}
+		slot.Store(p)
+	}
+	return bound{v: p.v}, true
+}
+
+// newShardState prepares an unpacked shard for lookups.
+func newShardState(name string, sd *shardData) (*shardState, error) {
+	f, err := vellum.Load(sd.fstBytes)
+	if err != nil {
+		return nil, fmt.Errorf("fst: load shard %q: %w", name, err)
+	}
+	var secondary map[string][]ExtractedRange
+	if len(sd.secondaryBin) > 0 {
+		secondary, err = decodeSecondaryRanges(sd.secondaryBin)
+		if err != nil {
+			return nil, fmt.Errorf("fst: decode secondary %q: %w", name, err)
+		}
+	}
+	return &shardState{
+		versions:  make([]atomic.Pointer[parsedVersion], sd.meta.UniqueVersions),
+		fst:       f,
+		fstBytes:  sd.fstBytes,
+		blob:      sd.rangesBlob,
+		verDict:   sd.verDict,
+		advDict:   sd.advDict,
+		secondary: secondary,
+		shard:     name,
+	}, nil
 }
 
 // SnapshotInfo describes the snapshot an Engine is currently serving.
@@ -323,27 +380,12 @@ func (e *Engine) loadOnce(ctx context.Context) error {
 		if !ok {
 			continue
 		}
-		f, err := vellum.Load(s.fstBytes)
+		ss, err := newShardState(name, s)
 		if err != nil {
-			return fmt.Errorf("fst: load shard %q: %w", name, err)
-		}
-		var secondary map[string][]ExtractedRange
-		if len(s.secondaryBin) > 0 {
-			secondary, err = decodeSecondaryRanges(s.secondaryBin)
-			if err != nil {
-				return fmt.Errorf("fst: decode secondary %q: %w", name, err)
-			}
+			return err
 		}
 		state.cursors[name] = manifest.Cursors[name]
-		state.shards[name] = &shardState{
-			fst:       f,
-			fstBytes:  s.fstBytes,
-			blob:      s.rangesBlob,
-			verDict:   s.verDict,
-			advDict:   s.advDict,
-			secondary: secondary,
-			shard:     name,
-		}
+		state.shards[name] = ss
 	}
 
 	for want := range wanted {
