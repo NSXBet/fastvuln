@@ -131,3 +131,40 @@ func TestIntervalZeroStaysUnboundedNextToEnumeratedZero(t *testing.T) {
 		t.Errorf("lib@0a1 = %v, want vulnerable (below every version, inside [0, 2.0))", got)
 	}
 }
+
+// OSV evaluates a range's events sorted by version. Each case is a real
+// record shape; "in"/"out" are versions OSV's API reports affected / not.
+func TestExtractEvaluatesEventsInVersionOrder(t *testing.T) {
+	cases := []struct {
+		name, shard, events string
+		in, out             []string
+	}{
+		{"listed out of order (npm grunt-radical)", "npm",
+			`[{"introduced":"0.0.14"},{"fixed":"0.0.13"}]`, []string{"0.0.14", "1.0.0"}, []string{"0.0.12", "0.0.13"}},
+		{"pairs listed newest first (MAL ng2-file-upload)", "npm",
+			`[{"introduced":"8.0.1"},{"last_affected":"8.0.3"},{"introduced":"7.0.2"},{"last_affected":"7.0.3"}]`,
+			[]string{"7.0.2", "7.0.3", "8.0.1", "8.0.3"}, []string{"7.0.4", "8.0.0", "8.0.4"}},
+		{"introduced while already affected is a no-op", "npm",
+			`[{"introduced":"1.0.0"},{"introduced":"2.0.0"},{"fixed":"3.0.0"}]`, []string{"1.5.0", "2.5.0"}, []string{"0.5.0", "3.0.0"}},
+		{"fixed with nothing introduced is ignored", "npm",
+			`[{"fixed":"1.0.0"},{"introduced":"2.0.0"},{"fixed":"3.0.0"}]`, []string{"2.5.0"}, []string{"0.5.0", "1.5.0"}},
+		{"PyPI post-release fixed below introduced (dydx-v4-client)", "PyPI",
+			`[{"introduced":"1.1.5.post1"},{"fixed":"1.1.5"}]`, []string{"1.1.5.post1", "1.2"}, []string{"1.1.4", "1.1.5"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := parseRecord(t, `{"id":"X","affected":[{"package":{"ecosystem":"`+c.shard+`","name":"p"},"ranges":[{"type":"ECOSYSTEM","events":`+c.events+`}]}]}`)
+			e := buildEngineFromShardData(t, c.shard, mustBuild(t, c.shard, ExtractRangesFromRecord(c.shard, r)))
+			for _, v := range c.in {
+				if got := e.Check(c.shard, "p", v); got != VerdictVulnerable {
+					t.Errorf("p@%s = %v, want vulnerable", v, got)
+				}
+			}
+			for _, v := range c.out {
+				if got := e.Check(c.shard, "p", v); got != VerdictNotVulnerable {
+					t.Errorf("p@%s = %v, want not vulnerable", v, got)
+				}
+			}
+		})
+	}
+}

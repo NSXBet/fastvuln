@@ -31,15 +31,18 @@ type OSVRecord struct {
 		Ranges []struct {
 			// Type is SEMVER, ECOSYSTEM or GIT. GIT ranges are bounded by
 			// commit hashes, not versions, and are skipped.
-			Type   string `json:"type"`
-			Events []struct {
-				Introduced   string `json:"introduced,omitempty"`
-				Fixed        string `json:"fixed,omitempty"`
-				LastAffected string `json:"last_affected,omitempty"`
-			} `json:"events"`
+			Type   string     `json:"type"`
+			Events []OSVEvent `json:"events"`
 		} `json:"ranges"`
 		Versions []string `json:"versions,omitempty"`
 	} `json:"affected"`
+}
+
+// OSVEvent is one entry of an OSV range's events list.
+type OSVEvent struct {
+	Introduced   string `json:"introduced,omitempty"`
+	Fixed        string `json:"fixed,omitempty"`
+	LastAffected string `json:"last_affected,omitempty"`
 }
 
 // ExtractedRange is a single OSV-derived vulnerable interval for one package.
@@ -402,32 +405,7 @@ func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
 			if rg.Type == "GIT" {
 				continue
 			}
-			var intro string
-			introSet := false
-			for _, e := range rg.Events {
-				switch {
-				case e.Introduced != "":
-					if introSet {
-						out = append(out, ExtractedRange{pkg, intro, "", 0, r.ID})
-					}
-					intro = e.Introduced
-					if intro == "0" {
-						intro = ""
-					}
-					introSet = true
-				case e.Fixed != "":
-					out = append(out, ExtractedRange{pkg, intro, e.Fixed, 0, r.ID})
-					introSet = false
-					intro = ""
-				case e.LastAffected != "":
-					out = append(out, ExtractedRange{pkg, intro, e.LastAffected, 1, r.ID})
-					introSet = false
-					intro = ""
-				}
-			}
-			if introSet {
-				out = append(out, ExtractedRange{pkg, intro, "", 0, r.ID})
-			}
+			out = appendRangeIntervals(out, shard, pkg, r.ID, rg.Events)
 		}
 		for _, v := range a.Versions {
 			if v == "" {
@@ -435,6 +413,99 @@ func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
 			}
 			out = append(out, ExtractedRange{pkg, v, v, 2, r.ID})
 		}
+	}
+	return out
+}
+
+// rangeEvent is one OSV range event reduced to its kind and version.
+type rangeEvent struct {
+	kind    uint8 // evIntroduced, evFixed or evLastAffected
+	version string
+	parsed  CanonicalVersion // nil for an introduced "0"
+}
+
+const (
+	evIntroduced uint8 = iota
+	evFixed
+	evLastAffected
+)
+
+// appendRangeIntervals turns one OSV range's events into vulnerable intervals
+// the way the OSV spec evaluates them: events sorted by version, then swept
+// with an "affected" flag that introduced sets and fixed / last_affected clear.
+//
+// Pairing events in the order they are listed is NOT equivalent. Real records
+// list them out of order (npm grunt-radical: introduced 0.0.14, fixed 0.0.13,
+// which OSV evaluates as "≥ 0.0.14 is affected"); pairing them as written
+// yields an empty interval and a false negative against OSV. The sweep also
+// gives the spec's answer for an introduced while already affected (no-op)
+// and a fixed with nothing introduced (ignored). limit events are ignored,
+// which can only widen an interval.
+//
+// When some event version doesn't parse the events can't be ordered, so they
+// are swept as listed; the interval holding the unparseable bound then makes
+// lookups answer "unknown" rather than guess.
+func appendRangeIntervals(out []ExtractedRange, shard, pkg, adv string, events []OSVEvent) []ExtractedRange {
+	evs := make([]rangeEvent, 0, len(events))
+	sortable := true
+	for _, e := range events {
+		var ev rangeEvent
+		switch {
+		case e.Introduced != "":
+			ev = rangeEvent{kind: evIntroduced, version: e.Introduced}
+		case e.Fixed != "":
+			ev = rangeEvent{kind: evFixed, version: e.Fixed}
+		case e.LastAffected != "":
+			ev = rangeEvent{kind: evLastAffected, version: e.LastAffected}
+		default:
+			continue // limit, or an empty event
+		}
+		if !(ev.kind == evIntroduced && ev.version == "0") {
+			v, ok := ParseVersion(shard, ev.version)
+			if !ok {
+				sortable = false
+			}
+			ev.parsed = v
+		}
+		evs = append(evs, ev)
+	}
+	if sortable {
+		// Stable, so events at an equal version keep their listed order.
+		sort.SliceStable(evs, func(i, j int) bool {
+			a, b := evs[i].parsed, evs[j].parsed
+			if a == nil || b == nil {
+				return a == nil && b != nil // introduced "0" sorts first
+			}
+			return a.Less(b)
+		})
+	}
+
+	affected := false
+	intro := ""
+	for _, ev := range evs {
+		switch ev.kind {
+		case evIntroduced:
+			if !affected {
+				affected = true
+				intro = ev.version
+				if intro == "0" {
+					intro = ""
+				}
+			}
+		case evFixed:
+			if affected {
+				out = append(out, ExtractedRange{pkg, intro, ev.version, KindFixedExclusive, adv})
+				affected = false
+			}
+		case evLastAffected:
+			if affected {
+				out = append(out, ExtractedRange{pkg, intro, ev.version, KindLastAffected, adv})
+				affected = false
+			}
+		}
+	}
+	if affected {
+		out = append(out, ExtractedRange{pkg, intro, "", KindFixedExclusive, adv})
 	}
 	return out
 }
