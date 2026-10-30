@@ -164,6 +164,12 @@ func runBuildFull(args []string) {
 	for i, eco := range shards {
 		eco = strings.TrimSpace(eco)
 		shards[i] = eco
+		// A shard without a version comparator would load fine and answer
+		// "not vulnerable" to every query; refuse to build it.
+		if !fst.SupportedShard(eco) {
+			slog.Error("no version comparator for ecosystem", "shard", eco)
+			os.Exit(1)
+		}
 		slog.Info("fetching zip", "shard", eco)
 		zipBytes, err := fetcher.FetchAllZip(ctx, eco)
 		if err != nil {

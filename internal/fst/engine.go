@@ -66,6 +66,11 @@ func Open(ctx context.Context, cfg Config, src BundleSource) (*Engine, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	for _, s := range cfg.Shards {
+		if !SupportedShard(s) {
+			return nil, fmt.Errorf("fst: no version comparator for shard %q; every lookup would answer not-vulnerable", s)
+		}
+	}
 	e := &Engine{
 		cfg:             cfg,
 		bundleSource:    src,

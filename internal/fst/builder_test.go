@@ -79,3 +79,23 @@ func TestBuildFromZipRejectsUnparseableRecord(t *testing.T) {
 		t.Fatalf("want a parse error naming X.json, got %v", err)
 	}
 }
+
+// Before these ecosystems had a comparator every lookup answered "not
+// vulnerable": the shard was built, loaded and silently useless.
+func TestEngineMatchesNonSemverEcosystems(t *testing.T) {
+	cases := []struct{ shard, pkg, intro, fixed, in, out string }{
+		{"PyPI", "django", "0", "4.2.1", "4.2rc1", "4.2.1"},
+		{"Maven", "org.apache.logging.log4j:log4j-core", "2.0-beta9", "2.15.0", "2.14.1", "2.15.0"},
+		{"NuGet", "Newtonsoft.Json", "0", "13.0.1", "12.0.3", "13.0.1"},
+	}
+	for _, c := range cases {
+		r := parseRecord(t, `{"id":"X","affected":[{"package":{"ecosystem":"`+c.shard+`","name":"`+c.pkg+`"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"`+c.intro+`"},{"fixed":"`+c.fixed+`"}]}]}]}`)
+		e := buildEngineFromShardData(t, c.shard, mustBuild(t, c.shard, ExtractRangesFromRecord(c.shard, r)))
+		if !e.IsKnownVulnerable(c.shard, c.pkg, c.in) {
+			t.Errorf("%s %s@%s inside [%s,%s) reported clean", c.shard, c.pkg, c.in, c.intro, c.fixed)
+		}
+		if e.IsKnownVulnerable(c.shard, c.pkg, c.out) {
+			t.Errorf("%s %s@%s (fixed) reported vulnerable", c.shard, c.pkg, c.out)
+		}
+	}
+}

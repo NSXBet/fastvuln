@@ -21,7 +21,7 @@
 //  5. determinism — the same query returns the same answer twice.
 //
 // Negative checks use only version strings ParseVersion accepts on a supported
-// shard (npm/Go/crates.io), so a `false` can only come from correct range
+// shard (see fst.SupportedShard), so a `false` can only come from correct range
 // exclusion, not the ParseVersion-fail short-circuit. Ground truth is extracted
 // with fst.ExtractRangesFromRecord — the exact function the builder uses.
 //
