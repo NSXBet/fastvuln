@@ -257,9 +257,10 @@ type parsedVersion struct{ v CanonicalVersion }
 // bound resolves a 1-based version ID from the ranges blob (0 = unbounded).
 // ok=false means the ID is outside the dictionary — a corrupt row.
 //
-// A stored "0" is never written by the builder (it means "unbounded" and is
-// mapped to ID 0), so every entry is parsed as a real version. Two lookups
-// racing on an empty slot both parse and store the same value, which is safe.
+// Every dictionary entry is a real version: an interval's "0" introduced
+// bound is encoded as ID 0, so a stored "0" only ever comes from an
+// enumerated version. Two lookups racing on an empty slot both parse and
+// store the same value, which is safe.
 func (s *shardState) bound(id uint64) (bound, bool) {
 	if id == 0 {
 		return bound{unbounded: true}, true

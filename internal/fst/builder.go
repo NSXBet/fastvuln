@@ -185,7 +185,10 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 	advSet := make(map[string]struct{})
 	pkgSet := make(map[string]struct{})
 	for _, r := range ranges {
-		if r.Intro != "" && r.Intro != "0" {
+		// "0" means "no lower bound" only as an interval's introduced event;
+		// as an enumerated version it is a real one (e.g. malware published
+		// as 0) and must be indexed, or that version reads as clean.
+		if r.Intro != "" && (r.Intro != "0" || r.Kind == KindPoint) {
 			versionSet[r.Intro] = struct{}{}
 		}
 		if r.Fixed != "" {
@@ -208,6 +211,15 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 		advID[a] = uint32(i)
 	}
 
+	// introID encodes an interval's "0" introduced bound as unbounded (ID 0),
+	// matching how a point range's "0" is kept as a real version above.
+	introID := func(r ExtractedRange) uint32 {
+		if r.Intro == "0" && r.Kind != KindPoint {
+			return 0
+		}
+		return verID[r.Intro]
+	}
+
 	byPkg := make(map[string][]ExtractedRange, len(pkgs))
 	for _, r := range ranges {
 		byPkg[r.Pkg] = append(byPkg[r.Pkg], r)
@@ -219,7 +231,7 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 	for _, p := range pkgs {
 		rs := byPkg[p]
 		sort.Slice(rs, func(i, j int) bool {
-			ai, bi := verID[rs[i].Intro], verID[rs[j].Intro]
+			ai, bi := introID(rs[i]), introID(rs[j])
 			if ai != bi {
 				return ai < bi
 			}
@@ -236,7 +248,7 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 		n := binary.PutUvarint(tmp, uint64(len(rs)))
 		blob.Write(tmp[:n])
 		for _, r := range rs {
-			n = binary.PutUvarint(tmp, uint64(verID[r.Intro]))
+			n = binary.PutUvarint(tmp, uint64(introID(r)))
 			blob.Write(tmp[:n])
 			n = binary.PutUvarint(tmp, uint64(verID[r.Fixed]))
 			blob.Write(tmp[:n])

@@ -77,7 +77,8 @@ func DecodeRanges(b []byte) ([]RangeRow, error) {
 }
 
 // RangeContains returns true if qv falls in the range described by intro/fixed/kind.
-// intro="" or intro=="0" means no lower bound; fixed=="" (with kind!=KindPoint) means no upper bound.
+// intro="" (or "0", except for a KindPoint range) means no lower bound;
+// fixed=="" (with kind!=KindPoint) means no upper bound.
 // A bound that doesn't parse yields false; use rangeContains to tell that apart.
 func RangeContains(shard string, qv CanonicalVersion, intro, fixed string, kind uint8) bool {
 	contains, _ := rangeContains(shard, qv, intro, fixed, kind)
@@ -87,11 +88,14 @@ func RangeContains(shard string, qv CanonicalVersion, intro, fixed string, kind 
 // bound is one side of a range, already parsed.
 type bound struct {
 	v         CanonicalVersion // nil when the string didn't parse
-	unbounded bool             // "" (or "0" for an introduced bound)
+	unbounded bool             // "" (or "0" for an interval's introduced bound)
 }
 
-func parseBound(shard, raw string, isIntro bool) bound {
-	if raw == "" || (isIntro && raw == "0") {
+// parseBound parses one side of a range. "0" is OSV's "since the beginning"
+// only as an interval's introduced bound (zeroIsUnbounded); an enumerated
+// version "0" is a real version.
+func parseBound(shard, raw string, zeroIsUnbounded bool) bound {
+	if raw == "" || (zeroIsUnbounded && raw == "0") {
 		return bound{unbounded: true}
 	}
 	v, ok := ParseVersion(shard, raw)
@@ -105,7 +109,7 @@ func parseBound(shard, raw string, isIntro bool) bound {
 // all: evaluable=false means a bound didn't parse (or the kind is unknown), so
 // "not contained" is not a real answer.
 func rangeContains(shard string, qv CanonicalVersion, intro, fixed string, kind uint8) (contains, evaluable bool) {
-	return evalRange(qv, parseBound(shard, intro, true), parseBound(shard, fixed, false), kind)
+	return evalRange(qv, parseBound(shard, intro, kind != KindPoint), parseBound(shard, fixed, false), kind)
 }
 
 func evalRange(qv CanonicalVersion, intro, fixed bound, kind uint8) (contains, evaluable bool) {

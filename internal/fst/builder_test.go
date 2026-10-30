@@ -99,3 +99,35 @@ func TestEngineMatchesNonSemverEcosystems(t *testing.T) {
 		}
 	}
 }
+
+// OSV's "0" means "since the beginning" only as an interval's introduced
+// event. As an enumerated version it is a real release — malware is often
+// published as version 0 — and was dropped, so pkg@0 read as clean (found by
+// validate on the real PyPI dump).
+func TestEnumeratedVersionZeroIsIndexed(t *testing.T) {
+	r := parseRecord(t, `{"id":"MAL-1","affected":[{"package":{"ecosystem":"PyPI","name":"evil"},"versions":["0"]}]}`)
+	ranges := ExtractRangesFromRecord("PyPI", r)
+	for name, e := range map[string]*Engine{
+		"base":      buildEngineFromShardData(t, "PyPI", mustBuild(t, "PyPI", ranges)),
+		"secondary": buildEngineFromShardData(t, "PyPI", mustApply(t, mustBuild(t, "PyPI", nil), []string{"MAL-1"}, ranges, 1000)),
+	} {
+		if got := e.Check("PyPI", "evil", "0"); got != VerdictVulnerable {
+			t.Errorf("%s: evil@0 = %v, want vulnerable", name, got)
+		}
+		if got := e.Check("PyPI", "evil", "1.0"); got != VerdictNotVulnerable {
+			t.Errorf("%s: evil@1.0 = %v, want not vulnerable", name, got)
+		}
+	}
+}
+
+// An interval's "0" introduced bound stays unbounded even when "0" is also in
+// the version dictionary because some package enumerates it.
+func TestIntervalZeroStaysUnboundedNextToEnumeratedZero(t *testing.T) {
+	e := buildEngineFromShardData(t, "PyPI", mustBuild(t, "PyPI", []ExtractedRange{
+		{Pkg: "evil", Intro: "0", Fixed: "0", Kind: KindPoint, Adv: "MAL-1"},
+		{Pkg: "lib", Intro: "0", Fixed: "2.0", Kind: KindFixedExclusive, Adv: "A"},
+	}))
+	if got := e.Check("PyPI", "lib", "0a1"); got != VerdictVulnerable {
+		t.Errorf("lib@0a1 = %v, want vulnerable (below every version, inside [0, 2.0))", got)
+	}
+}
