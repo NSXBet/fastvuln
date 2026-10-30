@@ -149,3 +149,34 @@ func TestOpenRejectsShardWithoutComparator(t *testing.T) {
 		t.Fatalf("want a comparator error before any fetch, got %v", err)
 	}
 }
+
+// Bounds osv.dev coerces into SemVer before comparing; without the same
+// coercion they don't parse and every lookup on the package is "unknown".
+func TestParseVersion_CoercesLikeOSV(t *testing.T) {
+	same := []struct{ shard, raw, canonical string }{
+		{"Go", "19.03.0", "19.3.0"},
+		{"npm", "2026.05.1", "2026.5.1"},
+		{"Go", "1.07", "1.7.0"},
+		{"Go", "4.072", "4.72.0"},
+		{"Go", "2.10-rc2", "2.10.0-rc2"},
+		{"Go", "9.6.0b1", "9.6.0-b1"},
+		{"npm", "1.0.0-beta.01", "1.0.0-beta.1"},
+	}
+	for _, c := range same {
+		a, ok1 := ParseVersion(c.shard, c.raw)
+		b, ok2 := ParseVersion(c.shard, c.canonical)
+		if !ok1 || !ok2 || !a.Equal(b) {
+			t.Errorf("%s: %q should parse as %q (ok=%v,%v)", c.shard, c.raw, c.canonical, ok1, ok2)
+		}
+	}
+	lo, _ := ParseVersion("Go", "19.03.0")
+	hi, _ := ParseVersion("Go", "19.3.5+incompatible")
+	if lo == nil || hi == nil || !lo.Less(hi) {
+		t.Error("19.03.0 should sort below 19.3.5+incompatible")
+	}
+	for _, bad := range []string{"", "latest", "a.b.c"} {
+		if _, ok := ParseVersion("npm", bad); ok {
+			t.Errorf("ParseVersion(npm, %q) = ok, want rejected", bad)
+		}
+	}
+}
