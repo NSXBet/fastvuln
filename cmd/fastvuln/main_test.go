@@ -14,11 +14,13 @@ import (
 	"github.com/NSXBet/fastvuln/internal/fst"
 )
 
-// fakeOSV serves the slice of the OSV bucket layout the worker reads.
+// fakeOSV serves the slice of the OSV bucket layout the worker reads; zip and
+// modified are npm's, extra holds any other path (other shards, records).
 type fakeOSV struct {
 	zip      []byte
 	modified string
 	records  map[string]string
+	extra    map[string][]byte
 }
 
 func (f *fakeOSV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -28,6 +30,10 @@ func (f *fakeOSV) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/npm/modified_id.csv":
 		_, _ = w.Write([]byte(f.modified))
 	default:
+		if b, ok := f.extra[r.URL.Path]; ok {
+			_, _ = w.Write(b)
+			return
+		}
 		body, ok := f.records[r.URL.Path]
 		if !ok {
 			http.NotFound(w, r)
@@ -123,5 +129,42 @@ func TestBuildFullThenApplyDelta(t *testing.T) {
 	runApplyDelta([]string{"--ecosystems=npm", "--base-url=" + srv.URL, "--in=" + delta, "--out=" + again})
 	if _, err := os.Stat(again); !os.IsNotExist(err) {
 		t.Errorf("no-op delta wrote a bundle (stat err=%v)", err)
+	}
+}
+
+// apply-delta with no --ecosystems must update every shard in the bundle. It
+// used to default to npm, so a bundle also carrying PyPI was republished with
+// a PyPI shard that never saw another advisory.
+func TestApplyDeltaUpdatesEveryBundleShard(t *testing.T) {
+	const pyOld = `{"id":"PY-old","modified":"2026-05-27T10:00:00Z","affected":[{"package":{"ecosystem":"PyPI","name":"django"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"3.0"}]}]}]}`
+	const pyNew = `{"id":"PY-new","modified":"2026-05-27T12:00:00Z","affected":[{"package":{"ecosystem":"PyPI","name":"django"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"4.0"},{"fixed":"4.2"}]}]}]}`
+	osv := &fakeOSV{
+		zip:      zipWith(t, map[string]string{"GHSA-old.json": advOld}),
+		modified: "2026-05-27T10:00:00Z,npm/GHSA-old.json\n",
+		records:  map[string]string{"/PyPI/PY-new.json": pyNew},
+		extra: map[string][]byte{
+			"/PyPI/all.zip":         zipWith(t, map[string]string{"PY-old.json": pyOld}),
+			"/PyPI/modified_id.csv": []byte("2026-05-27T12:00:00Z,PyPI/PY-new.json\n2026-05-27T10:00:00Z,PyPI/PY-old.json\n"),
+		},
+	}
+	srv := httptest.NewServer(osv)
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	full := filepath.Join(dir, "full.tar")
+	delta := filepath.Join(dir, "delta.tar")
+
+	runBuildFull([]string{"--ecosystems=npm,PyPI", "--base-url=" + srv.URL, "--out=" + full})
+	runApplyDelta([]string{"--base-url=" + srv.URL, "--in=" + full, "--out=" + delta})
+
+	e, err := fst.Open(context.Background(), fst.Config{Shards: []string{"npm", "PyPI"}, RefreshInterval: time.Hour}, &fst.FileBundleSource{Path: delta})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = e.Close() })
+	if got := e.Check("PyPI", "django", "4.1"); got != fst.VerdictVulnerable {
+		t.Errorf("django@4.1 = %v after the PyPI delta, want vulnerable", got)
+	}
+	if got := e.Check("PyPI", "django", "2.2"); got != fst.VerdictVulnerable {
+		t.Errorf("django@2.2 = %v, want vulnerable (base advisory kept)", got)
 	}
 }

@@ -238,7 +238,7 @@ func runBuildFull(args []string) {
 
 func runApplyDelta(args []string) {
 	fs := flag.NewFlagSet("apply-delta", flag.ExitOnError)
-	ecosystems := fs.String("ecosystems", "npm", "comma-separated ecosystem list")
+	ecosystems := fs.String("ecosystems", "", "comma-separated ecosystem list; empty = every shard in the bundle (any other value must still name them all)")
 	in := fs.String("in", "", "input bundle path (required)")
 	out := fs.String("out", "bundle.tar.gz", "output bundle path")
 	threshold := fs.Int("compaction-threshold", fst.DefaultCompactionThreshold, "dirty pkg compaction threshold")
@@ -253,7 +253,6 @@ func runApplyDelta(args []string) {
 	}
 
 	ctx := context.Background()
-	shards := strings.Split(*ecosystems, ",")
 	summary := &runSummary{Operation: "apply-delta", StartedAt: time.Now()}
 	defer func() {
 		summary.FinishedAt = time.Now()
@@ -271,6 +270,24 @@ func runApplyDelta(args []string) {
 	if err != nil {
 		slog.Error("unpack bundle failed", "err", err)
 		os.Exit(1)
+	}
+
+	// Every shard in the bundle gets its delta. A shard skipped here keeps its
+	// old cursor and ranges while the bundle is republished as current — it
+	// silently stops seeing new advisories — so a list that leaves one out is
+	// refused rather than honoured.
+	shards := manifest.Shards
+	if *ecosystems != "" {
+		listed := map[string]bool{}
+		for _, eco := range strings.Split(*ecosystems, ",") {
+			listed[strings.TrimSpace(eco)] = true
+		}
+		for _, sh := range manifest.Shards {
+			if !listed[sh] {
+				slog.Error("--ecosystems leaves a bundle shard without updates", "shard", sh, "bundle_shards", manifest.Shards)
+				os.Exit(1)
+			}
+		}
 	}
 
 	summary.CursorBefore = manifest.Cursor.Format(time.RFC3339Nano)
