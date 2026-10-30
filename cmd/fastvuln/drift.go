@@ -2,9 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"sort"
 	"strings"
@@ -22,7 +24,8 @@ import (
 // Only advisories modified after the older of the two bundles' cursors may
 // legitimately differ (one bundle simply hasn't seen that edit yet); OSV's
 // modified feed says which those are. Any other difference is drift: the
-// command lists it and exits 2.
+// command lists it and exits 2. A chain bundle this binary can't read (an
+// older format) exits 3: incomparable, not drift.
 func runDrift(args []string) {
 	fs := flag.NewFlagSet("drift", flag.ExitOnError)
 	fullPath := fs.String("full", "", "bundle from build-full (ground truth)")
@@ -34,6 +37,14 @@ func runDrift(args []string) {
 	}
 
 	n, err := driftReport(context.Background(), *fullPath, *chainPath, *baseURL, os.Stdout)
+	if errors.Is(err, errChainUnreadable) {
+		// The live bundle predates this binary's format (a format bump). It
+		// can't be compared, but it must not block the full that replaces it:
+		// failing here would wedge the chain, since build-delta can't read it
+		// either. Exit 3 lets the workflow warn and publish.
+		slog.Warn("drift: live bundle unreadable; nothing to compare", "err", err)
+		os.Exit(3)
+	}
 	if err != nil {
 		fail("drift: %v", err)
 	}
@@ -51,7 +62,7 @@ func driftReport(ctx context.Context, fullPath, chainPath, baseURL string, w io.
 	}
 	chainM, chain, err := readBundle(chainPath)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %w", errChainUnreadable, err)
 	}
 	src := &osvhttp.Source{BaseURL: baseURL}
 
@@ -96,6 +107,8 @@ func driftReport(ctx context.Context, fullPath, chainPath, baseURL string, w io.
 	}
 	return total, nil
 }
+
+var errChainUnreadable = errors.New("chain bundle unreadable")
 
 func readBundle(path string) (*fst.Manifest, map[string]*fst.BuildShardResult, error) {
 	f, err := os.Open(path)

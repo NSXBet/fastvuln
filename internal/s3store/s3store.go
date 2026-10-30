@@ -43,7 +43,9 @@ type API interface {
 	PutObject(ctx context.Context, in *s3.PutObjectInput, opts ...func(*s3.Options)) (*s3.PutObjectOutput, error)
 }
 
-// PointerFormatVersion is bumped on incompatible changes to Pointer.
+// PointerFormatVersion is bumped when Pointer gains fields a reader must
+// understand. Changes must stay additive: readers accept any version up to
+// their own (see getPointer).
 const PointerFormatVersion = 1
 
 // Pointer is current.json.
@@ -136,8 +138,13 @@ func (s *Store) getPointer(ctx context.Context, ifNoneMatch string) (p *Pointer,
 	if err := json.Unmarshal(body, &ptr); err != nil {
 		return nil, "", false, fmt.Errorf("s3store: decode %s: %w", s.pointerKey(), err)
 	}
-	if ptr.FormatVersion != PointerFormatVersion {
-		return nil, "", false, fmt.Errorf("s3store: %s format %d, want %d", s.pointerKey(), ptr.FormatVersion, PointerFormatVersion)
+	// Only a NEWER pointer is refused: a consumer that doesn't understand it
+	// keeps its snapshot (and its CheckedAt stops, which is the alert). An
+	// older one stays readable — pointer changes are additive — so a
+	// publisher with a newer format can always replace it; refusing it would
+	// wedge the stream on every format bump.
+	if ptr.FormatVersion > PointerFormatVersion || ptr.FormatVersion < 1 {
+		return nil, "", false, fmt.Errorf("s3store: %s format %d, this build reads ≤ %d", s.pointerKey(), ptr.FormatVersion, PointerFormatVersion)
 	}
 	return &ptr, aws.ToString(out.ETag), false, nil
 }

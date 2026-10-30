@@ -324,3 +324,21 @@ func TestSourceRetriesABundleThatFailedToLoad(t *testing.T) {
 }
 
 func sha256Sum(b []byte) [32]byte { return sha256.Sum256(b) }
+
+func TestPointerFormatCompatibility(t *testing.T) {
+	ctx := context.Background()
+	st, f := newStore()
+	if _, err := st.Publish(ctx, bundle(t, "a", t0), PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	key := "fastvuln/v3/current.json"
+	orig := f.objects[key]
+	f.objects[key] = bytes.Replace(orig, []byte(`"format_version": 1`), []byte(`"format_version": 2`), 1)
+	if _, _, err := st.Current(ctx); err == nil {
+		t.Error("a newer pointer format was accepted")
+	}
+	f.objects[key] = bytes.Replace(orig, []byte(`"format_version": 1`), []byte(`"format_version": 0`), 1)
+	if _, _, err := st.Current(ctx); err == nil {
+		t.Error("format_version 0 accepted")
+	}
+}

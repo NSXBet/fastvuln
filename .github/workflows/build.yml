@@ -107,6 +107,10 @@ jobs:
           case $code in
             0) echo "result=clean" >> "$GITHUB_OUTPUT" ;;
             2) echo "result=drift" >> "$GITHUB_OUTPUT" ;;
+            # The live bundle is an older format this build can't read. Not
+            # drift, and it must not block the publish that replaces it.
+            3) echo "::warning::live bundle unreadable by this build (format change?); publishing without a drift check"
+               echo "result=incomparable" >> "$GITHUB_OUTPUT" ;;
             *) exit $code ;;
           esac
 

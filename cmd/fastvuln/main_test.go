@@ -4,7 +4,9 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -244,5 +246,22 @@ func TestCheckShrinkRefusesMassRemoval(t *testing.T) {
 	}
 	if err := checkShrink(before, after, 1); err != nil {
 		t.Errorf("limit 1 should disable the check: %v", err)
+	}
+}
+
+// A live bundle this build can't read (an older format after a bump) is
+// "incomparable", not an error that would block the full replacing it.
+func TestDriftReportsAnUnreadableChain(t *testing.T) {
+	osv := &fakeOSV{zip: zipWith(t, map[string]string{"GHSA-old.json": advOld}), modified: "2026-05-27T10:00:00Z,npm/GHSA-old.json\n"}
+	srv := httptest.NewServer(osv)
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	full, junk := filepath.Join(dir, "full.tar"), filepath.Join(dir, "old-format.tar")
+	runBuildFull([]string{"--ecosystems=npm", "--base-url=" + srv.URL, "--out=" + full})
+	if err := os.WriteFile(junk, []byte("an older bundle format"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driftReport(context.Background(), full, junk, srv.URL, io.Discard); !errors.Is(err, errChainUnreadable) {
+		t.Fatalf("err = %v, want errChainUnreadable", err)
 	}
 }
