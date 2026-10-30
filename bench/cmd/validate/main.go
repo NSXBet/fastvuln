@@ -19,6 +19,9 @@
 //  4. no false positives on unknown packages — random (non-advisory package,
 //     random version) pairs must return false.
 //  5. determinism — the same query returns the same answer twice.
+//  7. parity with api.osv.dev — a port of the API's own matching code
+//     (osvport.go), run on the raw record events, must never say "affected"
+//     where the engine says clean.
 //  6. delta equivalence — a base built without a random slice of advisories,
 //     with that slice re-added through ApplyDelta (kept in the secondary layer,
 //     and compacted), returns the same Check verdict as the full build. This is
@@ -76,7 +79,7 @@ func main() {
 
 	// ---- ground truth: aggregated ranges per package, via the exact function
 	// the builder uses, so the oracle's range set equals the index's. ----
-	byPkg, byAdv, advisories, err := groundTruth(zipBytes, *eco)
+	byPkg, byAdv, raw, advisories, err := groundTruth(zipBytes, *eco)
 	if err != nil {
 		die("parse zip: %v", err)
 	}
@@ -208,6 +211,28 @@ func main() {
 		}
 	}
 
+	// ---- CHECK 7: parity with api.osv.dev's matching algorithm ----
+	// osvport.go ports the API's decision procedure and runs it on the raw
+	// record events; every differential query must get the same answer. An
+	// "unknown" from the engine is not compared (it is counted above). The
+	// reverse direction (engine blocks, OSV wouldn't) is reported, not failed.
+	for _, q := range diffQueries {
+		verdict := engine.Check(*eco, q.pkg, q.ver)
+		if verdict == fst.VerdictUnknown {
+			continue
+		}
+		rep.ParityTotal++
+		eng, api := verdict == fst.VerdictVulnerable, osvAffected(*eco, raw[q.pkg], q.ver)
+		switch {
+		case api && !eng:
+			rep.ParityFN++
+			rep.sample(&rep.ParityFNSamples, q.pkg+"@"+q.ver)
+		case eng && !api:
+			rep.ParityFP++
+			rep.sample(&rep.ParityFPSamples, q.pkg+"@"+q.ver)
+		}
+	}
+
 	// ---- CHECK 6: delta equivalence ----
 	// The shipped bundle is a full build plus a chain of deltas, so the delta
 	// path must answer exactly like a full build. Hold a random slice of real
@@ -280,29 +305,30 @@ func main() {
 // groundTruth parses every record into the per-package aggregated ranges, via
 // fst.ExtractRangesFromRecord — the exact function the FST builder uses,
 // including sub-ecosystem matching.
-func groundTruth(zipBytes []byte, shard string) (byPkg, byAdv map[string][]fst.ExtractedRange, advisories int, err error) {
+func groundTruth(zipBytes []byte, shard string) (byPkg, byAdv map[string][]fst.ExtractedRange, raw map[string][]rawAffected, advisories int, err error) {
 	zr, zerr := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if zerr != nil {
-		return nil, nil, 0, zerr
+		return nil, nil, nil, 0, zerr
 	}
 	byPkg = make(map[string][]fst.ExtractedRange)
 	byAdv = make(map[string][]fst.ExtractedRange)
+	raw = make(map[string][]rawAffected)
 	for _, f := range zr.File {
 		if !strings.HasSuffix(f.Name, ".json") {
 			continue
 		}
 		rc, oerr := f.Open()
 		if oerr != nil {
-			return nil, nil, 0, oerr
+			return nil, nil, nil, 0, oerr
 		}
 		data, rerr := io.ReadAll(rc)
 		rc.Close()
 		if rerr != nil {
-			return nil, nil, 0, rerr
+			return nil, nil, nil, 0, rerr
 		}
 		var rec fst.OSVRecord
 		if jerr := json.Unmarshal(data, &rec); jerr != nil {
-			return nil, nil, 0, fmt.Errorf("%s: %w", f.Name, jerr) // the builder fails on it too
+			return nil, nil, nil, 0, fmt.Errorf("%s: %w", f.Name, jerr) // the builder fails on it too
 		}
 		if rec.Withdrawn != "" {
 			continue
@@ -312,8 +338,21 @@ func groundTruth(zipBytes []byte, shard string) (byPkg, byAdv map[string][]fst.E
 			byPkg[r.Pkg] = append(byPkg[r.Pkg], r)
 			byAdv[r.Adv] = append(byAdv[r.Adv], r)
 		}
+		for _, a := range rec.Affected {
+			if a.Package.Ecosystem != shard && !strings.HasPrefix(a.Package.Ecosystem, shard+":") {
+				continue
+			}
+			ra := rawAffected{versions: a.Versions}
+			for _, rg := range a.Ranges {
+				if rg.Type != "GIT" {
+					ra.ranges = append(ra.ranges, eventsOf(rg.Events))
+				}
+			}
+			pkg := fst.NormalizePkg(shard, a.Package.Name)
+			raw[pkg] = append(raw[pkg], ra)
+		}
 	}
-	return byPkg, byAdv, advisories, nil
+	return byPkg, byAdv, raw, advisories, nil
 }
 
 // ownBoundaryVersions returns the parseable introduced/fixed boundary version
@@ -439,6 +478,12 @@ type report struct {
 	DiffUnknown    int
 	DiffSamples    []string
 
+	ParityTotal     int
+	ParityFN        int
+	ParityFP        int
+	ParityFNSamples []string
+	ParityFPSamples []string
+
 	DeltaAdvisories int
 	DeltaSharedPkgs int
 	DeltaTotal      int
@@ -465,7 +510,8 @@ func (r *report) allPass() bool {
 		r.DiffMismatches == 0 &&
 		r.FalsePositives == 0 &&
 		r.DeterminismMismatches == 0 &&
-		r.DeltaMismatches == 0
+		r.DeltaMismatches == 0 &&
+		r.ParityFN == 0
 }
 
 func pass(ok bool) string {
@@ -495,6 +541,8 @@ func (r *report) markdown() string {
 		pass(r.DeterminismMismatches == 0), r.DeterminismMismatches, r.DeterminismChecked)
 	fmt.Fprintf(&b, "| delta ≡ full build (secondary + compacted) | %s | %d / %d verdicts disagreed; %d advisories re-added as a delta, %d of their packages also keep base advisories |\n",
 		pass(r.DeltaMismatches == 0), r.DeltaMismatches, r.DeltaTotal, r.DeltaAdvisories, r.DeltaSharedPkgs)
+	fmt.Fprintf(&b, "| parity with api.osv.dev's matching (ported) | %s | %d / %d answered clean where OSV says affected; %d the other way (blocking side) |\n",
+		pass(r.ParityFN == 0), r.ParityFN, r.ParityTotal, r.ParityFP)
 	fmt.Fprintln(&b)
 	fmt.Fprintf(&b, "`Check` returned `unknown` (a stored range bound the comparator can't parse) for %d / %d differential queries; `IsKnownVulnerable` reports those as not vulnerable.\n",
 		r.DiffUnknown, r.DiffTotal)
@@ -506,6 +554,8 @@ func (r *report) markdown() string {
 		"differential":   r.DiffSamples,
 		"false-positive": r.FPSamples,
 		"delta":          r.DeltaSamples,
+		"osv-parity-FN":  r.ParityFNSamples,
+		"osv-parity-FP":  r.ParityFPSamples,
 	} {
 		if len(samples) > 0 {
 			fmt.Fprintf(&b, "%s samples: `%s`\n\n", label, strings.Join(samples, "`, `"))
