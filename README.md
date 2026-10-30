@@ -71,7 +71,9 @@ func main() {
     }
     defer engine.Close()
 
-    if engine.IsKnownVulnerable("npm", "lodash", "4.17.20") {
+    // Check separates "clean" from "can't tell" (VerdictUnknown) — gate on
+    // it, not on the bool IsKnownVulnerable. See docs/fst.md.
+    if engine.Check("npm", "lodash", "4.17.20") != fst.VerdictNotVulnerable {
         // block the install / fail the check
     }
 }

@@ -34,8 +34,23 @@ if err != nil {
 }
 defer engine.Close()
 
-vulnerable := engine.IsKnownVulnerable("npm", "lodash", "4.17.20")
+switch engine.Check("npm", "lodash", "4.17.20") {
+case fst.VerdictVulnerable:
+    // block
+case fst.VerdictNotVulnerable:
+    // allow
+case fst.VerdictUnknown:
+    // the engine can't answer — fail closed or fall back to another source
+}
 ```
+
+**Gate on `Check`, not `IsKnownVulnerable`.** `IsKnownVulnerable` returns
+`false` both for "no advisory covers this version" and for "can't tell": no
+snapshot loaded, shard not loaded, a version string the ecosystem's comparator
+can't parse, or a stored range bound it can't evaluate. `Check` separates those
+as `VerdictUnknown`. `Snapshot()` reports each shard's cursor and when the
+snapshot was last swapped in, so a caller can refuse verdicts older than its
+freshness budget.
 
 `Open` starts a background goroutine that re-fetches the bundle every
 `RefreshInterval` and atomically swaps the snapshot; readers never block. The

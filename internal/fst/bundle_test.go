@@ -2,6 +2,8 @@ package fst
 
 import (
 	"bytes"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -52,4 +54,19 @@ func TestDecodeFrontCodedBinaryRejectsWrongSize(t *testing.T) {
 	if _, err := decodeFrontCodedBinary(bin, 1, 8); err == nil {
 		t.Fatal("dictionary of 9 entries accepted as 1")
 	}
+}
+
+func writeBundle(t *testing.T, dir, shard string, data *shardData, cursor time.Time) string {
+	t.Helper()
+	m := &Manifest{Shards: []string{shard}, BuiltAt: time.Now()}
+	m.SetCursor(shard, cursor)
+	var buf bytes.Buffer
+	if err := PackBundle(&buf, m, map[string]*shardData{shard: data}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "bundle.tar")
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }

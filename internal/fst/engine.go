@@ -27,7 +27,10 @@ type Engine struct {
 }
 
 type engineState struct {
-	shards map[string]*shardState
+	shards   map[string]*shardState
+	builtAt  time.Time
+	cursors  map[string]time.Time
+	loadedAt time.Time
 }
 
 type shardState struct {
@@ -98,80 +101,127 @@ func OpenFromGitHubArtifact(ctx context.Context, cfg Config) (*Engine, error) {
 	return Open(ctx, cfg, src)
 }
 
+// Verdict is the outcome of Check.
+type Verdict uint8
+
+const (
+	// VerdictUnknown means the engine cannot answer: no snapshot loaded, shard
+	// not loaded, a version it cannot parse, or a stored range it cannot
+	// evaluate. It is NOT "clean"; a fail-closed caller must treat it as a
+	// lookup failure.
+	VerdictUnknown Verdict = iota
+	// VerdictNotVulnerable means no advisory in the snapshot covers the version.
+	VerdictNotVulnerable
+	// VerdictVulnerable means at least one advisory's range covers the version.
+	VerdictVulnerable
+)
+
+func (v Verdict) String() string {
+	switch v {
+	case VerdictNotVulnerable:
+		return "not_vulnerable"
+	case VerdictVulnerable:
+		return "vulnerable"
+	default:
+		return "unknown"
+	}
+}
+
 // IsKnownVulnerable returns true iff the queried version falls inside any
 // vulnerable range recorded for (shard, pkg).
+//
+// false conflates "clean" with "cannot tell" (see VerdictUnknown). Anything
+// that gates on the answer should call Check instead.
 func (e *Engine) IsKnownVulnerable(shard, pkg, version string) bool {
+	return e.Check(shard, pkg, version) == VerdictVulnerable
+}
+
+// Check evaluates (shard, pkg, version) against the loaded snapshot.
+//
+// A covering range wins: if any range contains the version the verdict is
+// VerdictVulnerable even when another range of the package can't be evaluated.
+// Otherwise one unevaluable range makes the verdict VerdictUnknown, because
+// that range might be the one covering the version.
+func (e *Engine) Check(shard, pkg, version string) Verdict {
 	st := e.state.Load()
 	if st == nil {
-		return false
+		return VerdictUnknown
 	}
 	s, ok := st.shards[shard]
 	if !ok {
-		return false
+		return VerdictUnknown
 	}
 
 	qv, ok := ParseVersion(shard, version)
 	if !ok {
-		return false
+		return VerdictUnknown
 	}
 
 	pkg = NormalizePkg(shard, pkg)
-	key := PkgKey(pkg)
 
 	// Secondary (delta layer) takes precedence and is evaluated first.
 	if s.secondary != nil {
 		if ranges, ok := s.secondary[pkg]; ok {
-			for _, r := range ranges {
-				if RangeContains(s.shard, qv, r.Intro, r.Fixed, r.Kind) {
-					return true
-				}
-			}
 			// Secondary has a row for this pkg: it is the authoritative full
 			// range list (rebuilt per advisory on delta apply), so skip the base layer.
-			return false
+			v := VerdictNotVulnerable
+			for _, r := range ranges {
+				contains, evaluable := rangeContains(s.shard, qv, r.Intro, r.Fixed, r.Kind)
+				if contains {
+					return VerdictVulnerable
+				}
+				if !evaluable {
+					v = VerdictUnknown
+				}
+			}
+			return v
 		}
 	}
 
 	if s.fst == nil {
-		return false
+		return VerdictUnknown
 	}
-	val, found, err := s.fst.Get(key)
-	if err != nil || !found {
-		return false
+	val, found, err := s.fst.Get(PkgKey(pkg))
+	if err != nil {
+		return VerdictUnknown
+	}
+	if !found {
+		return VerdictNotVulnerable
 	}
 	offset := val >> 24
 	length := val & 0xFFFFFF
 	if int(offset)+int(length) > len(s.blob) {
-		return false
+		return VerdictUnknown
 	}
 	return e.walkRow(s, qv, s.blob[offset:offset+length])
 }
 
-func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) bool {
+func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) Verdict {
 	count, n := binary.Uvarint(row)
 	if n <= 0 {
-		return false
+		return VerdictUnknown
 	}
 	b := row[n:]
+	v := VerdictNotVulnerable
 	for i := uint64(0); i < count; i++ {
 		introID, n1 := binary.Uvarint(b)
 		if n1 <= 0 {
-			return false
+			return VerdictUnknown
 		}
 		b = b[n1:]
 		fixID, n2 := binary.Uvarint(b)
 		if n2 <= 0 {
-			return false
+			return VerdictUnknown
 		}
 		b = b[n2:]
 		if len(b) == 0 {
-			return false
+			return VerdictUnknown
 		}
 		kind := b[0]
 		b = b[1:]
 		_, n3 := binary.Uvarint(b) // advID — not used for lookup result
 		if n3 <= 0 {
-			return false
+			return VerdictUnknown
 		}
 		b = b[n3:]
 
@@ -184,11 +234,40 @@ func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) bool {
 			fixed = s.verDict.Lookup(int(fixID) - 1)
 		}
 
-		if RangeContains(s.shard, qv, intro, fixed, kind) {
-			return true
+		contains, evaluable := rangeContains(s.shard, qv, intro, fixed, kind)
+		if contains {
+			return VerdictVulnerable
+		}
+		if !evaluable {
+			v = VerdictUnknown
 		}
 	}
-	return false
+	return v
+}
+
+// SnapshotInfo describes the snapshot an Engine is currently serving.
+type SnapshotInfo struct {
+	// BuiltAt is when the bundle was first built (build-full).
+	BuiltAt time.Time
+	// Cursors is, per loaded shard, the newest OSV modification the index
+	// reflects. now - Cursors[shard] bounds how stale a verdict can be.
+	Cursors map[string]time.Time
+	// LoadedAt is when this process last swapped in a snapshot. A LoadedAt
+	// that stops advancing means refresh is failing.
+	LoadedAt time.Time
+}
+
+// Snapshot reports what the engine is serving; ok=false when nothing is loaded.
+func (e *Engine) Snapshot() (SnapshotInfo, bool) {
+	st := e.state.Load()
+	if st == nil {
+		return SnapshotInfo{}, false
+	}
+	cursors := make(map[string]time.Time, len(st.cursors))
+	for k, v := range st.cursors {
+		cursors[k] = v
+	}
+	return SnapshotInfo{BuiltAt: st.builtAt, Cursors: cursors, LoadedAt: st.loadedAt}, true
 }
 
 // Shards returns the shard names currently loaded.
@@ -230,7 +309,12 @@ func (e *Engine) loadOnce(ctx context.Context) error {
 		wanted[s] = struct{}{}
 	}
 
-	state := &engineState{shards: make(map[string]*shardState, len(shards))}
+	state := &engineState{
+		shards:   make(map[string]*shardState, len(shards)),
+		builtAt:  manifest.BuiltAt,
+		cursors:  map[string]time.Time{},
+		loadedAt: time.Now(),
+	}
 	for _, name := range manifest.Shards {
 		if _, ok := wanted[name]; !ok {
 			continue
@@ -250,6 +334,7 @@ func (e *Engine) loadOnce(ctx context.Context) error {
 				return fmt.Errorf("fst: decode secondary %q: %w", name, err)
 			}
 		}
+		state.cursors[name] = manifest.Cursors[name]
 		state.shards[name] = &shardState{
 			fst:       f,
 			fstBytes:  s.fstBytes,

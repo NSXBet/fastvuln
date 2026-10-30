@@ -78,46 +78,67 @@ func DecodeRanges(b []byte) ([]RangeRow, error) {
 
 // RangeContains returns true if qv falls in the range described by intro/fixed/kind.
 // intro="" or intro=="0" means no lower bound; fixed=="" (with kind!=KindPoint) means no upper bound.
+// A bound that doesn't parse yields false; use rangeContains to tell that apart.
 func RangeContains(shard string, qv CanonicalVersion, intro, fixed string, kind uint8) bool {
+	contains, _ := rangeContains(shard, qv, intro, fixed, kind)
+	return contains
+}
+
+// rangeContains is RangeContains plus whether the range could be evaluated at
+// all: evaluable=false means a bound didn't parse (or the kind is unknown), so
+// "not contained" is not a real answer.
+func rangeContains(shard string, qv CanonicalVersion, intro, fixed string, kind uint8) (contains, evaluable bool) {
 	introUnbounded := intro == "" || intro == "0"
 	fixedUnbounded := fixed == "" && kind != KindPoint
+
+	// An enumerated version that doesn't parse can never equal a query that
+	// did (both go through the same parser), so it definitively doesn't match.
+	// Interval bounds have no such shortcut: an unparseable one leaves the
+	// range genuinely undecided.
+	if kind == KindPoint && !introUnbounded {
+		v, ok := ParseVersion(shard, intro)
+		if !ok {
+			return false, true
+		}
+		return v.Equal(qv), true
+	}
 
 	var introV, fixedV CanonicalVersion
 	if !introUnbounded {
 		v, ok := ParseVersion(shard, intro)
 		if !ok {
-			return false
+			return false, false
 		}
 		introV = v
 	}
 	if !fixedUnbounded {
 		v, ok := ParseVersion(shard, fixed)
 		if !ok {
-			return false
+			return false, false
 		}
 		fixedV = v
 	}
 
 	if !introUnbounded && qv.Less(introV) {
-		return false
+		return false, true
 	}
 
 	switch kind {
 	case KindPoint:
 		if introUnbounded {
-			return false
+			return false, false
 		}
-		return introV.Equal(qv)
+		return introV.Equal(qv), true
 	case KindFixedExclusive:
 		if fixedUnbounded {
-			return true
+			return true, true
 		}
-		return qv.Less(fixedV)
+		return qv.Less(fixedV), true
 	case KindLastAffected:
 		if fixedUnbounded {
-			return true
+			return true, true
 		}
-		return !fixedV.Less(qv)
+		return !fixedV.Less(qv), true
 	}
-	return false
+	return false, false
 }
