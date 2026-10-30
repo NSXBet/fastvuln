@@ -385,6 +385,7 @@ func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
 		if !shardMatches(a.Package.Ecosystem, shard) {
 			continue
 		}
+		pkg := NormalizePkg(shard, a.Package.Name)
 		for _, rg := range a.Ranges {
 			if rg.Type == "GIT" {
 				continue
@@ -395,7 +396,7 @@ func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
 				switch {
 				case e.Introduced != "":
 					if introSet {
-						out = append(out, ExtractedRange{a.Package.Name, intro, "", 0, r.ID})
+						out = append(out, ExtractedRange{pkg, intro, "", 0, r.ID})
 					}
 					intro = e.Introduced
 					if intro == "0" {
@@ -403,24 +404,24 @@ func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
 					}
 					introSet = true
 				case e.Fixed != "":
-					out = append(out, ExtractedRange{a.Package.Name, intro, e.Fixed, 0, r.ID})
+					out = append(out, ExtractedRange{pkg, intro, e.Fixed, 0, r.ID})
 					introSet = false
 					intro = ""
 				case e.LastAffected != "":
-					out = append(out, ExtractedRange{a.Package.Name, intro, e.LastAffected, 1, r.ID})
+					out = append(out, ExtractedRange{pkg, intro, e.LastAffected, 1, r.ID})
 					introSet = false
 					intro = ""
 				}
 			}
 			if introSet {
-				out = append(out, ExtractedRange{a.Package.Name, intro, "", 0, r.ID})
+				out = append(out, ExtractedRange{pkg, intro, "", 0, r.ID})
 			}
 		}
 		for _, v := range a.Versions {
 			if v == "" {
 				continue
 			}
-			out = append(out, ExtractedRange{a.Package.Name, v, v, 2, r.ID})
+			out = append(out, ExtractedRange{pkg, v, v, 2, r.ID})
 		}
 	}
 	return out

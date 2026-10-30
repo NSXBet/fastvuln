@@ -115,6 +115,7 @@ func (e *Engine) IsKnownVulnerable(shard, pkg, version string) bool {
 		return false
 	}
 
+	pkg = NormalizePkg(shard, pkg)
 	key := PkgKey(pkg)
 
 	// Secondary (delta layer) takes precedence and is evaluated first.
