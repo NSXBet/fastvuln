@@ -12,8 +12,9 @@ with a new one rather than rewriting it.
 | [0004](0004-lsm-incremental.md) | LSM-style incremental refresh | Accepted |
 | [0005](0005-shard-local-fsts.md) | Shard-local FSTs, not a global FST | Accepted |
 | [0007](0007-rejected-alternatives.md) | Rejected alternatives (Roaring, PB, SQLite, …) | Accepted |
-| [0008](0008-gha-artifact-distribution.md) | GH Actions artifact (POC) → GH Releases (prod) | Accepted |
+| [0008](0008-gha-artifact-distribution.md) | GH Actions artifact (POC) → GH Releases (prod) | Production half superseded by ADR-0010 |
 | [0009](0009-full-plus-deltas.md) | Publish both full snapshots and deltas | Accepted |
+| [0010](0010-s3-distribution.md) | S3: content-addressed bundles behind a conditional pointer | Proposed |
 
 ## Template
 
