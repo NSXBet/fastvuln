@@ -207,3 +207,31 @@ func decodeAllBaseRanges(sd *shardData) ([]ExtractedRange, error) {
 	}
 	return result, nil
 }
+
+// EffectiveRanges returns every range a shard answers with: the base, with
+// each package that has a secondary row replaced by that row (a tombstone
+// removes the package). It is what lookups see, so it is what the worker's
+// safety checks compare.
+func EffectiveRanges(r *BuildShardResult) ([]ExtractedRange, error) {
+	base, err := decodeAllBaseRanges(r.Data)
+	if err != nil {
+		return nil, err
+	}
+	if len(r.Data.secondaryBin) == 0 {
+		return base, nil
+	}
+	secondary, err := decodeSecondaryRanges(r.Data.secondaryBin)
+	if err != nil {
+		return nil, fmt.Errorf("fst: decode secondary: %w", err)
+	}
+	out := make([]ExtractedRange, 0, len(base))
+	for _, x := range base {
+		if _, masked := secondary[x.Pkg]; !masked {
+			out = append(out, x)
+		}
+	}
+	for _, rs := range secondary {
+		out = append(out, rs...)
+	}
+	return out, nil
+}

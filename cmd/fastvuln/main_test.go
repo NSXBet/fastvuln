@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -166,5 +168,81 @@ func TestApplyDeltaUpdatesEveryBundleShard(t *testing.T) {
 	}
 	if got := e.Check("PyPI", "django", "2.2"); got != fst.VerdictVulnerable {
 		t.Errorf("django@2.2 = %v, want vulnerable (base advisory kept)", got)
+	}
+}
+
+// A chain that applied every delta has no drift against a fresh full build; a
+// chain that lost an advisory (what the old per-package delta replace did)
+// is reported.
+func TestDriftDetectsALostAdvisory(t *testing.T) {
+	osv := &fakeOSV{
+		zip:      zipWith(t, map[string]string{"GHSA-old.json": advOld}),
+		modified: "2026-05-27T12:00:00.5Z,npm/GHSA-new.json\n2026-05-27T10:00:00Z,npm/GHSA-old.json\n",
+		records:  map[string]string{"/npm/GHSA-old.json": advOld, "/npm/GHSA-new.json": advNew},
+	}
+	srv := httptest.NewServer(osv)
+	t.Cleanup(srv.Close)
+	dir := t.TempDir()
+	base, chain, full := filepath.Join(dir, "base.tar"), filepath.Join(dir, "chain.tar"), filepath.Join(dir, "full.tar")
+
+	runBuildFull([]string{"--ecosystems=npm", "--base-url=" + srv.URL, "--out=" + base})
+	runApplyDelta([]string{"--base-url=" + srv.URL, "--in=" + base, "--out=" + chain})
+	osv.zip = zipWith(t, map[string]string{"GHSA-old.json": advOld, "GHSA-new.json": advNew})
+	runBuildFull([]string{"--ecosystems=npm", "--base-url=" + srv.URL, "--out=" + full})
+
+	var out bytes.Buffer
+	if n, err := driftReport(context.Background(), full, chain, srv.URL, &out); err != nil || n != 0 {
+		t.Fatalf("healthy chain: drift=%d err=%v\n%s", n, err, out.String())
+	}
+
+	// A chain at the latest cursor that nonetheless lacks GHSA-old.
+	data, err := fst.BuildShardFromRanges("npm", []fst.ExtractedRange{
+		{Pkg: "lodash", Intro: "5.0.0", Fixed: "5.0.1", Kind: fst.KindFixedExclusive, Adv: "GHSA-new"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &fst.Manifest{Shards: []string{"npm"}}
+	m.SetCursor("npm", time.Date(2026, 5, 27, 12, 0, 0, 5e8, time.UTC))
+	var buf bytes.Buffer
+	if err := fst.PackBundleFromResults(&buf, m, []*fst.BuildShardResult{{Shard: "npm", Data: data}}); err != nil {
+		t.Fatal(err)
+	}
+	lossy := filepath.Join(dir, "lossy.tar")
+	if err := os.WriteFile(lossy, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	n, err := driftReport(context.Background(), full, lossy, srv.URL, &out)
+	if err != nil || n != 1 || !strings.Contains(out.String(), "GHSA-old: missing from the chain") {
+		t.Fatalf("lossy chain: drift=%d err=%v\n%s", n, err, out.String())
+	}
+}
+
+func TestCheckShrinkRefusesMassRemoval(t *testing.T) {
+	var rs []fst.ExtractedRange
+	var ids []string
+	for i := 0; i < 100; i++ {
+		id := fmt.Sprintf("ADV-%d", i)
+		ids = append(ids, id)
+		rs = append(rs, fst.ExtractedRange{Pkg: fmt.Sprintf("p%d", i), Intro: "1.0.0", Fixed: "2.0.0", Kind: fst.KindFixedExclusive, Adv: id})
+	}
+	data, err := fst.BuildShardFromRanges("npm", rs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := &fst.BuildShardResult{Shard: "npm", Data: data}
+	after, err := fst.ApplyDeltaToResult(before, ids[:3], nil, 1000) // 3 advisories withdrawn
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkShrink(before, after, 0.02); err == nil {
+		t.Error("removing 3% of ranges passed a 2% limit")
+	}
+	if err := checkShrink(before, after, 0.05); err != nil {
+		t.Errorf("removing 3%% failed a 5%% limit: %v", err)
+	}
+	if err := checkShrink(before, after, 1); err != nil {
+		t.Errorf("limit 1 should disable the check: %v", err)
 	}
 }
