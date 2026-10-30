@@ -452,6 +452,15 @@ const (
 // and a fixed with nothing introduced (ignored). limit events are ignored,
 // which can only widen an interval.
 //
+// One deliberate departure from the spec's pseudo-code, to match what
+// api.osv.dev answers: a last_affected that arrives when the range is already
+// closed still closes an interval from the introduced that opened the previous
+// one. PyPI records chain them — avif is introduced 0, last_affected 0.8.0,
+// last_affected 0.8.1 — and OSV reports the later versions affected (78 of 78
+// such probes against the API), while the strict sweep would call them clean.
+// A second fixed after a fixed does NOT extend the interval; there OSV follows
+// the spec.
+//
 // When some event version doesn't parse the events can't be ordered, so they
 // are swept as listed; the interval holding the unparseable bound then makes
 // lookups answer "unknown" rather than guess.
@@ -491,12 +500,13 @@ func appendRangeIntervals(out []ExtractedRange, shard, pkg, adv string, events [
 	}
 
 	affected := false
+	opened := false // some introduced has opened an interval
 	intro := ""
 	for _, ev := range evs {
 		switch ev.kind {
 		case evIntroduced:
 			if !affected {
-				affected = true
+				affected, opened = true, true
 				intro = ev.version
 				if intro == "0" {
 					intro = ""
@@ -508,7 +518,7 @@ func appendRangeIntervals(out []ExtractedRange, shard, pkg, adv string, events [
 				affected = false
 			}
 		case evLastAffected:
-			if affected {
+			if affected || opened {
 				out = append(out, ExtractedRange{pkg, intro, ev.version, KindLastAffected, adv})
 				affected = false
 			}

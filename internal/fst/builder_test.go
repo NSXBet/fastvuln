@@ -148,6 +148,10 @@ func TestExtractEvaluatesEventsInVersionOrder(t *testing.T) {
 			`[{"introduced":"1.0.0"},{"introduced":"2.0.0"},{"fixed":"3.0.0"}]`, []string{"1.5.0", "2.5.0"}, []string{"0.5.0", "3.0.0"}},
 		{"fixed with nothing introduced is ignored", "npm",
 			`[{"fixed":"1.0.0"},{"introduced":"2.0.0"},{"fixed":"3.0.0"}]`, []string{"2.5.0"}, []string{"0.5.0", "1.5.0"}},
+		{"chained last_affected (PyPI avif) — as api.osv.dev answers", "PyPI",
+			`[{"introduced":"0"},{"last_affected":"0.8.0"},{"last_affected":"0.8.1"}]`, []string{"0.1", "0.8.0", "0.8.1"}, []string{"0.8.2", "1.0"}},
+		{"a second fixed does not extend the interval (spec, and OSV)", "npm",
+			`[{"introduced":"0"},{"fixed":"1.0.0"},{"fixed":"2.0.0"}]`, []string{"0.5.0"}, []string{"1.0.0", "1.5.0"}},
 		{"PyPI post-release fixed below introduced (dydx-v4-client)", "PyPI",
 			`[{"introduced":"1.1.5.post1"},{"fixed":"1.1.5"}]`, []string{"1.1.5.post1", "1.2"}, []string{"1.1.4", "1.1.5"}},
 	}
