@@ -43,6 +43,7 @@ type OSVEvent struct {
 	Introduced   string `json:"introduced,omitempty"`
 	Fixed        string `json:"fixed,omitempty"`
 	LastAffected string `json:"last_affected,omitempty"`
+	Limit        string `json:"limit,omitempty"`
 }
 
 // ExtractedRange is a single OSV-derived vulnerable interval for one package.
@@ -429,41 +430,51 @@ func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
 
 // rangeEvent is one OSV range event reduced to its kind and version.
 type rangeEvent struct {
-	kind    uint8 // evIntroduced, evFixed or evLastAffected
+	kind    uint8 // evIntroduced … evLimit, in api.osv.dev's tie-break order
 	version string
-	parsed  CanonicalVersion // nil for an introduced "0"
+	parsed  CanonicalVersion // nil for an introduced "0", or if unparseable
 }
 
+// Event kinds, in the order api.osv.dev breaks ties between events at one
+// version (osv.dev go/internal/database/datastore/vulnerability_matching.go,
+// eventTypeOrder).
 const (
 	evIntroduced uint8 = iota
-	evFixed
 	evLastAffected
+	evFixed
+	evLimit
 )
 
 // appendRangeIntervals turns one OSV range's events into vulnerable intervals
-// the way the OSV spec evaluates them: events sorted by version, then swept
-// with an "affected" flag that introduced sets and fixed / last_affected clear.
+// that answer exactly as api.osv.dev evaluates a range
+// (versionIsMatchEcosystem in osv.dev's vulnerability_matching.go):
 //
-// Pairing events in the order they are listed is NOT equivalent. Real records
-// list them out of order (npm grunt-radical: introduced 0.0.14, fixed 0.0.13,
-// which OSV evaluates as "≥ 0.0.14 is affected"); pairing them as written
-// yields an empty interval and a false negative against OSV. The sweep also
-// gives the spec's answer for an introduced while already affected (no-op)
-// and a fixed with nothing introduced (ignored). limit events are ignored,
-// which can only widen an interval.
+//  1. sort the events by version, ties by kind: introduced < last_affected <
+//     fixed < limit;
+//  2. for a queried version v, the LAST event at or below v decides: an
+//     introduced means affected; a last_affected means affected only when v
+//     is exactly its version; a fixed or limit means not affected.
 //
-// One deliberate departure from the spec's pseudo-code, to match what
-// api.osv.dev answers: a last_affected that arrives when the range is already
-// closed still closes an interval from the introduced that opened the previous
-// one. PyPI records chain them — avif is introduced 0, last_affected 0.8.0,
-// last_affected 0.8.1 — and OSV reports the later versions affected (78 of 78
-// such probes against the API), while the strict sweep would call them clean.
-// A second fixed after a fixed does NOT extend the interval; there OSV follows
-// the spec.
+// So what lies between two consecutive event versions is decided by the last
+// event of the lower one, and an event version itself is affected unless a
+// fixed or limit sits there. Translated to intervals: an introduced opens one
+// (if none is open), a fixed or limit closes it before its version, a
+// last_affected closes it at its version — or, with nothing open, covers just
+// its own version.
 //
-// When some event version doesn't parse the events can't be ordered, so they
-// are swept as listed; the interval holding the unparseable bound then makes
-// lookups answer "unknown" rather than guess.
+// Pairing events in the order the record lists them is not equivalent: npm
+// grunt-radical lists introduced 0.0.14, fixed 0.0.13, which OSV answers as
+// "≥ 0.0.14 affected" and listed-order pairing turned into nothing. PyPI avif
+// chains introduced 0, last_affected 0.8.0, last_affected 0.8.1: OSV answers
+// 0.8.1 affected but not what lies between 0.8.0 and 0.8.1.
+//
+// An introduced "0" is unbounded — below every version, pre-releases
+// included — which is also how osv.dev parses it (parseWrapped, isZero).
+//
+// One deliberate departure, toward blocking: when some event version doesn't
+// parse, the events are evaluated as listed and the interval holding the bad
+// bound makes lookups answer "unknown". OSV string-sorts them and skips the
+// bad one, which can silently drop a range.
 func appendRangeIntervals(out []ExtractedRange, shard, pkg, adv string, events []OSVEvent) []ExtractedRange {
 	evs := make([]rangeEvent, 0, len(events))
 	sortable := true
@@ -472,12 +483,14 @@ func appendRangeIntervals(out []ExtractedRange, shard, pkg, adv string, events [
 		switch {
 		case e.Introduced != "":
 			ev = rangeEvent{kind: evIntroduced, version: e.Introduced}
-		case e.Fixed != "":
-			ev = rangeEvent{kind: evFixed, version: e.Fixed}
 		case e.LastAffected != "":
 			ev = rangeEvent{kind: evLastAffected, version: e.LastAffected}
+		case e.Fixed != "":
+			ev = rangeEvent{kind: evFixed, version: e.Fixed}
+		case e.Limit != "":
+			ev = rangeEvent{kind: evLimit, version: e.Limit}
 		default:
-			continue // limit, or an empty event
+			continue // empty event
 		}
 		if !(ev.kind == evIntroduced && ev.version == "0") {
 			v, ok := ParseVersion(shard, ev.version)
@@ -488,43 +501,64 @@ func appendRangeIntervals(out []ExtractedRange, shard, pkg, adv string, events [
 		}
 		evs = append(evs, ev)
 	}
+	sameVersion := func(a, b rangeEvent) bool { return a.version == b.version }
 	if sortable {
-		// Stable, so events at an equal version keep their listed order.
-		sort.SliceStable(evs, func(i, j int) bool {
-			a, b := evs[i].parsed, evs[j].parsed
-			if a == nil || b == nil {
-				return a == nil && b != nil // introduced "0" sorts first
+		cmpVersion := func(a, b rangeEvent) int {
+			switch {
+			case a.parsed == nil && b.parsed == nil:
+				return 0
+			case a.parsed == nil: // introduced "0" sorts first
+				return -1
+			case b.parsed == nil:
+				return 1
+			case a.parsed.Less(b.parsed):
+				return -1
+			case b.parsed.Less(a.parsed):
+				return 1
 			}
-			return a.Less(b)
+			return 0
+		}
+		sort.SliceStable(evs, func(i, j int) bool {
+			if c := cmpVersion(evs[i], evs[j]); c != 0 {
+				return c < 0
+			}
+			return evs[i].kind < evs[j].kind
 		})
+		sameVersion = func(a, b rangeEvent) bool { return cmpVersion(a, b) == 0 }
 	}
 
-	affected := false
-	opened := false // some introduced has opened an interval
+	open := false
 	intro := ""
-	for _, ev := range evs {
+	for i := 0; i < len(evs); i++ {
+		// The last event of a run at one version decides that version.
+		for i+1 < len(evs) && sameVersion(evs[i], evs[i+1]) {
+			i++
+		}
+		ev := evs[i]
 		switch ev.kind {
 		case evIntroduced:
-			if !affected {
-				affected, opened = true, true
+			if !open {
+				open = true
 				intro = ev.version
 				if intro == "0" {
 					intro = ""
 				}
 			}
-		case evFixed:
-			if affected {
-				out = append(out, ExtractedRange{pkg, intro, ev.version, KindFixedExclusive, adv})
-				affected = false
-			}
 		case evLastAffected:
-			if affected || opened {
+			if open {
 				out = append(out, ExtractedRange{pkg, intro, ev.version, KindLastAffected, adv})
-				affected = false
+				open = false
+			} else {
+				out = append(out, ExtractedRange{pkg, ev.version, ev.version, KindPoint, adv})
+			}
+		case evFixed, evLimit:
+			if open {
+				out = append(out, ExtractedRange{pkg, intro, ev.version, KindFixedExclusive, adv})
+				open = false
 			}
 		}
 	}
-	if affected {
+	if open {
 		out = append(out, ExtractedRange{pkg, intro, "", KindFixedExclusive, adv})
 	}
 	return out
