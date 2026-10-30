@@ -1,13 +1,11 @@
 name: validate-engine
 # Empirically proves the FST engine works against the real OSV corpus and
 # uploads the report as an artifact. Manual + weekly. The harness exits non-zero
-# on any violation (recall miss, safe-version flagged, oracle disagreement, or
-# false positive), so a red run is a real regression signal.
+# on any violation (recall miss, safe-version flagged, oracle disagreement,
+# false positive, or delta path disagreeing with a full build), so a red run is
+# a real regression signal.
 on:
   workflow_dispatch:
-    inputs:
-      ecosystem:
-        default: npm
   schedule:
     - cron: "0 4 * * 0"  # Sunday 04:00 UTC (after the weekly full builds)
 
@@ -16,6 +14,12 @@ permissions:
 
 jobs:
   validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The ecosystems the first consumer gates on. A shard whose comparator
+        # is broken still builds and loads fine; only this run catches it.
+        ecosystem: [npm, PyPI, Go, Maven, NuGet]
     runs-on: self-hosted-amd64
     timeout-minutes: 30
     steps:
@@ -24,12 +28,12 @@ jobs:
       - run: make bootstrap
 
       - name: Validate the FST engine
-        run: make validate VALIDATE_ECO=${{ inputs.ecosystem || 'npm' }}
+        run: make validate VALIDATE_ECO=${{ matrix.ecosystem }}
 
       - name: Append report to job summary
         if: always()
         run: |
-          report="bench/validation-${{ inputs.ecosystem || 'npm' }}.md"
+          report="bench/validation-${{ matrix.ecosystem }}.md"
           if [ -f "$report" ]; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -39,6 +43,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: fastvuln-validation-report
+          name: fastvuln-validation-report-${{ matrix.ecosystem }}
           path: bench/validation-*.md
           retention-days: 30

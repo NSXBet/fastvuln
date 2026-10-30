@@ -19,6 +19,10 @@
 //  4. no false positives on unknown packages — random (non-advisory package,
 //     random version) pairs must return false.
 //  5. determinism — the same query returns the same answer twice.
+//  6. delta equivalence — a base built without a random slice of advisories,
+//     with that slice re-added through ApplyDelta (kept in the secondary layer,
+//     and compacted), returns the same Check verdict as the full build. This is
+//     the path every published bundle goes through after its first delta run.
 //
 // Negative checks use only version strings ParseVersion accepts on a supported
 // shard (see fst.SupportedShard), so a `false` can only come from correct range
@@ -54,6 +58,7 @@ func main() {
 	fpSamples := flag.Int("negative-samples", 200_000, "random (pkg,version) pairs for the unknown-package false-positive check")
 	diffPkgs := flag.Int("diff-packages", 30_000, "packages sampled for the differential oracle")
 	diffProbes := flag.Int("diff-probes", 16, "cross-package probe versions per sampled package")
+	deltaFrac := flag.Float64("delta-fraction", 0.05, "fraction of advisories held out of the base and re-added as a delta for the delta-equivalence check")
 	mdPath := flag.String("markdown", "", "write the markdown report here (also printed to stdout)")
 	flag.Parse()
 
@@ -71,7 +76,7 @@ func main() {
 
 	// ---- ground truth: aggregated ranges per package, via the exact function
 	// the builder uses, so the oracle's range set equals the index's. ----
-	byPkg, advisories, err := groundTruth(zipBytes, *eco)
+	byPkg, byAdv, advisories, err := groundTruth(zipBytes, *eco)
 	if err != nil {
 		die("parse zip: %v", err)
 	}
@@ -152,6 +157,7 @@ func main() {
 		}
 		return false
 	}
+	var diffQueries []pkgVer
 	pkgs := sortedKeys(byPkg)
 	rng.Shuffle(len(pkgs), func(i, j int) { pkgs[i], pkgs[j] = pkgs[j], pkgs[i] })
 	if *diffPkgs < len(pkgs) {
@@ -163,6 +169,10 @@ func main() {
 			queries = append(queries, probePool[rng.Intn(len(probePool))])
 		}
 		for _, v := range queries {
+			diffQueries = append(diffQueries, pkgVer{pkg, v})
+			if engine.Check(*eco, pkg, v) == fst.VerdictUnknown {
+				rep.DiffUnknown++
+			}
 			eng := engine.IsKnownVulnerable(*eco, pkg, v)
 			ora := naive(pkg, v)
 			rep.DiffTotal++
@@ -198,6 +208,61 @@ func main() {
 		}
 	}
 
+	// ---- CHECK 6: delta equivalence ----
+	// The shipped bundle is a full build plus a chain of deltas, so the delta
+	// path must answer exactly like a full build. Hold a random slice of real
+	// advisories out of the base, re-add them through ApplyDelta (both kept in
+	// the secondary layer and compacted into a new base), and compare verdicts
+	// with the full engine on every package the held-out advisories touch plus
+	// the differential query set. Many held-out advisories share a package with
+	// advisories that stay in the base — the case a per-package replace broke.
+	advIDs := sortedKeys(byAdv)
+	rng.Shuffle(len(advIDs), func(i, j int) { advIDs[i], advIDs[j] = advIDs[j], advIDs[i] })
+	held := advIDs[:int(float64(len(advIDs))**deltaFrac)]
+	rep.DeltaAdvisories = len(held)
+	heldSet := make(map[string]struct{}, len(held))
+	var heldRanges []fst.ExtractedRange
+	for _, id := range held {
+		heldSet[id] = struct{}{}
+		heldRanges = append(heldRanges, byAdv[id]...)
+	}
+	var baseRanges []fst.ExtractedRange
+	for _, rs := range byPkg {
+		for _, r := range rs {
+			if _, ok := heldSet[r.Adv]; !ok {
+				baseRanges = append(baseRanges, r)
+			}
+		}
+	}
+	deltaQueries := append([]pkgVer(nil), diffQueries...)
+	seenPkg := map[string]struct{}{}
+	for _, r := range heldRanges {
+		if _, dup := seenPkg[r.Pkg]; dup {
+			continue
+		}
+		seenPkg[r.Pkg] = struct{}{}
+		if len(byPkg[r.Pkg]) > len(byAdvForPkg(byPkg[r.Pkg], heldSet)) {
+			rep.DeltaSharedPkgs++
+		}
+		for _, v := range ownBoundaryVersions(*eco, byPkg[r.Pkg]) {
+			deltaQueries = append(deltaQueries, pkgVer{r.Pkg, v})
+		}
+	}
+	for _, mode := range []struct {
+		name      string
+		threshold int
+	}{{"secondary", 1 << 30}, {"compacted", 1}} {
+		deltaEngine, closeDelta := buildDeltaRoundTrip(ctx, *eco, baseRanges, held, heldRanges, mode.threshold)
+		for _, q := range deltaQueries {
+			rep.DeltaTotal++
+			if got, want := deltaEngine.Check(*eco, q.pkg, q.ver), engine.Check(*eco, q.pkg, q.ver); got != want {
+				rep.DeltaMismatches++
+				rep.sample(&rep.DeltaSamples, fmt.Sprintf("%s %s@%s delta=%v full=%v", mode.name, q.pkg, q.ver, got, want))
+			}
+		}
+		closeDelta()
+	}
+
 	rep.Elapsed = time.Since(started).Round(time.Millisecond)
 	md := rep.markdown()
 	fmt.Print(md)
@@ -215,35 +280,40 @@ func main() {
 // groundTruth parses every record into the per-package aggregated ranges, via
 // fst.ExtractRangesFromRecord — the exact function the FST builder uses,
 // including sub-ecosystem matching.
-func groundTruth(zipBytes []byte, shard string) (byPkg map[string][]fst.ExtractedRange, advisories int, err error) {
+func groundTruth(zipBytes []byte, shard string) (byPkg, byAdv map[string][]fst.ExtractedRange, advisories int, err error) {
 	zr, zerr := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
 	if zerr != nil {
-		return nil, 0, zerr
+		return nil, nil, 0, zerr
 	}
 	byPkg = make(map[string][]fst.ExtractedRange)
+	byAdv = make(map[string][]fst.ExtractedRange)
 	for _, f := range zr.File {
 		if !strings.HasSuffix(f.Name, ".json") {
 			continue
 		}
 		rc, oerr := f.Open()
 		if oerr != nil {
-			return nil, 0, oerr
+			return nil, nil, 0, oerr
 		}
 		data, rerr := io.ReadAll(rc)
 		rc.Close()
 		if rerr != nil {
-			return nil, 0, rerr
+			return nil, nil, 0, rerr
 		}
 		var rec fst.OSVRecord
-		if json.Unmarshal(data, &rec) != nil {
-			continue // skip unparseable records, same as the builder
+		if jerr := json.Unmarshal(data, &rec); jerr != nil {
+			return nil, nil, 0, fmt.Errorf("%s: %w", f.Name, jerr) // the builder fails on it too
+		}
+		if rec.Withdrawn != "" {
+			continue
 		}
 		advisories++
 		for _, r := range fst.ExtractRangesFromRecord(shard, &rec) {
 			byPkg[r.Pkg] = append(byPkg[r.Pkg], r)
+			byAdv[r.Adv] = append(byAdv[r.Adv], r)
 		}
 	}
-	return byPkg, advisories, nil
+	return byPkg, byAdv, advisories, nil
 }
 
 // ownBoundaryVersions returns the parseable introduced/fixed boundary version
@@ -275,11 +345,17 @@ func buildFSTRoundTrip(ctx context.Context, eco string, zipBytes []byte) (*fst.E
 	if err != nil {
 		die("build fst: %v", err)
 	}
-	tmp, err := os.CreateTemp("", "validate-fst-*.tar.gz")
+	return openRoundTrip(ctx, eco, res)
+}
+
+// openRoundTrip packs a shard into a bundle on disk and loads it back through
+// the consumer Open/FileBundleSource path.
+func openRoundTrip(ctx context.Context, eco string, res *fst.BuildShardResult) (*fst.Engine, func()) {
+	tmp, err := os.CreateTemp("", "validate-fst-*.tar")
 	if err != nil {
 		die("temp bundle: %v", err)
 	}
-	manifest := &fst.Manifest{BuiltAt: time.Now(), Cursor: time.Now(), Shards: []string{eco}}
+	manifest := &fst.Manifest{BuiltAt: time.Now(), Shards: []string{eco}}
 	if err := fst.PackBundleFromResults(tmp, manifest, []*fst.BuildShardResult{res}); err != nil {
 		die("pack bundle: %v", err)
 	}
@@ -289,6 +365,31 @@ func buildFSTRoundTrip(ctx context.Context, eco string, zipBytes []byte) (*fst.E
 		die("open fst: %v", err)
 	}
 	return engine, func() { engine.Close(); os.Remove(tmp.Name()) }
+}
+
+// byAdvForPkg returns the package's ranges whose advisory is in held.
+func byAdvForPkg(rs []fst.ExtractedRange, held map[string]struct{}) []fst.ExtractedRange {
+	var out []fst.ExtractedRange
+	for _, r := range rs {
+		if _, ok := held[r.Adv]; ok {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// buildDeltaRoundTrip builds a base from baseRanges, applies the held-out
+// advisories as one delta, and loads the result through the consumer path.
+func buildDeltaRoundTrip(ctx context.Context, eco string, baseRanges []fst.ExtractedRange, ids []string, deltaRanges []fst.ExtractedRange, threshold int) (*fst.Engine, func()) {
+	base, err := fst.BuildShardFromRanges(eco, baseRanges)
+	if err != nil {
+		die("build delta base: %v", err)
+	}
+	res, err := fst.ApplyDeltaToResult(&fst.BuildShardResult{Shard: eco, Data: base}, ids, deltaRanges, threshold)
+	if err != nil {
+		die("apply delta: %v", err)
+	}
+	return openRoundTrip(ctx, eco, res)
 }
 
 // nonMember returns a random string guaranteed not to be an indexed package name.
@@ -335,7 +436,14 @@ type report struct {
 	DiffTotal      int
 	DiffNegatives  int
 	DiffMismatches int
+	DiffUnknown    int
 	DiffSamples    []string
+
+	DeltaAdvisories int
+	DeltaSharedPkgs int
+	DeltaTotal      int
+	DeltaMismatches int
+	DeltaSamples    []string
 
 	NegativeSamples int
 	FalsePositives  int
@@ -356,7 +464,8 @@ func (r *report) allPass() bool {
 		r.SafeVersionViolations == 0 &&
 		r.DiffMismatches == 0 &&
 		r.FalsePositives == 0 &&
-		r.DeterminismMismatches == 0
+		r.DeterminismMismatches == 0 &&
+		r.DeltaMismatches == 0
 }
 
 func pass(ok bool) string {
@@ -384,6 +493,11 @@ func (r *report) markdown() string {
 		pass(r.FalsePositives == 0), r.FalsePositives, r.NegativeSamples)
 	fmt.Fprintf(&b, "| determinism | %s | %d / %d repeated queries disagreed |\n",
 		pass(r.DeterminismMismatches == 0), r.DeterminismMismatches, r.DeterminismChecked)
+	fmt.Fprintf(&b, "| delta ≡ full build (secondary + compacted) | %s | %d / %d verdicts disagreed; %d advisories re-added as a delta, %d of their packages also keep base advisories |\n",
+		pass(r.DeltaMismatches == 0), r.DeltaMismatches, r.DeltaTotal, r.DeltaAdvisories, r.DeltaSharedPkgs)
+	fmt.Fprintln(&b)
+	fmt.Fprintf(&b, "`Check` returned `unknown` (a stored range bound the comparator can't parse) for %d / %d differential queries; `IsKnownVulnerable` reports those as not vulnerable.\n",
+		r.DiffUnknown, r.DiffTotal)
 	fmt.Fprintln(&b)
 
 	for label, samples := range map[string][]string{
@@ -391,6 +505,7 @@ func (r *report) markdown() string {
 		"safe-version":   r.SafeVersionSamples,
 		"differential":   r.DiffSamples,
 		"false-positive": r.FPSamples,
+		"delta":          r.DeltaSamples,
 	} {
 		if len(samples) > 0 {
 			fmt.Fprintf(&b, "%s samples: `%s`\n\n", label, strings.Join(samples, "`, `"))
