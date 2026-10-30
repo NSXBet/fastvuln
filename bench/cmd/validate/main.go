@@ -508,6 +508,7 @@ func (r *report) allPass() bool {
 	return r.RecallMisses == 0 &&
 		r.SafeVersionViolations == 0 &&
 		r.DiffMismatches == 0 &&
+		r.DiffUnknown == 0 &&
 		r.FalsePositives == 0 &&
 		r.DeterminismMismatches == 0 &&
 		r.DeltaMismatches == 0 &&
@@ -543,9 +544,8 @@ func (r *report) markdown() string {
 		pass(r.DeltaMismatches == 0), r.DeltaMismatches, r.DeltaTotal, r.DeltaAdvisories, r.DeltaSharedPkgs)
 	fmt.Fprintf(&b, "| parity with api.osv.dev's matching (ported) | %s | %d / %d answered clean where OSV says affected; %d the other way (blocking side) |\n",
 		pass(r.ParityFN == 0), r.ParityFN, r.ParityTotal, r.ParityFP)
-	fmt.Fprintln(&b)
-	fmt.Fprintf(&b, "`Check` returned `unknown` (a stored range bound the comparator can't parse) for %d / %d differential queries; `IsKnownVulnerable` reports those as not vulnerable.\n",
-		r.DiffUnknown, r.DiffTotal)
+	fmt.Fprintf(&b, "| no unknown verdicts (every stored bound evaluable) | %s | %d / %d differential queries answered `unknown` — `IsKnownVulnerable` would report them clean, and the OSV-parity check can't cover them |\n",
+		pass(r.DiffUnknown == 0), r.DiffUnknown, r.DiffTotal)
 	fmt.Fprintln(&b)
 
 	for label, samples := range map[string][]string{
