@@ -47,7 +47,7 @@ type shardState struct {
 	blob      []byte
 	verDict   *FrontCodedDict
 	advDict   *FrontCodedDict
-	secondary map[string][]ExtractedRange // pkg → raw ranges (delta layer)
+	secondary map[string][]parsedRange // pkg → ranges of the delta layer, bounds pre-parsed
 	shard     string
 }
 
@@ -174,7 +174,7 @@ func (e *Engine) Check(shard, pkg, version string) Verdict {
 			// range list (rebuilt per advisory on delta apply), so skip the base layer.
 			v := VerdictNotVulnerable
 			for _, r := range ranges {
-				contains, evaluable := rangeContains(s.shard, qv, r.Intro, r.Fixed, r.Kind)
+				contains, evaluable := evalRange(qv, r.intro, r.fixed, r.kind)
 				if contains {
 					return VerdictVulnerable
 				}
@@ -251,6 +251,12 @@ func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) Verdict
 	return v
 }
 
+// parsedRange is a secondary-layer range with its bounds already parsed.
+type parsedRange struct {
+	intro, fixed bound
+	kind         uint8
+}
+
 // parsedVersion is one cache slot; v is nil when the comparator rejected it.
 type parsedVersion struct{ v CanonicalVersion }
 
@@ -284,11 +290,26 @@ func newShardState(name string, sd *shardData) (*shardState, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fst: load shard %q: %w", name, err)
 	}
-	var secondary map[string][]ExtractedRange
+	var secondary map[string][]parsedRange
 	if len(sd.secondaryBin) > 0 {
-		secondary, err = decodeSecondaryRanges(sd.secondaryBin)
+		raw, err := decodeSecondaryRanges(sd.secondaryBin)
 		if err != nil {
 			return nil, fmt.Errorf("fst: decode secondary %q: %w", name, err)
+		}
+		// Parsed once here, like the base's version cache: every package a
+		// delta touched lives in this layer until the next compaction, and
+		// re-parsing its bounds per lookup is the ~2 ms PyPI cost again.
+		secondary = make(map[string][]parsedRange, len(raw))
+		for pkg, rs := range raw {
+			parsed := make([]parsedRange, 0, len(rs)) // empty, not nil: a tombstone still masks the base
+			for _, r := range rs {
+				parsed = append(parsed, parsedRange{
+					intro: parseBound(name, r.Intro, r.Kind != KindPoint),
+					fixed: parseBound(name, r.Fixed, false),
+					kind:  r.Kind,
+				})
+			}
+			secondary[pkg] = parsed
 		}
 	}
 	return &shardState{

@@ -9,7 +9,7 @@ import (
 )
 
 // buildEngineFromShardData assembles an *Engine from an already-built *shardData.
-func buildEngineFromShardData(t *testing.T, shard string, data *shardData) *Engine {
+func buildEngineFromShardData(t testing.TB, shard string, data *shardData) *Engine {
 	t.Helper()
 
 	manifest := &Manifest{
