@@ -28,6 +28,33 @@ jobs:
       - run: make bootstrap
       - run: make test
 
+  # The S3 store and the publish → fetch → delta → verified pipeline against a
+  # real S3 API (LocalStack's S3 emulation): the conditional-request error
+  # codes and 304 handling they depend on are the SDK's, not a fake's. MinIO
+  # passes the same tests but no longer ships a public image.
+  s3-integration:
+    runs-on: ubuntu-latest
+    env:
+      FASTVULN_S3_ENDPOINT: http://127.0.0.1:4566
+      FASTVULN_S3_BUCKET: fastvuln-it
+      FASTVULN_S3_ACCESS_KEY: test
+      FASTVULN_S3_SECRET_KEY: test
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      - run: make bootstrap
+      - name: Start LocalStack (S3 only)
+        run: |
+          docker run -d --name localstack -p 4566:4566 -e SERVICES=s3 localstack/localstack:4.13.0
+          for _ in $(seq 1 60); do
+            curl -sf http://127.0.0.1:4566/_localstack/health | grep -q '"s3": "\(available\|running\)"' && exit 0
+            sleep 2
+          done
+          docker logs localstack; exit 1
+      - run: go test -count=1 -run Integration -v ./internal/s3store/ ./cmd/fastvuln/
+
   bench:
     runs-on: self-hosted-amd64
     steps:
