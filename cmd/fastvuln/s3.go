@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -12,6 +14,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/NSXBet/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/internal/s3store"
 )
 
@@ -66,12 +69,19 @@ func printPointer(p *s3store.Pointer) {
 }
 
 // publish makes a bundle live. Refuses a bundle that doesn't unpack, that would
-// move a shard's cursor backwards or drop a shard (unless --force: a deliberate
+// move a shard's cursor backwards or drop a shard, that shrinks a shard of the
+// live bundle by more than --max-shrink (unless --force: a deliberate
 // rollback), or that loses a race with another publisher.
+//
+// The shrink check is what protects the live chain from a bad *full* build:
+// a dump that exports cleanly but is missing records (an upstream export bug)
+// would otherwise replace a good chain, since build-full publishes even when
+// drift reports differences. apply-delta has the same guard for deltas.
 func runPublish(args []string) {
 	fs := flag.NewFlagSet("publish", flag.ExitOnError)
 	in := fs.String("in", "bundle.tar.gz", "bundle to publish")
-	force := fs.Bool("force", false, "skip the regression check (rollback)")
+	force := fs.Bool("force", false, "skip the regression and shrink checks (rollback)")
+	maxShrink := fs.Float64("max-shrink", 0.02, "refuse a bundle with more than this fraction fewer ranges or packages than the live one, per shard (1 = no limit)")
 	sf := addS3Flags(fs)
 	_ = fs.Parse(args)
 
@@ -80,7 +90,13 @@ func runPublish(args []string) {
 	if err != nil {
 		fail("read %s: %v", *in, err)
 	}
-	p, err := sf.store(ctx).Publish(ctx, b, s3store.PublishOptions{Force: *force})
+	st := sf.store(ctx)
+	if !*force {
+		if err := checkShrinkAgainstLive(ctx, st, b, *maxShrink); err != nil {
+			fail("publish: %v", err)
+		}
+	}
+	p, err := st.Publish(ctx, b, s3store.PublishOptions{Force: *force})
 	if err != nil {
 		fail("publish: %v", err)
 	}
@@ -124,4 +140,44 @@ func runVerified(args []string) {
 		fail("verified: %v", err)
 	}
 	printPointer(p)
+}
+
+// checkShrinkAgainstLive compares the candidate with the live bundle shard by
+// shard. No live bundle (first publish) or an unreadable one (older format)
+// passes: there is nothing trustworthy to compare with, and the cursor and
+// shard checks in Publish still apply.
+func checkShrinkAgainstLive(ctx context.Context, st *s3store.Store, candidate []byte, maxShrink float64) error {
+	if maxShrink >= 1 {
+		return nil
+	}
+	_, live, err := st.Download(ctx)
+	if errors.Is(err, s3store.ErrNoPointer) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, liveShards, err := fst.UnpackBundleForUpdate(bytes.NewReader(live))
+	if err != nil {
+		slog.Warn("publish: live bundle unreadable, skipping the shrink check", "err", err)
+		return nil
+	}
+	_, candShards, err := fst.UnpackBundleForUpdate(bytes.NewReader(candidate))
+	if err != nil {
+		return err
+	}
+	byName := map[string]*fst.BuildShardResult{}
+	for _, r := range candShards {
+		byName[r.Shard] = r
+	}
+	for _, l := range liveShards {
+		c, ok := byName[l.Shard]
+		if !ok {
+			continue // a dropped shard is Publish's regression check
+		}
+		if err := checkShrink(l, c, maxShrink); err != nil {
+			return fmt.Errorf("shard %s vs the live bundle: %w", l.Shard, err)
+		}
+	}
+	return nil
 }

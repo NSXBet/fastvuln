@@ -109,6 +109,24 @@ func TestIntegrationS3Pipeline(t *testing.T) {
 	if _, err := st.Publish(ctx, b, s3store.PublishOptions{}); err == nil || !strings.Contains(err.Error(), "older") {
 		t.Fatalf("stale publish: err = %v, want a regression refusal", err)
 	}
+	// A bundle with a newer cursor that lost most of the live index (a full
+	// built from a dump missing records) is refused before it can go live.
+	data, err := fst.BuildShardFromRanges("npm", []fst.ExtractedRange{
+		{Pkg: "lodash", Intro: "5.0.0", Fixed: "5.0.1", Kind: fst.KindFixedExclusive, Adv: "GHSA-new"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &fst.Manifest{Shards: []string{"npm"}, BuiltAt: time.Now()}
+	m.SetCursor("npm", time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC))
+	var shrunk bytes.Buffer
+	if err := fst.PackBundleFromResults(&shrunk, m, []*fst.BuildShardResult{{Shard: "npm", Data: data}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkShrinkAgainstLive(ctx, st, shrunk.Bytes(), 0.02); err == nil || !strings.Contains(err.Error(), "shrink") {
+		t.Fatalf("shrunken candidate: err = %v, want a shrink refusal", err)
+	}
+
 	cur, _, _ := st.Current(ctx)
 	j, _ := json.Marshal(cur)
 	t.Logf("live pointer: %s", j)

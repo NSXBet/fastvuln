@@ -39,6 +39,7 @@ the newest one.
 |---|---|
 | Delta logic bug, skipped feed row, lost advisory | daily `drift` (fresh full vs live chain, per advisory) → the full is published and the run fails; `validate`'s delta ≡ full check in CI |
 | Upstream serves empty/garbled records en masse | `apply-delta --max-shrink` (2%) refuses the delta; a record that doesn't parse fails the run without advancing the cursor |
+| A full built from a dump missing records | `publish --max-shrink` (2%) compares with the live bundle and refuses; the live chain keeps serving and the run fails |
 | An old bundle published over a newer one | `publish` refuses any cursor regression or dropped shard (`--force` = deliberate rollback) |
 | Two publishers at once | shared concurrency group, and the conditional pointer write fails the loser |
 | Half-written or corrupted bundle | content-addressed object written before the pointer; sha256 + size of the whole bundle against the pointer; sha256 of every file inside it |
