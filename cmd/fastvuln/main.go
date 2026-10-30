@@ -311,7 +311,7 @@ func runApplyDelta(args []string) {
 			slog.Error("shard not found in bundle", "shard", eco)
 			os.Exit(1)
 		}
-		updated, err := fst.ApplyDeltaToResult(results[idx], modified, *threshold)
+		updated, err := fst.ApplyDeltaToResult(results[idx], ids, modified, *threshold)
 		if err != nil {
 			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
 			slog.Error("apply delta failed", "shard", eco, "err", err)

@@ -121,7 +121,7 @@ func (e *Engine) IsKnownVulnerable(shard, pkg, version string) bool {
 				}
 			}
 			// Secondary has a row for this pkg: it is the authoritative full
-			// range list (re-emitted on delta apply), so skip the base layer.
+			// range list (rebuilt per advisory on delta apply), so skip the base layer.
 			return false
 		}
 	}
