@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/NSXBet/fastvuln/internal/pkg/osvhttp"
 )
@@ -15,11 +16,11 @@ func TestParseModified_NoCursor(t *testing.T) {
 2026-05-27T11:00:00Z,npm/GHSA-bbb
 2026-05-27T10:00:00Z,npm/GHSA-ccc
 `)
-	rows, newest, err := osvhttp.ParseModified(in, "")
+	rows, newest, err := osvhttp.ParseModified(in, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newest != "2026-05-27T12:00:00Z" {
+	if !newest.Equal(ts(t, "2026-05-27T12:00:00Z")) {
 		t.Fatalf("newest=%q", newest)
 	}
 	if len(rows) != 3 {
@@ -38,11 +39,11 @@ func TestParseModified_WithCursor(t *testing.T) {
 2026-05-27T11:00:00Z,npm/GHSA-bbb
 2026-05-27T10:00:00Z,npm/GHSA-ccc
 `)
-	rows, newest, err := osvhttp.ParseModified(in, "2026-05-27T11:00:00Z")
+	rows, newest, err := osvhttp.ParseModified(in, ts(t, "2026-05-27T11:00:00Z"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newest != "2026-05-27T12:00:00Z" {
+	if !newest.Equal(ts(t, "2026-05-27T12:00:00Z")) {
 		t.Fatalf("newest=%q", newest)
 	}
 	if len(rows) != 1 || rows[0].ID != "GHSA-aaa" {
@@ -65,11 +66,11 @@ func TestDelta_EndToEnd(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	s := &osvhttp.Source{BaseURL: srv.URL, Ecosystems: []string{"npm"}, MaxRetries: 1}
-	ids, cursor, err := s.Delta(context.Background(), "npm", "")
+	ids, cursor, err := s.Delta(context.Background(), "npm", time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cursor != "2026-05-27T12:00:00Z" || len(ids) != 2 {
+	if !cursor.Equal(ts(t, "2026-05-27T12:00:00Z")) || len(ids) != 2 {
 		t.Fatalf("cursor=%q ids=%v", cursor, ids)
 	}
 	es, err := s.FetchRecord(context.Background(), "npm", ids[0])
@@ -87,5 +88,50 @@ func TestDelta_EndToEnd(t *testing.T) {
 	}
 	if len(ids2) != 0 {
 		t.Fatalf("expected no new ids, got %v", ids2)
+	}
+}
+
+func ts(t *testing.T, s string) time.Time {
+	t.Helper()
+	v, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+// "…:00.5Z" sorts before "…:00Z" as a string; the old string comparison
+// treated it as already seen and dropped it.
+func TestParseModified_FractionalSecondsAfterCursor(t *testing.T) {
+	in := strings.NewReader("2026-05-27T11:00:00.5Z,npm/GHSA-frac\n")
+	rows, newest, err := osvhttp.ParseModified(in, ts(t, "2026-05-27T11:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "GHSA-frac" {
+		t.Fatalf("got rows=%v", rows)
+	}
+	if !newest.Equal(ts(t, "2026-05-27T11:00:00.5Z")) {
+		t.Fatalf("newest=%v", newest)
+	}
+}
+
+// Rows are filtered by time, not by position, so an out-of-order file can't
+// hide a newer row behind an older one.
+func TestParseModified_UnsortedFile(t *testing.T) {
+	in := strings.NewReader("2026-05-27T10:00:00Z,npm/GHSA-old\n2026-05-27T12:00:00Z,npm/GHSA-new\n")
+	rows, _, err := osvhttp.ParseModified(in, ts(t, "2026-05-27T11:00:00Z"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "GHSA-new" {
+		t.Fatalf("got rows=%v", rows)
+	}
+}
+
+func TestParseModified_BadTimestampIsAnError(t *testing.T) {
+	in := strings.NewReader("yesterday,npm/GHSA-x\n")
+	if _, _, err := osvhttp.ParseModified(in, time.Time{}); err == nil {
+		t.Fatal("want an error for an unparseable timestamp")
 	}
 }

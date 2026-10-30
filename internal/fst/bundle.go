@@ -22,11 +22,18 @@ const BundleFormatVersion = 3
 
 // Manifest is the JSON sidecar that catalogs the bundle.
 type Manifest struct {
-	FormatVersion int                  `json:"format_version"`
-	BuiltAt       time.Time            `json:"built_at"`
-	Cursor        time.Time            `json:"cursor"`
-	Shards        []string             `json:"shards"`
-	ShardMeta     map[string]ShardMeta `json:"shard_meta"`
+	FormatVersion int       `json:"format_version"`
+	BuiltAt       time.Time `json:"built_at"`
+	// Cursor is the oldest of Cursors, kept for display and logs.
+	Cursor time.Time `json:"cursor"`
+	// Cursors holds, per shard, the newest OSV `modified` timestamp already
+	// reflected in the index. The delta worker replays each shard's modified
+	// feed strictly after its own cursor. Per shard because OSV exports each
+	// ecosystem independently: a single cursor advanced by the busiest shard
+	// would skip rows a slower shard publishes later.
+	Cursors   map[string]time.Time `json:"cursors"`
+	Shards    []string             `json:"shards"`
+	ShardMeta map[string]ShardMeta `json:"shard_meta"`
 }
 
 // ShardMeta describes one shard's per-file invariants.
@@ -254,4 +261,19 @@ func decodeSecondaryRanges(b []byte) (map[string][]ExtractedRange, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// SetCursor records shard's cursor and recomputes Cursor as the oldest one.
+func (m *Manifest) SetCursor(shard string, t time.Time) {
+	if m.Cursors == nil {
+		m.Cursors = map[string]time.Time{}
+	}
+	m.Cursors[shard] = t
+	first := true
+	for _, c := range m.Cursors {
+		if first || c.Before(m.Cursor) {
+			m.Cursor = c
+			first = false
+		}
+	}
 }

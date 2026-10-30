@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"time"
 
 	"github.com/blevesearch/vellum"
 )
@@ -15,6 +16,9 @@ import (
 // OSVRecord is the subset of an OSV advisory the builder consumes.
 type OSVRecord struct {
 	ID string `json:"id"`
+	// Modified is when OSV last changed the record; the newest one in a dump
+	// is the cursor the delta worker resumes from.
+	Modified time.Time `json:"modified"`
 	// Withdrawn is set when the advisory was retracted. A withdrawn record
 	// stays in OSV's dumps with its ranges intact, so it must be skipped
 	// explicitly or it keeps flagging versions nobody considers vulnerable.
@@ -51,6 +55,10 @@ type ExtractedRange struct {
 type BuildShardResult struct {
 	Shard string
 	Data  *shardData
+	// Cursor is the newest `modified` timestamp among the records the shard
+	// was built from — the point from which the modified feed must be replayed.
+	// Zero for results not built from a dump.
+	Cursor time.Time
 }
 
 // FrontCodedDict is a bucket-based front-coded string table.
@@ -152,7 +160,7 @@ func BuildShardFromZip(shard string, allZip []byte) (*BuildShardResult, error) {
 		return nil, fmt.Errorf("fst: open zip: %w", err)
 	}
 
-	ranges, advisoriesWithRanges, advisoryCount, err := extractRangesFromZip(zr, shard)
+	ranges, advisoriesWithRanges, advisoryCount, cursor, err := extractRangesFromZip(zr, shard)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +175,7 @@ func BuildShardFromZip(shard string, allZip []byte) (*BuildShardResult, error) {
 		data.meta.CoveragePct = 100.0 * float64(advisoriesWithRanges) / float64(advisoryCount)
 	}
 
-	return &BuildShardResult{Shard: shard, Data: data}, nil
+	return &BuildShardResult{Shard: shard, Data: data, Cursor: cursor}, nil
 }
 
 // BuildShardFromRanges builds the shard index from pre-extracted ranges.
@@ -316,8 +324,9 @@ func decodeFrontCodedBinary(b []byte, n, bucket int) (*FrontCodedDict, error) {
 	return newFrontCodedDict(body, anchors, n, bucket), nil
 }
 
-func extractRangesFromZip(zr *zip.Reader, shard string) ([]ExtractedRange, int, int, error) {
+func extractRangesFromZip(zr *zip.Reader, shard string) ([]ExtractedRange, int, int, time.Time, error) {
 	var ranges []ExtractedRange
+	var newest time.Time
 	advisoryIDs := map[string]struct{}{}
 	advisoriesWithRanges := map[string]struct{}{}
 
@@ -327,17 +336,22 @@ func extractRangesFromZip(zr *zip.Reader, shard string) ([]ExtractedRange, int, 
 		}
 		rc, err := f.Open()
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("fst: open %s in zip: %w", f.Name, err)
+			return nil, 0, 0, time.Time{}, fmt.Errorf("fst: open %s in zip: %w", f.Name, err)
 		}
 		body, err := io.ReadAll(rc)
 		rc.Close()
 		if err != nil {
-			return nil, 0, 0, fmt.Errorf("fst: read %s in zip: %w", f.Name, err)
+			return nil, 0, 0, time.Time{}, fmt.Errorf("fst: read %s in zip: %w", f.Name, err)
 		}
 		var r OSVRecord
 		if err := json.Unmarshal(body, &r); err != nil {
 			// Skipping it would publish an index silently missing an advisory.
-			return nil, 0, 0, fmt.Errorf("fst: parse %s in zip: %w", f.Name, err)
+			return nil, 0, 0, time.Time{}, fmt.Errorf("fst: parse %s in zip: %w", f.Name, err)
+		}
+		// Withdrawn records count too: withdrawing is a modification the delta
+		// worker must not replay as new.
+		if r.Modified.After(newest) {
+			newest = r.Modified
 		}
 		if r.Withdrawn != "" {
 			continue
@@ -354,7 +368,7 @@ func extractRangesFromZip(zr *zip.Reader, shard string) ([]ExtractedRange, int, 
 			ranges = append(ranges, extracted...)
 		}
 	}
-	return ranges, len(advisoriesWithRanges), len(advisoryIDs), nil
+	return ranges, len(advisoriesWithRanges), len(advisoryIDs), newest, nil
 }
 
 // ExtractRangesFromRecord extracts all ranges from a single OSV advisory for the given shard.
