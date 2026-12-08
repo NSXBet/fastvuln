@@ -286,7 +286,7 @@ func (b *Backend) getManifest(ctx context.Context, digest string) (*manifest, er
 		return nil, err
 	}
 	if digestOf(body) != digest {
-		return nil, fmt.Errorf("oci: %s: manifest does not match its digest %s", b, digest)
+		return nil, fmt.Errorf("%w: oci: %s: manifest does not match its digest %s", stream.ErrIntegrity, b, digest)
 	}
 	var m manifest
 	if err := json.Unmarshal(body, &m); err != nil {
@@ -309,7 +309,7 @@ func (b *Backend) getBlob(ctx context.Context, digest string, limit int64) ([]by
 		return nil, err
 	}
 	if digestOf(body) != digest {
-		return nil, fmt.Errorf("oci: %s: blob does not match its digest %s", b, digest)
+		return nil, fmt.Errorf("%w: oci: %s: blob does not match its digest %s", stream.ErrIntegrity, b, digest)
 	}
 	return body, nil
 }
@@ -452,7 +452,7 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 	switch strings.ToLower(scheme) {
 	case "basic":
 		if b.Username == "" && b.Password == "" {
-			return fmt.Errorf("oci: %s: registry wants credentials (set the username and password)", b)
+			return fmt.Errorf("%w: %s wants a username and password", ErrUnauthorized, b)
 		}
 		b.setAuth("Basic " + basic(b.Username, b.Password))
 		return nil
@@ -544,9 +544,32 @@ func parseChallenge(h string) (string, map[string]string) {
 	return scheme, params
 }
 
+// ErrUnauthorized means the registry refused the request for lack of
+// credentials or permission: set Username and Password (for GHCR, a token
+// with read:packages), or check the package is public.
+var ErrUnauthorized = errors.New("oci: registry refused the credentials")
+
+// StatusError is an unexpected HTTP status from the registry. errors.As
+// gives the code (429, 404, …); a 401 or 403 also matches ErrUnauthorized.
+type StatusError struct {
+	Repo    string // registry/repository
+	Op      string // what was being done
+	Code    int
+	Status  string
+	Message string // the start of the registry's response body
+}
+
+func (e *StatusError) Error() string {
+	return strings.TrimSpace(fmt.Sprintf("oci: %s: %s: %s %s", e.Repo, e.Op, e.Status, e.Message))
+}
+
+func (e *StatusError) Is(target error) bool {
+	return target == ErrUnauthorized && (e.Code == http.StatusUnauthorized || e.Code == http.StatusForbidden)
+}
+
 func (b *Backend) statusErr(op string, resp *http.Response) error {
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	return fmt.Errorf("oci: %s: %s: %s %s", b, op, resp.Status, strings.TrimSpace(string(msg)))
+	return &StatusError{Repo: b.String(), Op: op, Code: resp.StatusCode, Status: resp.Status, Message: strings.TrimSpace(string(msg))}
 }
 
 // expect errors, with the registry's message, unless resp's status is one of

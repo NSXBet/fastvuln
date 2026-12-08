@@ -264,8 +264,30 @@ func TestPushWithoutCredentialsFails(t *testing.T) {
 	be := r.backend("nsxbet/fastvuln-bundle")
 	be.Username, be.Password = "", ""
 	_, err := New(be).Publish(context.Background(), streamtest.Bundle(t, "lodash", streamtest.T0), stream.PublishOptions{})
-	if err == nil || errors.Is(err, stream.ErrConcurrentPublish) {
-		t.Fatalf("err = %v, want an auth failure", err)
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("err = %v, want ErrUnauthorized", err)
+	}
+}
+
+// A registry that keeps throttling: the error carries the status for
+// errors.As, and 401/403 match ErrUnauthorized.
+func TestStatusError(t *testing.T) {
+	for _, code := range []int{http.StatusTooManyRequests, http.StatusForbidden, http.StatusInternalServerError} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(code)
+			_, _ = w.Write([]byte("nope"))
+		}))
+		b := &Backend{Registry: srv.URL, Repository: "a/b", Tag: "current"}
+		b.sleep = func(context.Context, time.Duration) error { return nil }
+		_, _, err := New(b).Current(context.Background())
+		srv.Close()
+		var se *StatusError
+		if !errors.As(err, &se) || se.Code != code {
+			t.Fatalf("%d: err = %v, want a StatusError", code, err)
+		}
+		if errors.Is(err, ErrUnauthorized) != (code == http.StatusForbidden) {
+			t.Fatalf("%d: errors.Is(ErrUnauthorized) wrong for %v", code, err)
+		}
 	}
 }
 

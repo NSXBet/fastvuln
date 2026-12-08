@@ -261,11 +261,11 @@ func TestPointerFormatCompatibility(t *testing.T) {
 	}
 	orig := append([]byte(nil), m.pointer...)
 	m.setPointerBytes(bytes.Replace(orig, []byte(`"format_version": 1`), []byte(`"format_version": 2`), 1))
-	if _, _, err := st.Current(ctx); err == nil {
-		t.Error("a newer pointer format was accepted")
+	if _, _, err := st.Current(ctx); !errors.Is(err, stream.ErrUnsupportedFormat) {
+		t.Errorf("a newer pointer format: %v, want ErrUnsupportedFormat", err)
 	}
 	m.setPointerBytes(bytes.Replace(orig, []byte(`"format_version": 1`), []byte(`"format_version": 0`), 1))
-	if _, _, err := st.Current(ctx); err == nil {
-		t.Error("format_version 0 accepted")
+	if _, _, err := st.Current(ctx); err == nil || errors.Is(err, stream.ErrUnsupportedFormat) {
+		t.Errorf("format_version 0: %v, want a plain error", err)
 	}
 }

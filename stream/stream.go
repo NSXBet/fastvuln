@@ -74,6 +74,9 @@ var (
 	ErrConcurrentPublish = errors.New("stream: current.json changed concurrently")
 	// ErrIntegrity: the downloaded bundle doesn't match its pointer.
 	ErrIntegrity = errors.New("stream: bundle does not match current.json")
+	// ErrUnsupportedFormat means the stream's pointer is in a newer format
+	// than this build reads: update fastvuln.
+	ErrUnsupportedFormat = errors.New("stream: pointer format is newer than this build reads (update fastvuln)")
 )
 
 // Backend holds one bundle stream. Implementations: stream/oci (GHCR or any OCI registry) and stream/s3.
@@ -168,8 +171,11 @@ func decodePointer(body []byte) (*Pointer, error) {
 	// older one stays readable — pointer changes are additive — so a
 	// publisher with a newer format can always replace it; refusing it would
 	// wedge the stream on every format bump.
-	if p.FormatVersion > PointerFormatVersion || p.FormatVersion < 1 {
-		return nil, fmt.Errorf("current.json format %d, this build reads ≤ %d", p.FormatVersion, PointerFormatVersion)
+	if p.FormatVersion < 1 {
+		return nil, fmt.Errorf("current.json: format version %d", p.FormatVersion)
+	}
+	if p.FormatVersion > PointerFormatVersion {
+		return nil, fmt.Errorf("%w: current.json format %d, this build reads ≤ %d", ErrUnsupportedFormat, p.FormatVersion, PointerFormatVersion)
 	}
 	return &p, nil
 }
