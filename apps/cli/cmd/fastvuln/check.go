@@ -43,8 +43,21 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json); implied by --stdin")
 	rf := addRefreshFlags(fs)
 	trigger := addTriggerFlag(fs)
+	serveMode := fs.Bool("serve", false, "answer a JSON array of queries per stdin line with one report per stdout line, until end of input (for install hooks)")
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
+	}
+	if *serveMode {
+		if fs.NArg() != 0 || *stdinMode {
+			fmt.Fprintln(stderr, "check: --serve takes no arguments and no --stdin")
+			return fastvuln.ExitNoAnswer
+		}
+		db, err := dbf.open()
+		if err != nil {
+			fmt.Fprintf(stderr, "check: %v\n", err)
+			return fastvuln.ExitNoAnswer
+		}
+		return serve(db, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict}, rf, *trigger, stdin, stdout, stderr)
 	}
 
 	var queries []fastvuln.Query

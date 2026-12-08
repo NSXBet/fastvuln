@@ -169,3 +169,40 @@ func TestMetricsStatsStatus(t *testing.T) {
 		t.Fatalf("status without a database: exit %d", code)
 	}
 }
+
+// check --serve answers one report per line: a hello for no queries, one per
+// request, an error line for a malformed one; one event for the session.
+func TestCheckServe(t *testing.T) {
+	root := cacheRoot(t, time.Now().Add(-time.Hour))
+	in := strings.NewReader(`[{"ecosystem":"npm","name":"evil","version":"1.0.0"}]` + "\n" + "nope\n" + "\n" + `[{"ecosystem":"npm","name":"lodash","version":"4.17.21"}]`)
+	var out, errOut bytes.Buffer
+	if code := check([]string{"--cache-dir", root, "--serve", "--trigger", "install:pnpm"}, in, &out, &errOut); code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut.String())
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("%d lines:\n%s", len(lines), out.String())
+	}
+	for _, i := range []int{0, 1, 3, 4} {
+		checkOutputSchema(t, []byte(lines[i]))
+	}
+	var hello, evil, empty, clean fastvuln.Report
+	for i, r := range []*fastvuln.Report{&hello, &evil, nil, &empty, &clean} {
+		if r != nil {
+			if err := json.Unmarshal([]byte(lines[i]), r); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if hello.Database.Status != localdb.Fresh || len(hello.Results) != 0 || evil.Summary.Malware != 1 || clean.Summary.Vulnerable != 0 || len(clean.Results) != 1 || len(empty.Results) != 0 {
+		t.Fatalf("reports: %+v %+v %+v", hello, evil, clean)
+	}
+	if !strings.Contains(lines[2], `"error"`) {
+		t.Fatalf("malformed line answered %s", lines[2])
+	}
+	var sum bytes.Buffer
+	stats([]string{"--cache-dir", root, "--json"}, &sum, &errOut)
+	if !strings.Contains(sum.String(), `"trigger": "install:pnpm"`) || !strings.Contains(sum.String(), `"queries": 2`) {
+		t.Fatalf("session event:\n%s", sum.String())
+	}
+}

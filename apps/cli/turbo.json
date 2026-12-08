@@ -17,6 +17,7 @@
       "command": [
         "golangci-lint",
         "run",
+        "--allow-parallel-runners",
         "./..."
       ]
     }

@@ -195,35 +195,94 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	need := map[string]bool{}
+	for _, q := range queries {
+		need[q.Ecosystem] = true
+	}
+	c, err := db.newChecker(opts, func(shard string) bool { return need[shard] })
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	return c.Check(queries), nil
+}
+
+// Checker answers many checks from one snapshot of the database, kept open
+// (memory-mapped): for a caller that asks package by package, such as an
+// install hook through fastvuln check --serve. A Sync meanwhile does not
+// disturb it; a new Checker sees the new database. Safe for concurrent use,
+// except Close.
+// Close it when done.
+type Checker struct {
+	db     *DB
+	strict bool
+	maxAge time.Duration
+	st     *localdb.State // nil when no database is installed
+	engine *vulndb.Engine // nil when no shard is mapped
+	loaded map[string]bool
+}
+
+// NewChecker opens the installed database for checks, every ecosystem it
+// holds. A missing database is not an error: the Checker answers every
+// query unknown with ReasonNoDatabase, as Check does.
+func (db *DB) NewChecker(opts CheckOptions) (*Checker, error) {
+	return db.newChecker(opts, func(string) bool { return true })
+}
+
+func (db *DB) newChecker(opts CheckOptions, want func(shard string) bool) (*Checker, error) {
 	maxAge := opts.MaxAge
 	if maxAge == 0 {
 		maxAge = DefaultMaxAge
 	}
-	rep := &Report{
-		SchemaVersion: SchemaVersion,
-		Database:      Database{Status: localdb.Missing, MaxAgeSeconds: int64(maxAge / time.Second)},
-		Results:       make([]Result, 0, len(queries)),
-		Strict:        opts.Strict,
-	}
-
-	var (
-		engine *vulndb.Engine
-		loaded = map[string]bool{}
-	)
+	c := &Checker{db: db, strict: opts.Strict, maxAge: maxAge, loaded: map[string]bool{}}
 	// State and files from one directory: a Sync between reading the state
 	// and opening the files must not pair one bundle's freshness with
 	// another's data.
 	snap, err := db.local.Snapshot()
-	var st *localdb.State
-	if snap != nil {
-		st = snap.State
-	}
 	switch {
 	case errors.Is(err, localdb.ErrMissing):
+		return c, nil
 	case err != nil:
 		return nil, err
-	default:
-		status, age := st.Freshness(db.now(), maxAge)
+	}
+	c.st = snap.State
+	var ecosystems []string
+	for _, s := range snap.State.Shards {
+		if want(s) {
+			ecosystems = append(ecosystems, s)
+		}
+	}
+	if len(ecosystems) == 0 {
+		return c, nil
+	}
+	sort.Strings(ecosystems)
+	if c.engine, err = snap.Engine(ecosystems, db.logger); err != nil {
+		return nil, err
+	}
+	for _, s := range ecosystems {
+		c.loaded[s] = true
+	}
+	return c, nil
+}
+
+// Close unmaps the database.
+func (c *Checker) Close() error {
+	if c.engine == nil {
+		return nil
+	}
+	return c.engine.Close()
+}
+
+// Check answers queries; the database's freshness is taken at the call.
+func (c *Checker) Check(queries []Query) *Report {
+	rep := &Report{
+		SchemaVersion: SchemaVersion,
+		Database:      Database{Status: localdb.Missing, MaxAgeSeconds: int64(c.maxAge / time.Second)},
+		Results:       make([]Result, 0, len(queries)),
+		Strict:        c.strict,
+	}
+	if st := c.st; st != nil {
+		status, age := st.Freshness(c.db.now(), c.maxAge)
 		secs := int64(age / time.Second)
 		builtAt, verifiedAt := st.BuiltAt, st.VerifiedAt
 		rep.Database = Database{Status: status, Source: st.Source, BuiltAt: &builtAt, MaxAgeSeconds: rep.Database.MaxAgeSeconds}
@@ -236,35 +295,16 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 		if failedAt := st.FailedAt; !failedAt.IsZero() {
 			rep.Database.FailedAt, rep.Database.LastError = &failedAt, st.LastError
 		}
-		need := map[string]bool{}
-		for _, q := range queries {
-			if slices.Contains(st.Shards, q.Ecosystem) {
-				need[q.Ecosystem] = true
-			}
-		}
-		if len(need) > 0 {
-			ecosystems := make([]string, 0, len(need))
-			for s := range need {
-				ecosystems = append(ecosystems, s)
-			}
-			sort.Strings(ecosystems)
-			if engine, err = snap.Engine(ecosystems, db.logger); err != nil {
-				return nil, err
-			}
-			defer engine.Close()
-			loaded = need
-		}
 	}
-
 	for _, q := range queries {
 		r := Result{Ecosystem: q.Ecosystem, Name: q.Name, Version: q.Version, Verdict: VerdictUnknown}
 		switch {
 		case !vulndb.SupportedEcosystem(q.Ecosystem):
 			r.Reason = ReasonUnsupportedEcosystem
-		case !loaded[q.Ecosystem]:
+		case !c.loaded[q.Ecosystem]:
 			r.Reason = ReasonNoDatabase
 		default:
-			v, matches := engine.Lookup(q.Ecosystem, q.Name, q.Version)
+			v, matches := c.engine.Lookup(q.Ecosystem, q.Name, q.Version)
 			r.Verdict = Verdict(v.String())
 			switch v {
 			case vulndb.VerdictVulnerable:
@@ -280,7 +320,7 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 		rep.Results = append(rep.Results, r)
 	}
 	rep.Summary = summarize(rep.Results)
-	return rep, nil
+	return rep
 }
 
 func summarize(results []Result) Summary {
