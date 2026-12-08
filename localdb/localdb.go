@@ -205,6 +205,7 @@ func (d *DB) Install(bundle []byte, st State, sha256 string) error {
 	if len(short) > 12 {
 		short = short[:12]
 	}
+	retired, _ := d.current() // the live directory this install replaces, if any
 	final := filepath.Join(d.Dir, fmt.Sprintf("%s%s-%d", dataPrefix, short, d.now().UnixNano()))
 	if err := os.Rename(data, final); err != nil {
 		return fmt.Errorf("localdb: %w", err)
@@ -212,6 +213,13 @@ func (d *DB) Install(bundle []byte, st State, sha256 string) error {
 	if err := replaceFile(filepath.Join(d.Dir, currentFile), []byte(filepath.Base(final)+"\n")); err != nil {
 		_ = os.RemoveAll(final)
 		return err
+	}
+	// The grace period runs from now, not from when the replaced directory
+	// was written: it may have been live for days, and a reader that read
+	// CURRENT a moment ago is about to open it.
+	if retired != "" {
+		now := d.now()
+		_ = os.Chtimes(retired, now, now)
 	}
 	d.cleanup()
 	return nil
@@ -296,7 +304,8 @@ func replaceFile(path string, b []byte) error {
 }
 
 // cleanup removes data directories and temporaries other than the live one,
-// once older than cleanupGrace. Failures are left for the next sync.
+// once their mtime (for a replaced directory, when it was replaced) is older
+// than cleanupGrace. Failures are left for the next sync.
 func (d *DB) cleanup() {
 	live, err := d.current()
 	if err != nil {

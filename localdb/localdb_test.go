@@ -132,15 +132,16 @@ func TestReinstallSwapsAndCleansUp(t *testing.T) {
 		t.Fatal("old reader lost its database")
 	}
 
-	// Past the grace period, the next install removes the replaced one.
+	// Past the grace period, the next install removes the replaced ones,
+	// except the one it replaces itself (its grace starts now).
 	*now = now.Add(2 * cleanupGrace)
 	backdate(t, db)
 	b3, sha3 := testBundle(t, "three", t0.Add(2*time.Hour))
 	if err := db.Install(b3, State{Origin: "o"}, sha3); err != nil {
 		t.Fatal(err)
 	}
-	if got := dataDirs(t, db); len(got) != 1 {
-		t.Fatalf("old databases not cleaned up: %v", got)
+	if got := dataDirs(t, db); len(got) != 2 {
+		t.Fatalf("want the live and the just-replaced database: %v", got)
 	}
 }
 
@@ -152,6 +153,33 @@ func backdate(t *testing.T, db *DB) {
 		if err := os.Chtimes(filepath.Join(db.Dir, name), old, old); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A database live for days is kept for the grace period after it is
+// replaced: the period counts from the replacement, not from its creation.
+func TestGraceCountsFromReplacement(t *testing.T) {
+	db, now := newDB(t)
+	b1, sha1 := testBundle(t, "one", t0)
+	if err := db.Install(b1, State{Origin: "o"}, sha1); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(72 * time.Hour)
+	backdate(t, db)
+	b2, sha2 := testBundle(t, "two", t0)
+	if err := db.Install(b2, State{Origin: "o"}, sha2); err != nil {
+		t.Fatal(err)
+	}
+	if got := dataDirs(t, db); len(got) != 2 {
+		t.Fatalf("replaced database removed at once: %v", got)
+	}
+	*now = now.Add(2 * cleanupGrace)
+	b3, sha3 := testBundle(t, "three", t0)
+	if err := db.Install(b3, State{Origin: "o"}, sha3); err != nil {
+		t.Fatal(err)
+	}
+	if got := dataDirs(t, db); len(got) != 2 {
+		t.Fatalf("after the grace period, want the live and the just-replaced database: %v", got)
 	}
 }
 
