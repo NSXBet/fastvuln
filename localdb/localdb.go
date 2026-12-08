@@ -63,6 +63,11 @@ type State struct {
 	VerifiedAt time.Time `json:"verified_at"`
 	// CheckedAt is when a sync last reached the origin and confirmed it.
 	CheckedAt time.Time `json:"checked_at"`
+	// FailedAt and LastError record the last sync that could not reach the
+	// origin or download from it, so the next one backs off instead of
+	// polling a failing registry; a successful sync clears them.
+	FailedAt  time.Time `json:"failed_at,omitzero"`
+	LastError string    `json:"last_error,omitempty"`
 }
 
 // Freshness is the state of a local database against a maximum age.

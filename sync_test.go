@@ -147,10 +147,21 @@ func TestSync(t *testing.T) {
 	if _, err := sync(); err == nil {
 		t.Fatal("failing origin: no error")
 	}
-	if kept, err := db.State(); err != nil || kept.BundleSha256 != p2.Sha256 {
-		t.Fatalf("failing origin replaced the database: %+v %v", kept, err)
+	if kept, err := db.State(); err != nil || kept.BundleSha256 != p2.Sha256 || !kept.FailedAt.Equal(now) || kept.LastError == "" {
+		t.Fatalf("failing origin: state %+v %v", kept, err)
+	}
+	// Right after a failure, Sync backs off without reaching the origin.
+	now = now.Add(time.Minute)
+	polls = mem.polls
+	if _, err := sync(); !errors.Is(err, fastvuln.ErrSyncBackoff) || mem.polls != polls {
+		t.Fatalf("after a failure: %v, polls %d -> %d", err, polls, mem.polls)
 	}
 	mem.failGet = nil
+	// Once the backoff passes it tries again, and success clears the failure.
+	now = now.Add(fastvuln.SyncFailureBackoff)
+	if res, err := sync(); err != nil || !res.State.FailedAt.IsZero() || res.State.LastError != "" {
+		t.Fatalf("after the backoff: %+v %v", res, err)
+	}
 
 	// Force downloads even an unchanged bundle.
 	downloads = mem.downloads

@@ -43,7 +43,12 @@ registry on every install.
   `checked_at` only; the same bundle with a newer `verified_at` updates the
   state without downloading; a new bundle is downloaded, verified and
   swapped in. A database from another origin is replaced, never trusted.
-- **A failed sync keeps the database** and says how old it is; `check`
+  `--min-interval 0` always reads the pointer.
+- **A failed sync keeps the database** and records `failed_at` and
+  `last_error` in its state; for 5 minutes (or `--min-interval`, if shorter)
+  the next sync fails at once without touching the network, so a registry
+  answering 429 is not polled by every install. `--force` retries at once,
+  and a successful sync clears both fields. It says how old the database is; `check`
   decides from `verified_at` whether that is still acceptable (ADR-0012).
 - **`sync --from-osv`** builds the database from the public OSV dumps with
   the same code as `build-full`, for machines that cannot reach the stream.

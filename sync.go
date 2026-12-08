@@ -22,6 +22,15 @@ const DefaultStream = "ghcr.io/nsxbet/fastvuln-bundle:current"
 // network, when SyncOptions.MinInterval is zero.
 const DefaultMinInterval = time.Hour
 
+// SyncFailureBackoff is the least time between a Sync that failed to reach
+// the stream and the next one that tries again (or MinInterval, if shorter).
+const SyncFailureBackoff = 5 * time.Minute
+
+// ErrSyncBackoff means the last Sync of this database failed less than
+// SyncFailureBackoff ago, so this one did not reach the network. The local
+// database is untouched; Force retries at once.
+var ErrSyncBackoff = errors.New("last sync failed recently; not retrying yet")
+
 // OSVOrigin is the State.Origin of a database built by SyncFromOSV.
 const OSVOrigin = "osv-dumps"
 
@@ -92,6 +101,21 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	if same && !opts.Force && now.Sub(cur.CheckedAt) < minInterval {
 		return &SyncResult{SyncSkipped, cur}, nil
 	}
+	if same && !opts.Force && !cur.FailedAt.IsZero() && now.Sub(cur.FailedAt) < min(minInterval, SyncFailureBackoff) {
+		return nil, fmt.Errorf("sync %s: %w (%s ago: %s)", origin, ErrSyncBackoff, now.Sub(cur.FailedAt).Round(time.Second), cur.LastError)
+	}
+	// A failure is recorded on the live database of this origin, so the next
+	// Sync backs off; a caller canceling is not the origin failing.
+	failed := func(err error) error {
+		err = fmt.Errorf("sync %s: %w", origin, err)
+		if same && ctx.Err() == nil {
+			_, _ = db.local.Update(func(s *localdb.State) {
+				s.FailedAt = now
+				s.LastError = err.Error()
+			})
+		}
+		return err
+	}
 
 	version := ""
 	if same && !opts.Force {
@@ -99,10 +123,13 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	}
 	p, newVersion, notModified, err := st.Poll(ctx, version)
 	if err != nil {
-		return nil, fmt.Errorf("sync %s: %w", origin, err)
+		return nil, failed(err)
 	}
 	if notModified {
-		next, err := db.local.Update(func(s *localdb.State) { s.CheckedAt = now })
+		next, err := db.local.Update(func(s *localdb.State) {
+			s.CheckedAt = now
+			s.FailedAt, s.LastError = time.Time{}, ""
+		})
 		return &SyncResult{SyncUnchanged, next}, err
 	}
 	if same && !opts.Force && p.Sha256 == cur.BundleSha256 {
@@ -110,12 +137,13 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 			s.PointerVersion = newVersion
 			s.VerifiedAt = p.VerifiedAt
 			s.CheckedAt = now
+			s.FailedAt, s.LastError = time.Time{}, ""
 		})
 		return &SyncResult{SyncVerified, next}, err
 	}
 	b, err := st.Fetch(ctx, p)
 	if err != nil {
-		return nil, fmt.Errorf("sync %s: %w", origin, err)
+		return nil, failed(err)
 	}
 	next := localdb.State{Origin: origin, PointerVersion: newVersion, VerifiedAt: p.VerifiedAt, CheckedAt: now}
 	if err := db.local.Install(b, next, p.Sha256); err != nil {

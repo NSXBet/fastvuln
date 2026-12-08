@@ -64,6 +64,9 @@ export interface DatabaseState {
   built_at: string;
   verified_at: string;
   checked_at: string;
+  /** Set while the last sync failed: when, and why. */
+  failed_at?: string;
+  last_error?: string;
 }
 
 /** Turns the database status of a report into errors, for callers that must not answer from a missing or stale database. */
