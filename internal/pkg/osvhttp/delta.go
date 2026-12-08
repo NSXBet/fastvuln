@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/NSXBet/fastvuln/internal/pkg/osv"
 	"github.com/NSXBet/fastvuln/internal/pkg/source"
@@ -15,19 +16,26 @@ import (
 
 // ModifiedRow is one entry in OSV's modified_id.csv.
 type ModifiedRow struct {
-	Cursor string
-	ID     string
+	Modified time.Time
+	ID       string
 }
 
-// ParseModified streams a modified_id.csv body and yields rows until cursor
-// (the previously-seen timestamp) is encountered.
-func ParseModified(r io.Reader, cursor string) ([]ModifiedRow, string, error) {
+// ParseModified reads a modified_id.csv body and returns every row modified
+// strictly after cursor, plus the newest timestamp in the file (cursor itself
+// when the file is empty).
+//
+// Timestamps are compared as times, not strings: RFC 3339 strings with and
+// without fractional seconds don't sort lexically ("…00.5Z" < "…00Z"), which
+// silently skipped rows. The whole file is scanned rather than stopping at the
+// first old row, so the result doesn't depend on OSV keeping the file sorted.
+// A row that can't be parsed is an error — skipping it would lose an advisory.
+func ParseModified(r io.Reader, cursor time.Time) ([]ModifiedRow, time.Time, error) {
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 0, 256*1024)
 	scanner.Buffer(buf, 1024*1024)
 
 	var out []ModifiedRow
-	newest := ""
+	newest := cursor
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -35,38 +43,43 @@ func ParseModified(r io.Reader, cursor string) ([]ModifiedRow, string, error) {
 		}
 		parts := strings.SplitN(line, ",", 2)
 		if len(parts) != 2 {
-			return nil, "", fmt.Errorf("osvhttp: bad modified_id row: %q", line)
+			return nil, time.Time{}, fmt.Errorf("osvhttp: bad modified_id row: %q", line)
 		}
-		ts, idPath := parts[0], parts[1]
+		ts, err := time.Parse(time.RFC3339Nano, parts[0])
+		if err != nil {
+			return nil, time.Time{}, fmt.Errorf("osvhttp: bad modified_id timestamp in %q: %w", line, err)
+		}
+		idPath := parts[1]
 		if i := strings.LastIndex(idPath, "/"); i >= 0 {
 			idPath = idPath[i+1:]
 		}
-		if newest == "" {
+		if ts.After(newest) {
 			newest = ts
 		}
-		if cursor != "" && ts <= cursor {
-			break
+		if !ts.After(cursor) {
+			continue
 		}
-		out = append(out, ModifiedRow{Cursor: ts, ID: idPath})
+		out = append(out, ModifiedRow{Modified: ts, ID: idPath})
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, "", err
+		return nil, time.Time{}, err
 	}
 	return out, newest, nil
 }
 
-// Delta fetches the modified_id.csv and returns IDs added/changed since cursor.
-func (s *Source) Delta(ctx context.Context, shard, cursor string) ([]string, string, error) {
+// Delta fetches the modified_id.csv and returns IDs added/changed after
+// cursor, plus the cursor to persist once they have all been applied.
+func (s *Source) Delta(ctx context.Context, shard string, cursor time.Time) ([]string, time.Time, error) {
 	body, err := s.fetcher().FetchModified(ctx, shard)
 	if err != nil {
 		if errors.Is(err, osvfetch.ErrNotModified) {
 			return nil, cursor, nil
 		}
-		return nil, "", err
+		return nil, time.Time{}, err
 	}
 	rows, newest, err := ParseModified(strings.NewReader(string(body)), cursor)
 	if err != nil {
-		return nil, "", err
+		return nil, time.Time{}, err
 	}
 	ids := make([]string, 0, len(rows))
 	for _, r := range rows {

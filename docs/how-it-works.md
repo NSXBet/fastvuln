@@ -18,6 +18,13 @@ IsKnownVulnerable(shard, package, version) bool
 Deterministic: no false positives, no false negatives within the snapshot's
 cursor. The answer is a function of (snapshot, query).
 
+The cursor is kept per shard and is the newest OSV `modified` timestamp the
+index reflects — taken from the records themselves at build-full time, never
+from the wall clock, so nothing OSV changed while the dump was being exported
+falls between the dump and the first delta. A delta that fails to fetch or
+parse any advisory publishes nothing, so the cursor never moves past an
+advisory that wasn't applied.
+
 ## 2. The data structure (per shard)
 
 Each shard is one mmap-able bundle:
@@ -59,7 +66,7 @@ Two workflows, both publishing to the same GitHub Actions artifact
 | Workflow | Cadence | Input | Output |
 |---|---|---|---|
 | `build-full` | weekly + manual | OSV `all.zip` | full rebuild |
-| `build-delta` | every 10 min | OSV `modified_id.csv` since last cursor | delta applied to base + republish |
+| `build-delta` | every 10 min | OSV `modified_id.csv` rows strictly after each shard's cursor | delta applied to base + republish |
 
 Both extract `affected[].ranges[].events[]` (symbolic) **and**
 `affected[].versions[]` (enumerated points) into the per-pkg range blob — so
@@ -140,8 +147,9 @@ The secondary holds the full range list for any pkg that changed since the
 last full rebuild. On compaction (default: ≥ 2 000 dirty pkgs) a new base FST
 is built and the secondary is drained.
 
-Tombstones are ignored in the POC; the weekly full rebuild handles state
-drift.
+Tombstones: an advisory named in a delta with no ranges (withdrawn, or no
+longer affecting the shard) is removed from every pkg it covered; a pkg left
+with no ranges keeps an empty secondary row that masks the base (ADR-0004).
 
 ## 8. Repo layout
 

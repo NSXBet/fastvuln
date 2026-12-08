@@ -6,12 +6,10 @@ import (
 	"math/rand"
 	"testing"
 	"time"
-
-	"github.com/blevesearch/vellum"
 )
 
 // buildEngineFromShardData assembles an *Engine from an already-built *shardData.
-func buildEngineFromShardData(t *testing.T, shard string, data *shardData) *Engine {
+func buildEngineFromShardData(t testing.TB, shard string, data *shardData) *Engine {
 	t.Helper()
 
 	manifest := &Manifest{
@@ -33,28 +31,11 @@ func buildEngineFromShardData(t *testing.T, shard string, data *shardData) *Engi
 	state := &engineState{shards: make(map[string]*shardState)}
 	for _, name := range manifest2.Shards {
 		s := shards[name]
-		f, err := vellum.Load(s.fstBytes)
+		ss, err := newShardState(name, s)
 		if err != nil {
-			t.Fatalf("vellum.Load shard %q: %v", name, err)
+			t.Fatalf("newShardState %q: %v", name, err)
 		}
-
-		var secondary map[string][]ExtractedRange
-		if len(s.secondaryBin) > 0 {
-			secondary, err = decodeSecondaryRanges(s.secondaryBin)
-			if err != nil {
-				t.Fatalf("decodeSecondaryRanges: %v", err)
-			}
-		}
-
-		state.shards[name] = &shardState{
-			fst:       f,
-			fstBytes:  s.fstBytes,
-			blob:      s.rangesBlob,
-			verDict:   s.verDict,
-			advDict:   s.advDict,
-			secondary: secondary,
-			shard:     name,
-		}
+		state.shards[name] = ss
 	}
 
 	e := &Engine{
@@ -64,161 +45,265 @@ func buildEngineFromShardData(t *testing.T, shard string, data *shardData) *Engi
 	return e
 }
 
-// TestDeltaRoundTrip checks that A (built from scratch with all ranges) and
-// B (built from base, delta applied, then compacted) agree on 1000 random probes.
-func TestDeltaRoundTrip(t *testing.T) {
-	const shard = "npm"
-
-	baseRanges := []ExtractedRange{
-		{Pkg: "react", Intro: "16.0.0", Fixed: "17.0.0", Kind: KindFixedExclusive, Adv: "ADV-R1"},
-		{Pkg: "lodash", Intro: "1.0.0", Fixed: "4.17.21", Kind: KindFixedExclusive, Adv: "ADV-L1"},
-		{Pkg: "express", Intro: "3.0.0", Fixed: "4.0.0", Kind: KindFixedExclusive, Adv: "ADV-E1"},
+// roundTrip packs and unpacks one shard, as the worker does between delta runs.
+func roundTrip(t *testing.T, data *shardData) *shardData {
+	t.Helper()
+	var buf bytes.Buffer
+	m := &Manifest{Shards: []string{data.name}, Cursor: time.Now()}
+	if err := PackBundle(&buf, m, map[string]*shardData{data.name: data}); err != nil {
+		t.Fatalf("PackBundle: %v", err)
 	}
-	deltaRanges := []ExtractedRange{
-		{Pkg: "express", Intro: "4.5.0", Fixed: "5.0.0", Kind: KindFixedExclusive, Adv: "ADV-E2"},
-		{Pkg: "axios", Intro: "0.1.0", Fixed: "1.0.0", Kind: KindFixedExclusive, Adv: "ADV-A1"},
-	}
-
-	// A: built from scratch with all ranges.
-	allRanges := append(baseRanges, deltaRanges...)
-	// express in deltaRanges replaces the express range from baseRanges for the delta path,
-	// but for A we want both express ranges. Adjust: delta replaces, so A should model the
-	// same: base express ranges replaced by delta express ranges. So A = non-express base + delta.
-	var aRanges []ExtractedRange
-	for _, r := range baseRanges {
-		if r.Pkg != "express" {
-			aRanges = append(aRanges, r)
-		}
-	}
-	aRanges = append(aRanges, deltaRanges...)
-	_ = allRanges
-
-	dataA, err := BuildShardFromRanges(shard, aRanges)
+	_, shards, err := UnpackBundle(&buf)
 	if err != nil {
-		t.Fatalf("BuildShardFromRanges A: %v", err)
+		t.Fatalf("UnpackBundle: %v", err)
 	}
-	engineA := buildEngineFromShardData(t, shard, dataA)
+	return shards[data.name]
+}
 
-	// B: build from base, apply delta with threshold=1 to force immediate compaction.
-	dataBase, err := BuildShardFromRanges(shard, baseRanges)
+func mustBuild(t *testing.T, shard string, ranges []ExtractedRange) *shardData {
+	t.Helper()
+	d, err := BuildShardFromRanges(shard, ranges)
 	if err != nil {
-		t.Fatalf("BuildShardFromRanges base: %v", err)
+		t.Fatalf("BuildShardFromRanges: %v", err)
 	}
-	dataB, err := ApplyDelta(dataBase, deltaRanges, 1)
+	return d
+}
+
+func mustApply(t *testing.T, base *shardData, ids []string, ranges []ExtractedRange, threshold int) *shardData {
+	t.Helper()
+	d, err := ApplyDelta(base, ids, ranges, threshold)
 	if err != nil {
 		t.Fatalf("ApplyDelta: %v", err)
 	}
-	engineB := buildEngineFromShardData(t, shard, dataB)
+	return d
+}
 
-	// 1000 random probes must agree.
-	rng := rand.New(rand.NewSource(99))
-	pkgs := []string{"react", "lodash", "express", "axios", "unknown-pkg"}
-	for i := 0; i < 1000; i++ {
-		pkg := pkgs[rng.Intn(len(pkgs))]
-		major := rng.Intn(20)
-		minor := rng.Intn(20)
-		patch := rng.Intn(20)
-		version := fmt.Sprintf("%d.%d.%d", major, minor, patch)
+// thresholds exercises both delta paths: rows kept in the secondary layer, and
+// immediate compaction into a new base.
+var thresholds = map[string]int{"secondary": 1000, "compacted": 1}
 
-		wantA := engineA.IsKnownVulnerable(shard, pkg, version)
-		gotB := engineB.IsKnownVulnerable(shard, pkg, version)
-		if wantA != gotB {
-			t.Errorf("probe %d: IsKnownVulnerable(%q, %q) A=%v B=%v", i, pkg, version, wantA, gotB)
-		}
+// The regression this file exists for: a delta carrying a NEW advisory for a
+// package must not drop the package's other advisories. The old ApplyDelta
+// replaced the whole per-package list with only the delta's ranges, so
+// lodash@4.17.20 read as clean the moment any unrelated lodash advisory landed.
+func TestDeltaKeepsOtherAdvisoriesOfSamePackage(t *testing.T) {
+	base := mustBuild(t, "npm", []ExtractedRange{
+		{Pkg: "lodash", Intro: "", Fixed: "4.17.21", Kind: KindFixedExclusive, Adv: "GHSA-old"},
+	})
+	for name, thr := range thresholds {
+		t.Run(name, func(t *testing.T) {
+			d := mustApply(t, base, []string{"GHSA-new"}, []ExtractedRange{
+				{Pkg: "lodash", Intro: "5.0.0", Fixed: "5.0.1", Kind: KindFixedExclusive, Adv: "GHSA-new"},
+			}, thr)
+			e := buildEngineFromShardData(t, "npm", d)
+			if !e.IsKnownVulnerable("npm", "lodash", "4.17.20") {
+				t.Error("lodash@4.17.20 (GHSA-old) reported clean after an unrelated lodash delta")
+			}
+			if !e.IsKnownVulnerable("npm", "lodash", "5.0.0") {
+				t.Error("lodash@5.0.0 (GHSA-new) not reported vulnerable")
+			}
+			if e.IsKnownVulnerable("npm", "lodash", "4.17.21") {
+				t.Error("lodash@4.17.21 (fixed) reported vulnerable")
+			}
+		})
+	}
+}
+
+func TestDeltaModifiedAdvisoryReplacesOnlyItsOwnRanges(t *testing.T) {
+	base := mustBuild(t, "npm", []ExtractedRange{
+		{Pkg: "mypkg", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "ADV-MOD"},
+		{Pkg: "mypkg", Intro: "3.0.0", Fixed: "4.0.0", Kind: KindFixedExclusive, Adv: "ADV-KEEP"},
+	})
+	for name, thr := range thresholds {
+		t.Run(name, func(t *testing.T) {
+			d := mustApply(t, base, []string{"ADV-MOD"}, []ExtractedRange{
+				{Pkg: "mypkg", Intro: "5.0.0", Fixed: "6.0.0", Kind: KindFixedExclusive, Adv: "ADV-MOD"},
+			}, thr)
+			e := buildEngineFromShardData(t, "npm", d)
+			for ver, want := range map[string]bool{"1.5.0": false, "3.5.0": true, "5.5.0": true} {
+				if got := e.IsKnownVulnerable("npm", "mypkg", ver); got != want {
+					t.Errorf("mypkg@%s = %v, want %v", ver, got, want)
+				}
+			}
+		})
+	}
+}
+
+// An advisory the delta names but brings no ranges for (withdrawn, or no longer
+// affecting this shard) is removed from every package it covered — including a
+// package that disappears from the advisory without appearing in the delta.
+func TestDeltaAdvisoryWithoutRangesIsRemoved(t *testing.T) {
+	base := mustBuild(t, "npm", []ExtractedRange{
+		{Pkg: "a", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "ADV-GONE"},
+		{Pkg: "b", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "ADV-GONE"},
+		{Pkg: "b", Intro: "3.0.0", Fixed: "4.0.0", Kind: KindFixedExclusive, Adv: "ADV-KEEP"},
+	})
+	for name, thr := range thresholds {
+		t.Run(name, func(t *testing.T) {
+			d := mustApply(t, base, []string{"ADV-GONE"}, nil, thr)
+			e := buildEngineFromShardData(t, "npm", d)
+			if e.IsKnownVulnerable("npm", "a", "1.5.0") {
+				t.Error("a@1.5.0 still vulnerable after its only advisory was removed")
+			}
+			if e.IsKnownVulnerable("npm", "b", "1.5.0") {
+				t.Error("b@1.5.0 still vulnerable after ADV-GONE was removed")
+			}
+			if !e.IsKnownVulnerable("npm", "b", "3.5.0") {
+				t.Error("b@3.5.0 (ADV-KEEP) lost")
+			}
+		})
 	}
 }
 
 func TestDeltaNewPackageAppearsInSecondary(t *testing.T) {
-	const shard = "npm"
-
-	baseRanges := []ExtractedRange{
+	base := mustBuild(t, "npm", []ExtractedRange{
 		{Pkg: "existing-pkg", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "ADV-1"},
-	}
-	dataBase, err := BuildShardFromRanges(shard, baseRanges)
-	if err != nil {
-		t.Fatalf("BuildShardFromRanges: %v", err)
-	}
-
-	deltaRanges := []ExtractedRange{
+	})
+	d := mustApply(t, base, []string{"ADV-NEW"}, []ExtractedRange{
 		{Pkg: "brand-new-pkg", Intro: "3.0.0", Fixed: "4.0.0", Kind: KindFixedExclusive, Adv: "ADV-NEW"},
-	}
-	// Use a high threshold so we stay in secondary (not compacted).
-	dataAfterDelta, err := ApplyDelta(dataBase, deltaRanges, 1000)
-	if err != nil {
-		t.Fatalf("ApplyDelta: %v", err)
-	}
+	}, 1000)
 
-	// The new package should be in secondary.
-	secondary, err := decodeSecondaryRanges(dataAfterDelta.secondaryBin)
+	secondary, err := decodeSecondaryRanges(d.secondaryBin)
 	if err != nil {
 		t.Fatalf("decodeSecondaryRanges: %v", err)
 	}
 	if _, ok := secondary["brand-new-pkg"]; !ok {
 		t.Error("brand-new-pkg not found in secondary after delta")
 	}
-
-	// Build engine and verify lookup works via secondary.
-	e := buildEngineFromShardData(t, shard, dataAfterDelta)
-	if !e.IsKnownVulnerable(shard, "brand-new-pkg", "3.5.0") {
+	if _, ok := secondary["existing-pkg"]; ok {
+		t.Error("existing-pkg dirtied by a delta that never touched it")
+	}
+	e := buildEngineFromShardData(t, "npm", d)
+	if !e.IsKnownVulnerable("npm", "brand-new-pkg", "3.5.0") {
 		t.Error("brand-new-pkg@3.5.0 should be vulnerable via secondary")
 	}
-}
-
-func TestDeltaExistingPackageSecondaryReplaces(t *testing.T) {
-	const shard = "npm"
-
-	baseRanges := []ExtractedRange{
-		{Pkg: "mypkg", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "ADV-OLD"},
-	}
-	dataBase, err := BuildShardFromRanges(shard, baseRanges)
-	if err != nil {
-		t.Fatalf("BuildShardFromRanges: %v", err)
-	}
-
-	// Delta replaces mypkg's range with a different one.
-	deltaRanges := []ExtractedRange{
-		{Pkg: "mypkg", Intro: "5.0.0", Fixed: "6.0.0", Kind: KindFixedExclusive, Adv: "ADV-NEW"},
-	}
-	dataAfterDelta, err := ApplyDelta(dataBase, deltaRanges, 1000)
-	if err != nil {
-		t.Fatalf("ApplyDelta: %v", err)
-	}
-
-	e := buildEngineFromShardData(t, shard, dataAfterDelta)
-	// Old range should no longer be authoritative (secondary takes precedence).
-	if e.IsKnownVulnerable(shard, "mypkg", "1.5.0") {
-		t.Error("mypkg@1.5.0 should NOT be vulnerable after secondary replaces base")
-	}
-	// New range should be active.
-	if !e.IsKnownVulnerable(shard, "mypkg", "5.5.0") {
-		t.Error("mypkg@5.5.0 should be vulnerable via secondary")
+	if !e.IsKnownVulnerable("npm", "existing-pkg", "1.5.0") {
+		t.Error("existing-pkg@1.5.0 should still be vulnerable via base")
 	}
 }
 
 func TestDeltaCompactionClearsSecondary(t *testing.T) {
-	const shard = "npm"
-
-	baseRanges := []ExtractedRange{
+	base := mustBuild(t, "npm", []ExtractedRange{
 		{Pkg: "pkg-x", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "ADV-X"},
-	}
-	dataBase, err := BuildShardFromRanges(shard, baseRanges)
-	if err != nil {
-		t.Fatalf("BuildShardFromRanges: %v", err)
-	}
-
-	deltaRanges := []ExtractedRange{
+	})
+	d := mustApply(t, base, []string{"ADV-Y"}, []ExtractedRange{
 		{Pkg: "pkg-y", Intro: "3.0.0", Fixed: "4.0.0", Kind: KindFixedExclusive, Adv: "ADV-Y"},
+	}, 1)
+	if d.meta.SecondaryDirtyPkgs != 0 {
+		t.Errorf("SecondaryDirtyPkgs = %d after compaction, want 0", d.meta.SecondaryDirtyPkgs)
 	}
-	// threshold=1 forces immediate compaction.
-	dataCompacted, err := ApplyDelta(dataBase, deltaRanges, 1)
-	if err != nil {
-		t.Fatalf("ApplyDelta: %v", err)
+	if len(d.secondaryBin) != 0 {
+		t.Error("secondaryBin should be empty after compaction")
+	}
+}
+
+// TestDeltaChainMatchesFullRebuild is the delta path's ground truth: after any
+// sequence of deltas (new, modified and removed advisories, chained through a
+// pack/unpack round-trip like the worker, compacting or not), the index must
+// answer exactly like a full rebuild from the final advisory set.
+func TestDeltaChainMatchesFullRebuild(t *testing.T) {
+	const shard = "npm"
+	pkgs := []string{"a", "b", "c", "d", "e", "@s/f"}
+	rng := rand.New(rand.NewSource(7))
+
+	ver := func() string { return fmt.Sprintf("%d.%d.0", rng.Intn(6), rng.Intn(6)) }
+	genAdv := func(id string) []ExtractedRange {
+		var out []ExtractedRange
+		for _, p := range pkgs {
+			if rng.Intn(3) != 0 {
+				continue
+			}
+			for n := rng.Intn(2) + 1; n > 0; n-- {
+				switch rng.Intn(3) {
+				case 0:
+					out = append(out, ExtractedRange{Pkg: p, Intro: ver(), Fixed: ver(), Kind: KindFixedExclusive, Adv: id})
+				case 1:
+					out = append(out, ExtractedRange{Pkg: p, Intro: "", Fixed: ver(), Kind: KindLastAffected, Adv: id})
+				default:
+					v := ver()
+					out = append(out, ExtractedRange{Pkg: p, Intro: v, Fixed: v, Kind: KindPoint, Adv: id})
+				}
+			}
+		}
+		return out
+	}
+	flatten := func(m map[string][]ExtractedRange) []ExtractedRange {
+		var out []ExtractedRange
+		for _, rs := range m {
+			out = append(out, rs...)
+		}
+		return out
 	}
 
-	if dataCompacted.meta.SecondaryDirtyPkgs != 0 {
-		t.Errorf("SecondaryDirtyPkgs = %d after compaction, want 0", dataCompacted.meta.SecondaryDirtyPkgs)
+	for trial := 0; trial < 30; trial++ {
+		model := map[string][]ExtractedRange{}
+		nextID := 0
+		newID := func() string { nextID++; return fmt.Sprintf("ADV-%d", nextID) }
+		for i := 0; i < 8; i++ {
+			id := newID()
+			model[id] = genAdv(id)
+		}
+		data := mustBuild(t, shard, flatten(model))
+
+		for round := 0; round < 6; round++ {
+			var ids []string
+			var ranges []ExtractedRange
+			for i := rng.Intn(4) + 1; i > 0; i-- {
+				var id string
+				switch op := rng.Intn(3); {
+				case op == 0 || len(model) == 0: // brand-new advisory
+					id = newID()
+				default: // modify or remove an existing one
+					for k := range model {
+						id = k
+						break
+					}
+				}
+				if rng.Intn(4) == 0 {
+					delete(model, id) // withdrawn: named, no ranges
+				} else {
+					model[id] = genAdv(id)
+				}
+				ids = append(ids, id)
+			}
+			// A delta carries each advisory's CURRENT ranges once, even if it
+			// changed several times inside the window.
+			seen := map[string]bool{}
+			for _, id := range ids {
+				if !seen[id] {
+					seen[id] = true
+					ranges = append(ranges, model[id]...)
+				}
+			}
+			data = roundTrip(t, mustApply(t, data, ids, ranges, rng.Intn(8)+1))
+
+			got := buildEngineFromShardData(t, shard, data)
+			want := buildEngineFromShardData(t, shard, mustBuild(t, shard, flatten(model)))
+			for _, p := range append(pkgs, "unknown") {
+				for _, v := range []string{"0.0.0", "1.0.0", "2.3.0", "3.0.0", "4.5.0", "5.5.0", "6.0.0"} {
+					if g, w := got.IsKnownVulnerable(shard, p, v), want.IsKnownVulnerable(shard, p, v); g != w {
+						t.Fatalf("trial %d round %d: %s@%s delta=%v rebuild=%v", trial, round, p, v, g, w)
+					}
+				}
+			}
+		}
 	}
-	if len(dataCompacted.secondaryBin) != 0 {
-		t.Error("secondaryBin should be empty after compaction")
+}
+
+// Replaying an already-applied delta must change nothing, so the worker can
+// re-read an overlapping window of OSV's modified feed without harm.
+func TestDeltaIsIdempotent(t *testing.T) {
+	base := mustBuild(t, "npm", []ExtractedRange{
+		{Pkg: "p", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "ADV-1"},
+	})
+	ids := []string{"ADV-2"}
+	delta := []ExtractedRange{{Pkg: "p", Intro: "3.0.0", Fixed: "4.0.0", Kind: KindFixedExclusive, Adv: "ADV-2"}}
+	once := roundTrip(t, mustApply(t, base, ids, delta, 1000))
+	twice := roundTrip(t, mustApply(t, once, ids, delta, 1000))
+	a, b := buildEngineFromShardData(t, "npm", once), buildEngineFromShardData(t, "npm", twice)
+	for _, v := range []string{"0.5.0", "1.5.0", "2.5.0", "3.5.0", "4.5.0"} {
+		if a.IsKnownVulnerable("npm", "p", v) != b.IsKnownVulnerable("npm", "p", v) {
+			t.Errorf("p@%s differs after replaying the same delta", v)
+		}
 	}
 }

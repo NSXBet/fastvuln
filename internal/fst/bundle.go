@@ -14,15 +14,26 @@ import (
 	"time"
 )
 
-const BundleFormatVersion = 2
+// BundleFormatVersion 3: advisories.dict is sized by ShardMeta.AdvisoryDictSize.
+// v2 sized it by AdvisoryCount, which diverges from the dictionary after the
+// first compaction and corrupts advisory identity, so v2 bundles are refused
+// rather than read — rebuild them with build-full.
+const BundleFormatVersion = 3
 
 // Manifest is the JSON sidecar that catalogs the bundle.
 type Manifest struct {
-	FormatVersion int                  `json:"format_version"`
-	BuiltAt       time.Time            `json:"built_at"`
-	Cursor        time.Time            `json:"cursor"`
-	Shards        []string             `json:"shards"`
-	ShardMeta     map[string]ShardMeta `json:"shard_meta"`
+	FormatVersion int       `json:"format_version"`
+	BuiltAt       time.Time `json:"built_at"`
+	// Cursor is the oldest of Cursors, kept for display and logs.
+	Cursor time.Time `json:"cursor"`
+	// Cursors holds, per shard, the newest OSV `modified` timestamp already
+	// reflected in the index. The delta worker replays each shard's modified
+	// feed strictly after its own cursor. Per shard because OSV exports each
+	// ecosystem independently: a single cursor advanced by the busiest shard
+	// would skip rows a slower shard publishes later.
+	Cursors   map[string]time.Time `json:"cursors"`
+	Shards    []string             `json:"shards"`
+	ShardMeta map[string]ShardMeta `json:"shard_meta"`
 }
 
 // ShardMeta describes one shard's per-file invariants.
@@ -33,11 +44,21 @@ type ShardMeta struct {
 	RangeCount           int     `json:"range_count"`
 	PkgCount             int     `json:"pkg_count"`
 	UniqueVersions       int     `json:"unique_versions"`
-	FSTSha256            string  `json:"fst_sha256"`
-	FSTSizeBytes         int     `json:"fst_size_bytes"`
-	RangesBlobSha256     string  `json:"ranges_blob_sha256"`
-	RangesBlobSizeBytes  int     `json:"ranges_blob_size_bytes"`
-	SecondaryDirtyPkgs   int     `json:"secondary_dirty_pkgs"`
+	// AdvisoryDictSize is the number of entries in advisories.dict — the
+	// advisories that contributed at least one range. It is NOT AdvisoryCount
+	// (every advisory naming the shard, ranged or not), which compaction
+	// carries forward from the previous base.
+	AdvisoryDictSize    int    `json:"advisory_dict_size"`
+	FSTSha256           string `json:"fst_sha256"`
+	FSTSizeBytes        int    `json:"fst_size_bytes"`
+	RangesBlobSha256    string `json:"ranges_blob_sha256"`
+	RangesBlobSizeBytes int    `json:"ranges_blob_size_bytes"`
+	// Every file of a shard is checksummed: a corrupted versions.dict or
+	// secondary.bin decodes fine and silently changes which versions match.
+	VersionsDictSha256   string `json:"versions_dict_sha256"`
+	AdvisoriesDictSha256 string `json:"advisories_dict_sha256"`
+	SecondarySha256      string `json:"secondary_sha256"`
+	SecondaryDirtyPkgs   int    `json:"secondary_dirty_pkgs"`
 }
 
 // shardData is the in-memory representation of one shard during pack/unpack.
@@ -71,9 +92,11 @@ func PackBundle(w io.Writer, manifest *Manifest, shards map[string]*shardData) e
 		fstSum := sha256.Sum256(s.fstBytes)
 		s.meta.FSTSha256 = hex.EncodeToString(fstSum[:])
 		s.meta.FSTSizeBytes = len(s.fstBytes)
-		rangesSum := sha256.Sum256(s.rangesBlob)
-		s.meta.RangesBlobSha256 = hex.EncodeToString(rangesSum[:])
+		s.meta.RangesBlobSha256 = sha256Hex(s.rangesBlob)
 		s.meta.RangesBlobSizeBytes = len(s.rangesBlob)
+		s.meta.VersionsDictSha256 = sha256Hex(s.versionsDict)
+		s.meta.AdvisoriesDictSha256 = sha256Hex(s.advisoriesDict)
+		s.meta.SecondarySha256 = sha256Hex(s.secondaryBin)
 		manifest.ShardMeta[name] = s.meta
 	}
 
@@ -148,18 +171,24 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 		if !ok {
 			return nil, nil, fmt.Errorf("bundle: shard %q: fst.bin missing", name)
 		}
-		meta := manifest.ShardMeta[name]
-		fstSum := sha256.Sum256(fstBytes)
-		if got := hex.EncodeToString(fstSum[:]); got != meta.FSTSha256 {
-			return nil, nil, fmt.Errorf("bundle: shard %q: fst sha256 mismatch (got %s want %s)", name, got, meta.FSTSha256)
+		meta, ok := manifest.ShardMeta[name]
+		if !ok {
+			return nil, nil, fmt.Errorf("bundle: shard %q has no shard_meta", name)
 		}
-		rangesBlob := files[name+"/ranges.bin"]
-		if rangesBlob != nil {
-			rangesSum := sha256.Sum256(rangesBlob)
-			if got := hex.EncodeToString(rangesSum[:]); got != meta.RangesBlobSha256 {
-				return nil, nil, fmt.Errorf("bundle: shard %q: ranges blob sha256 mismatch (got %s want %s)", name, got, meta.RangesBlobSha256)
+		// A missing file checks as empty, so a dropped ranges.bin or dictionary
+		// fails here instead of loading as a shard that matches nothing.
+		for _, c := range []struct{ file, want string }{
+			{"fst.bin", meta.FSTSha256},
+			{"ranges.bin", meta.RangesBlobSha256},
+			{"versions.dict", meta.VersionsDictSha256},
+			{"advisories.dict", meta.AdvisoriesDictSha256},
+			{"secondary.bin", meta.SecondarySha256},
+		} {
+			if got := sha256Hex(files[name+"/"+c.file]); got != c.want {
+				return nil, nil, fmt.Errorf("bundle: shard %q: %s sha256 mismatch (got %s want %s)", name, c.file, got, c.want)
 			}
 		}
+		rangesBlob := files[name+"/ranges.bin"]
 
 		sd := &shardData{
 			name:           name,
@@ -171,20 +200,16 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 			meta:           meta,
 		}
 
-		if len(sd.versionsDict) > 0 {
-			vd, err := decodeFrontCodedBinary(sd.versionsDict, meta.UniqueVersions, 8)
-			if err != nil {
-				return nil, nil, fmt.Errorf("bundle: shard %q: versions dict: %w", name, err)
-			}
-			sd.verDict = vd
+		vd, err := decodeFrontCodedBinary(sd.versionsDict, meta.UniqueVersions, 8)
+		if err != nil {
+			return nil, nil, fmt.Errorf("bundle: shard %q: versions dict: %w", name, err)
 		}
-		if len(sd.advisoriesDict) > 0 {
-			ad, err := decodeFrontCodedBinary(sd.advisoriesDict, meta.AdvisoryCount, 8)
-			if err != nil {
-				return nil, nil, fmt.Errorf("bundle: shard %q: advisories dict: %w", name, err)
-			}
-			sd.advDict = ad
+		sd.verDict = vd
+		ad, err := decodeFrontCodedBinary(sd.advisoriesDict, meta.AdvisoryDictSize, 8)
+		if err != nil {
+			return nil, nil, fmt.Errorf("bundle: shard %q: advisories dict: %w", name, err)
 		}
+		sd.advDict = ad
 
 		shards[name] = sd
 	}
@@ -245,4 +270,24 @@ func decodeSecondaryRanges(b []byte) (map[string][]ExtractedRange, error) {
 		return nil, err
 	}
 	return m, nil
+}
+
+// SetCursor records shard's cursor and recomputes Cursor as the oldest one.
+func (m *Manifest) SetCursor(shard string, t time.Time) {
+	if m.Cursors == nil {
+		m.Cursors = map[string]time.Time{}
+	}
+	m.Cursors[shard] = t
+	first := true
+	for _, c := range m.Cursors {
+		if first || c.Before(m.Cursor) {
+			m.Cursor = c
+			first = false
+		}
+	}
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
 }

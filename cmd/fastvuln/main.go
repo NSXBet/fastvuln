@@ -161,8 +161,15 @@ func runBuildFull(args []string) {
 	fetcher := &osvfetch.HTTPFetcher{BaseURL: *baseURL}
 	results := make([]*fst.BuildShardResult, 0, len(shards))
 
-	for _, eco := range shards {
+	for i, eco := range shards {
 		eco = strings.TrimSpace(eco)
+		shards[i] = eco
+		// A shard without a version comparator would load fine and answer
+		// "not vulnerable" to every query; refuse to build it.
+		if !fst.SupportedShard(eco) {
+			slog.Error("no version comparator for ecosystem", "shard", eco)
+			os.Exit(1)
+		}
 		slog.Info("fetching zip", "shard", eco)
 		zipBytes, err := fetcher.FetchAllZip(ctx, eco)
 		if err != nil {
@@ -183,8 +190,14 @@ func runBuildFull(args []string) {
 
 	manifest := &fst.Manifest{
 		BuiltAt: time.Now(),
-		Cursor:  time.Now(),
 		Shards:  shards,
+	}
+	// Resume the modified feed from the newest record actually in each dump,
+	// not from "now": anything OSV changed between exporting all.zip and this
+	// run finishing is newer than that, so the next delta picks it up instead
+	// of skipping it until the next full build.
+	for _, r := range results {
+		manifest.SetCursor(r.Shard, r.Cursor)
 	}
 
 	f, err := os.Create(*out)
@@ -201,7 +214,7 @@ func runBuildFull(args []string) {
 
 	summary.AnyChanges = true
 	summary.BundlePath = *out
-	summary.CursorAfter = manifest.Cursor.Format(time.RFC3339)
+	summary.CursorAfter = manifest.Cursor.Format(time.RFC3339Nano)
 	slog.Info("bundle written", "out", *out, "shards", len(results))
 	for name, meta := range manifest.ShardMeta {
 		summary.Shards = append(summary.Shards, shardSummary{
@@ -225,7 +238,7 @@ func runBuildFull(args []string) {
 
 func runApplyDelta(args []string) {
 	fs := flag.NewFlagSet("apply-delta", flag.ExitOnError)
-	ecosystems := fs.String("ecosystems", "npm", "comma-separated ecosystem list")
+	ecosystems := fs.String("ecosystems", "", "comma-separated ecosystem list; empty = every shard in the bundle (any other value must still name them all)")
 	in := fs.String("in", "", "input bundle path (required)")
 	out := fs.String("out", "bundle.tar.gz", "output bundle path")
 	threshold := fs.Int("compaction-threshold", fst.DefaultCompactionThreshold, "dirty pkg compaction threshold")
@@ -240,7 +253,6 @@ func runApplyDelta(args []string) {
 	}
 
 	ctx := context.Background()
-	shards := strings.Split(*ecosystems, ",")
 	summary := &runSummary{Operation: "apply-delta", StartedAt: time.Now()}
 	defer func() {
 		summary.FinishedAt = time.Now()
@@ -260,8 +272,25 @@ func runApplyDelta(args []string) {
 		os.Exit(1)
 	}
 
-	cursor := manifest.Cursor.Format(time.RFC3339)
-	summary.CursorBefore = cursor
+	// Every shard in the bundle gets its delta. A shard skipped here keeps its
+	// old cursor and ranges while the bundle is republished as current — it
+	// silently stops seeing new advisories — so a list that leaves one out is
+	// refused rather than honoured.
+	shards := manifest.Shards
+	if *ecosystems != "" {
+		listed := map[string]bool{}
+		for _, eco := range strings.Split(*ecosystems, ",") {
+			listed[strings.TrimSpace(eco)] = true
+		}
+		for _, sh := range manifest.Shards {
+			if !listed[sh] {
+				slog.Error("--ecosystems leaves a bundle shard without updates", "shard", sh, "bundle_shards", manifest.Shards)
+				os.Exit(1)
+			}
+		}
+	}
+
+	summary.CursorBefore = manifest.Cursor.Format(time.RFC3339Nano)
 	fetcher := &osvfetch.HTTPFetcher{BaseURL: *baseURL}
 	source := &osvhttp.Source{BaseURL: *baseURL}
 
@@ -271,18 +300,27 @@ func runApplyDelta(args []string) {
 		byName[r.Shard] = i
 	}
 
-	newCursor := cursor
+	// Any failure below exits before the bundle is written, so the cursor in
+	// the published bundle never moves past an advisory that wasn't applied.
+	// Skipping one and advancing anyway would lose it until the next full.
 	for _, eco := range shards {
 		eco = strings.TrimSpace(eco)
+		idx, ok := byName[eco]
+		if !ok {
+			slog.Error("shard not found in bundle", "shard", eco)
+			os.Exit(1)
+		}
+		cursor, ok := manifest.Cursors[eco]
+		if !ok {
+			slog.Error("bundle has no cursor for shard", "shard", eco)
+			os.Exit(1)
+		}
 		slog.Info("fetching delta", "shard", eco, "cursor", cursor)
-		ids, newestCursor, err := source.Delta(ctx, eco, cursor)
+		ids, newest, err := source.Delta(ctx, eco, cursor)
 		if err != nil {
 			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
 			slog.Error("delta fetch failed", "shard", eco, "err", err)
 			os.Exit(1)
-		}
-		if newestCursor != "" && newestCursor > newCursor {
-			newCursor = newestCursor
 		}
 		if len(ids) == 0 {
 			slog.Info("no delta", "shard", eco)
@@ -295,29 +333,25 @@ func runApplyDelta(args []string) {
 		for _, id := range ids {
 			body, err := fetcher.FetchRecord(ctx, eco, id)
 			if err != nil {
-				slog.Warn("fetch record failed", "shard", eco, "id", id, "err", err)
-				continue
+				slog.Error("fetch record failed", "shard", eco, "id", id, "err", err)
+				os.Exit(1)
 			}
 			var rec fst.OSVRecord
 			if err := json.Unmarshal(body, &rec); err != nil {
-				slog.Warn("parse record failed", "shard", eco, "id", id, "err", err)
-				continue
+				slog.Error("parse record failed", "shard", eco, "id", id, "err", err)
+				os.Exit(1)
 			}
 			modified = append(modified, fst.ExtractRangesFromRecord(eco, &rec)...)
 		}
 
-		idx, ok := byName[eco]
-		if !ok {
-			slog.Error("shard not found in bundle", "shard", eco)
-			os.Exit(1)
-		}
-		updated, err := fst.ApplyDeltaToResult(results[idx], modified, *threshold)
+		updated, err := fst.ApplyDeltaToResult(results[idx], ids, modified, *threshold)
 		if err != nil {
 			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
 			slog.Error("apply delta failed", "shard", eco, "err", err)
 			os.Exit(1)
 		}
 		results[idx] = updated
+		manifest.SetCursor(eco, newest)
 		summary.Shards = append(summary.Shards, shardSummary{
 			Name:             eco,
 			DeltaAdvisoryIDs: len(ids),
@@ -327,15 +361,7 @@ func runApplyDelta(args []string) {
 		summary.AnyChanges = true
 		slog.Info("delta applied", "shard", eco, "modified_ranges", len(modified))
 	}
-
-	// Parse and update cursor.
-	if newCursor != cursor {
-		t, err := time.Parse(time.RFC3339, newCursor)
-		if err == nil {
-			manifest.Cursor = t
-		}
-	}
-	summary.CursorAfter = manifest.Cursor.Format(time.RFC3339)
+	summary.CursorAfter = manifest.Cursor.Format(time.RFC3339Nano)
 
 	// If nothing changed, skip the output bundle entirely. The workflow uses
 	// this absence as the signal to skip the artifact upload.

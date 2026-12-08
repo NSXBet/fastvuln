@@ -1,9 +1,6 @@
 name: build-delta
 on:
   workflow_dispatch:
-    inputs:
-      ecosystems:
-        default: npm
   schedule:
     # Every 10 minutes. GH Actions scheduled crons drift 5-15 min in practice,
     # so the *effective* cadence is roughly 10-25 min — fine for OSV.
@@ -41,8 +38,10 @@ jobs:
 
       - name: Apply delta
         run: |
+          # No --ecosystems: every shard the bundle carries gets its delta. The
+          # shard set is decided by build-full; a delta that updated only some
+          # of them would leave the rest silently stale.
           go run ./cmd/fastvuln apply-delta \
-            --ecosystems=${{ inputs.ecosystems || 'npm' }} \
             --in=./inbound/bundle.tar.gz \
             --out=bundle.tar.gz \
             --summary=summary.json \

@@ -26,10 +26,20 @@ query → secondary (mutable, dirty pkgs since last compaction)
 - **Base**: immutable vellum FST + ranges blob. Rebuilt by the weekly full
   workflow.
 - **Secondary**: in-memory mutable structure, holds the full range list for
-  any pkg that changed since the last compaction.
+  any pkg that changed since the last compaction. A present row is
+  authoritative and masks the base.
+- **Unit of change is the advisory.** A delta names the advisories that
+  changed and carries their current ranges. For each named advisory its old
+  ranges are dropped from every pkg that held them and its new ranges added;
+  every other advisory's ranges on those pkgs are kept. (Replacing the whole
+  pkg list with only the delta's ranges — the original POC behaviour — erased
+  every other advisory of a pkg the moment one of them changed: a false
+  negative.) The operation is idempotent, so replaying an overlapping window
+  of the modified feed is safe.
 - **Compaction trigger**: ≥ 2 000 dirty pkgs (≈ 1% of npm pkg count).
-- **Tombstones**: ignored in the POC; the weekly full rebuild handles state
-  drift.
+- **Tombstones**: an advisory named with no ranges (withdrawn, or no longer
+  affecting the shard) is removed from every pkg it covered; a pkg left with
+  no ranges keeps an empty secondary row that masks the base.
 
 ### Secondary structure: `map[string]struct{}`
 

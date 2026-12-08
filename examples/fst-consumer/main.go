@@ -39,8 +39,13 @@ func main() {
 		{"lodash", "4.17.21"},
 		{"definitely-not-a-real-pkg-xyz123", "1.0.0"},
 	}
+	// Check, not IsKnownVulnerable: a gate must treat VerdictUnknown (no
+	// snapshot, unparseable version, …) as a failure, not as clean.
 	for _, c := range cases {
-		vuln := engine.IsKnownVulnerable("npm", c.pkg, c.version)
-		fmt.Printf("%-44s @ %-12s vulnerable=%v\n", c.pkg, c.version, vuln)
+		verdict := engine.Check("npm", c.pkg, c.version)
+		fmt.Printf("%-44s @ %-12s %v\n", c.pkg, c.version, verdict)
+	}
+	if info, ok := engine.Snapshot(); ok {
+		fmt.Printf("snapshot: npm cursor %s, loaded %s\n", info.Cursors["npm"].Format(time.RFC3339), info.LoadedAt.Format(time.RFC3339))
 	}
 }
