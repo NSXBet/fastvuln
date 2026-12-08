@@ -9,6 +9,7 @@ import (
 
 	"github.com/NSXBet/fastvuln"
 	"github.com/NSXBet/fastvuln/internal/fixture"
+	"github.com/NSXBet/fastvuln/internal/schematest"
 	"github.com/NSXBet/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/vulndb"
 )
@@ -39,6 +40,7 @@ func TestCheckCommand(t *testing.T) {
 		t.Fatalf("exit %d, stderr %s", code, errOut.String())
 	}
 	var rep fastvuln.Report
+	schematest.CheckOutput(t, out.Bytes())
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
 		t.Fatalf("output is not JSON: %v\n%s", err, out.String())
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/NSXBet/fastvuln"
 	"github.com/NSXBet/fastvuln/internal/fixture"
+	"github.com/NSXBet/fastvuln/internal/schematest"
 	"github.com/NSXBet/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/vulndb"
 )
@@ -65,6 +66,7 @@ func TestCheckGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	schematest.CheckOutput(t, got)
 	golden := filepath.Join("testdata", "check-output.golden.json")
 	if *updateGolden {
 		if err := os.WriteFile(golden, append(got, '\n'), 0o644); err != nil {
@@ -112,6 +114,11 @@ func TestCheckExitCodes(t *testing.T) {
 			if code := rep.ExitCode(); code != tc.want || rep.Database.Status != tc.status {
 				t.Fatalf("exit %d status %s, want %d %s", code, rep.Database.Status, tc.want, tc.status)
 			}
+			b, err := json.Marshal(rep)
+			if err != nil {
+				t.Fatal(err)
+			}
+			schematest.CheckOutput(t, b)
 			if tc.verified == nil {
 				for _, r := range rep.Results {
 					if r.Verdict != "unknown" || r.Reason != fastvuln.ReasonNoDatabase {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln"
+	"github.com/NSXBet/fastvuln/internal/schematest"
 )
 
 const scanFixtures = "../../lockfile/testdata/tree"
@@ -44,6 +45,7 @@ func TestScanCommand(t *testing.T) {
 	if code := scan([]string{"--cache-dir", root, "--json", scanFixtures}, &out, &errOut); code != fastvuln.ExitFindings {
 		t.Fatalf("json exit %d", code)
 	}
+	schematest.CheckOutput(t, out.Bytes())
 	var rep fastvuln.Report
 	if err := json.Unmarshal(out.Bytes(), &rep); err != nil || rep.SchemaVersion != 1 || rep.Summary.Queries != 4 {
 		t.Fatalf("json report %+v %v", rep.Summary, err)
