@@ -1,7 +1,8 @@
 # Deployment
 
 How bundles are built, published and consumed. The design is recorded in
-[ADR-0010](adr/0010-s3-distribution.md) (S3), [ADR-0009](adr/0009-full-plus-deltas.md)
+[ADR-0010](adr/0010-s3-distribution.md) (S3), [ADR-0011](adr/0011-oci-registry-distribution.md)
+(OCI registry / GHCR), [ADR-0009](adr/0009-full-plus-deltas.md)
 (full + deltas) and [ADR-0004](adr/0004-lsm-incremental.md) (the delta layer).
 
 ## Shape
@@ -19,19 +20,24 @@ How bundles are built, published and consumed. The design is recorded in
                       ▼  conditional (If-Match) and refuses an older cursor
       s3://<bucket>/<prefix>/bundles/<sha256>.tar        (immutable)
       s3://<bucket>/<prefix>/current.json                (pointer)
+   or ghcr.io/<owner>/<name>:current → manifest: config = pointer,
+                                       layer = bundle (immutable blob)
                       ▲
                       │  conditional GET of current.json per refresh (304 = nothing);
                       │  bundle downloaded only when the pointer changes; sha256 checked
 ┌──────────────────────────────────────────────┐
-│ consumer pod: fst.Open(…, &s3store.Source{…}) │
+│ consumer: fst.Open(…, &bundlestore.Source{…}) │
 │  Check() → vulnerable / not_vulnerable / unknown
 │  Snapshot() → Cursors, CheckedAt, VerifiedAt  │
 └──────────────────────────────────────────────┘
 ```
 
-Without the `FASTVULN_S3_BUCKET` repo variable the workflows fall back to the
-POC path: the bundle is a GH Actions artifact and build-delta continues from
-the newest one.
+The workflows publish to S3 when the `FASTVULN_S3_BUCKET` repo variable
+exists, else to the OCI registry stream named by `FASTVULN_OCI_REPO`, else
+they fall back to the POC path: the bundle is a GH Actions artifact and
+build-delta continues from the newest one. On a registry the pointer write is
+not atomic (no `If-Match` on a tag): the tag is re-read just before the write,
+and the concurrency group keeps two publishers apart (ADR-0011).
 
 ## What protects a consumer from a bad bundle
 
@@ -50,7 +56,12 @@ the newest one.
 ## Consumer checklist
 
 ```go
-src := &s3store.Source{Store: &s3store.Store{API: s3.NewFromConfig(awsCfg), Bucket: bucket, Prefix: "fastvuln/v3"}}
+// S3 (ADR-0010)
+src := &bundlestore.Source{Store: s3store.New(s3.NewFromConfig(awsCfg), bucket, "fastvuln/v3")}
+// or a public OCI stream (ADR-0011), read anonymously
+be, err := ocistore.Parse("ghcr.io/nsxbet/fastvuln-bundle:current")
+src := &bundlestore.Source{Store: ocistore.New(be)}
+
 engine, err := fst.Open(ctx, fst.Config{Shards: shards, RefreshInterval: time.Minute}, src)
 ```
 
@@ -58,11 +69,22 @@ engine, err := fst.Open(ctx, fst.Config{Shards: shards, RefreshInterval: time.Mi
   fall back to another source).
 - Alert on `now - Snapshot().VerifiedAt` (the publisher's freshness; budget
   ≈ 30 min given the 10-minute cron and its drift) and on
-  `now - Snapshot().CheckedAt` (this pod's ability to reach S3).
+  `now - Snapshot().CheckedAt` (this pod's ability to reach the store).
 - `fst.Open` fails when there is no bundle yet; don't make it block startup if
   the caller has another source to fall back to.
 
 ## Infrastructure (outside this repo)
+
+OCI registry stream (GHCR):
+
+- Repo variable `FASTVULN_OCI_REPO`, e.g. `ghcr.io/nsxbet/fastvuln-bundle:current`
+  (lowercase). The workflows push with `GITHUB_TOKEN` (`packages: write`).
+- GHCR creates the package private on the first push; make it public in its
+  package settings for anonymous consumers.
+- Prune untagged package versions (one per publish and per no-op run) with a
+  scheduled job; keep the tagged one.
+
+S3 stream:
 
 - A bucket with versioning on. No age-based lifecycle rule on `bundles/` (see
   ADR-0010); prune with a job that keeps the live key.
@@ -81,17 +103,21 @@ engine, err := fst.Open(ctx, fst.Config{Shards: shards, RefreshInterval: time.Mi
 
 ## Testing it locally
 
-Any S3 API works (`--endpoint` switches to path-style addressing):
+Any S3 API works (`--endpoint` switches to path-style addressing), and any
+OCI registry (an `http://` reference means plain HTTP):
 
 ```bash
 docker run -d -p 4566:4566 -e SERVICES=s3 localstack/localstack:4.13.0
 export AWS_ACCESS_KEY_ID=test AWS_SECRET_ACCESS_KEY=test
 export FASTVULN_S3_ENDPOINT=http://127.0.0.1:4566 FASTVULN_S3_BUCKET=fastvuln-it
 export FASTVULN_S3_ACCESS_KEY=test FASTVULN_S3_SECRET_KEY=test
-go test -count=1 -run Integration -v ./internal/s3store/ ./cmd/fastvuln/
+docker run -d -p 5000:5000 registry:3.0.0
+export FASTVULN_OCI_TEST_REGISTRY=http://127.0.0.1:5000
+go test -count=1 -run Integration -v ./internal/s3store/ ./internal/ocistore/ ./cmd/fastvuln/
 ```
 
-The same tests run in CI (`s3-integration` job) and pass against MinIO too.
+The same tests run in CI (`store-integration` job); the S3 ones pass against
+MinIO too.
 
 ## Cost envelope
 
@@ -101,5 +127,5 @@ Measured `fst_ranges` numbers (see [`benchmarks.md`](benchmarks.md)):
 |---|---|---|
 | build-full, npm | ~220 MB OSV zip (measured 2026-10-29) + bundle upload | not measured (the zip is held in memory) |
 | build-delta, steady state | modified_id.csv (8.3 MB for npm, 2026-10-29) + changed records | not measured |
-| Pod, per refresh | one conditional GET of a ~1 KB pointer | — |
+| Pod, per refresh | one conditional GET of a ~1 KB pointer (S3) or one HEAD of the tag (OCI) | — |
 | Pod, per bundle change | the bundle (npm ≈ 6 MB; npm+PyPI+Go ≈ 13 MB) | npm ≈ 8.5 MB heap |

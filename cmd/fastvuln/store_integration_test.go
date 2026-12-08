@@ -14,28 +14,51 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/NSXBet/fastvuln/internal/bundlestore"
 	"github.com/NSXBet/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/internal/s3store"
 )
 
-// The workflows' exact command sequence against a real S3 API (MinIO in CI):
-// build-full → publish; fetch → apply-delta → publish; a no-op run → verified;
-// drift; and an engine reading it all through s3store.Source. Runs only when
-// FASTVULN_S3_ENDPOINT is set (credentials via the usual AWS_* variables).
+// The workflows' exact command sequence against a real S3 API (LocalStack in
+// CI): build-full → publish; fetch → apply-delta → publish; a no-op run →
+// verified; drift; and an engine reading it all through bundlestore.Source.
+// Runs only when FASTVULN_S3_ENDPOINT is set (credentials via the usual AWS_*
+// variables).
 func TestIntegrationS3Pipeline(t *testing.T) {
 	endpoint := os.Getenv("FASTVULN_S3_ENDPOINT")
 	bucket := os.Getenv("FASTVULN_S3_BUCKET")
 	if endpoint == "" || bucket == "" {
 		t.Skip("FASTVULN_S3_ENDPOINT / FASTVULN_S3_BUCKET not set")
 	}
+	t.Setenv("FASTVULN_OCI_REPO", "")
 	prefix := "pipeline-it/" + time.Now().Format("20060102T150405.000000000")
 	t.Setenv("FASTVULN_S3_PREFIX", prefix)
 	ctx := context.Background()
-	sf := s3Flags{bucket: &bucket, prefix: &prefix, endpoint: &endpoint, region: aws.String("us-east-1")}
+	empty := ""
+	sf := storeFlags{oci: &empty, ociSource: &empty, bucket: &bucket, prefix: &prefix, endpoint: &endpoint, region: aws.String("us-east-1")}
 	st := sf.store(ctx)
-	if _, err := st.API.(*s3.Client).CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &bucket}); err != nil {
+	if _, err := st.Backend.(*s3store.Backend).API.(*s3.Client).CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &bucket}); err != nil {
 		t.Logf("create bucket (may exist): %v", err)
 	}
+	pipeline(t, st)
+}
+
+// The same sequence against a real OCI registry (registry:3 in CI). Runs only
+// when FASTVULN_OCI_TEST_REGISTRY is set, e.g. http://127.0.0.1:5000.
+func TestIntegrationOCIPipeline(t *testing.T) {
+	registry := os.Getenv("FASTVULN_OCI_TEST_REGISTRY")
+	if registry == "" {
+		t.Skip("FASTVULN_OCI_TEST_REGISTRY not set")
+	}
+	ref := strings.TrimSuffix(registry, "/") + "/pipeline-it/" + time.Now().Format("20060102t150405.000000000") + ":current"
+	t.Setenv("FASTVULN_OCI_REPO", ref)
+	empty := ""
+	sf := storeFlags{oci: &ref, ociSource: &empty}
+	pipeline(t, sf.store(context.Background()))
+}
+
+func pipeline(t *testing.T, st *bundlestore.Store) {
+	ctx := context.Background()
 
 	osv := &fakeOSV{
 		zip:      zipWith(t, map[string]string{"GHSA-old.json": advOld}),
@@ -52,7 +75,7 @@ func TestIntegrationS3Pipeline(t *testing.T) {
 	runPublish([]string{"--in=" + path("full.tar")})
 
 	// consumer comes up on the published bundle
-	src := &s3store.Source{Store: st}
+	src := &bundlestore.Source{Store: st}
 	e, err := fst.Open(ctx, fst.Config{Shards: []string{"npm"}, RefreshInterval: time.Hour}, src)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +129,7 @@ func TestIntegrationS3Pipeline(t *testing.T) {
 
 	// an old artifact cannot be published over the live chain
 	b, _ := os.ReadFile(path("full.tar"))
-	if _, err := st.Publish(ctx, b, s3store.PublishOptions{}); err == nil || !strings.Contains(err.Error(), "older") {
+	if _, err := st.Publish(ctx, b, bundlestore.PublishOptions{}); err == nil || !strings.Contains(err.Error(), "older") {
 		t.Fatalf("stale publish: err = %v, want a regression refusal", err)
 	}
 	// A bundle with a newer cursor that lost most of the live index (a full

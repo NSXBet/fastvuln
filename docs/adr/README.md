@@ -15,6 +15,7 @@ with a new one rather than rewriting it.
 | [0008](0008-gha-artifact-distribution.md) | GH Actions artifact (POC) → GH Releases (prod) | Production half superseded by ADR-0010 |
 | [0009](0009-full-plus-deltas.md) | Publish both full snapshots and deltas | Accepted |
 | [0010](0010-s3-distribution.md) | S3: content-addressed bundles behind a conditional pointer | Proposed |
+| [0011](0011-oci-registry-distribution.md) | OCI registry (GHCR) as the public bundle stream | Proposed |
 
 ## Template
 

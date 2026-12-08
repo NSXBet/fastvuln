@@ -14,21 +14,27 @@ import (
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 
+	"github.com/NSXBet/fastvuln/internal/bundlestore"
 	"github.com/NSXBet/fastvuln/internal/fst"
+	"github.com/NSXBet/fastvuln/internal/ocistore"
 	"github.com/NSXBet/fastvuln/internal/s3store"
 )
 
-// s3Flags are shared by publish / fetch / verified.
-type s3Flags struct {
+// storeFlags are shared by publish / fetch / verified. The stream is an OCI
+// registry tag when --oci is set, else an S3 prefix.
+type storeFlags struct {
+	oci, ociSource                   *string
 	bucket, prefix, endpoint, region *string
 }
 
-func addS3Flags(fs *flag.FlagSet) s3Flags {
-	return s3Flags{
-		bucket:   fs.String("bucket", os.Getenv("FASTVULN_S3_BUCKET"), "S3 bucket (default $FASTVULN_S3_BUCKET)"),
-		prefix:   fs.String("prefix", envOr("FASTVULN_S3_PREFIX", "fastvuln/v3"), "key prefix (default $FASTVULN_S3_PREFIX or fastvuln/v3)"),
-		endpoint: fs.String("endpoint", os.Getenv("FASTVULN_S3_ENDPOINT"), "S3-compatible endpoint, path-style (MinIO, LocalStack); empty = AWS"),
-		region:   fs.String("region", envOr("AWS_REGION", "us-east-1"), "AWS region"),
+func addStoreFlags(fs *flag.FlagSet) storeFlags {
+	return storeFlags{
+		oci:       fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "OCI registry stream, e.g. ghcr.io/owner/fastvuln-bundle:current (default $FASTVULN_OCI_REPO); credentials from $FASTVULN_OCI_USERNAME / $FASTVULN_OCI_PASSWORD"),
+		ociSource: fs.String("oci-source", os.Getenv("FASTVULN_OCI_SOURCE"), "repository URL written as the image's source annotation (links a GHCR package to its repo)"),
+		bucket:    fs.String("bucket", os.Getenv("FASTVULN_S3_BUCKET"), "S3 bucket (default $FASTVULN_S3_BUCKET)"),
+		prefix:    fs.String("prefix", envOr("FASTVULN_S3_PREFIX", "fastvuln/v3"), "key prefix (default $FASTVULN_S3_PREFIX or fastvuln/v3)"),
+		endpoint:  fs.String("endpoint", os.Getenv("FASTVULN_S3_ENDPOINT"), "S3-compatible endpoint, path-style (MinIO, LocalStack); empty = AWS"),
+		region:    fs.String("region", envOr("AWS_REGION", "us-east-1"), "AWS region"),
 	}
 }
 
@@ -39,11 +45,22 @@ func envOr(k, def string) string {
 	return def
 }
 
-// store builds the client from the default AWS credential chain: OIDC-assumed
-// role in GitHub Actions, IRSA in the cluster, env/profile locally.
-func (f s3Flags) store(ctx context.Context) *s3store.Store {
+// store opens the stream. An OCI stream authenticates with
+// $FASTVULN_OCI_USERNAME / $FASTVULN_OCI_PASSWORD, or anonymously. An S3
+// stream uses the default AWS credential chain: OIDC-assumed role in GitHub
+// Actions, IRSA in the cluster, env/profile locally.
+func (f storeFlags) store(ctx context.Context) *bundlestore.Store {
+	if *f.oci != "" {
+		b, err := ocistore.Parse(*f.oci)
+		if err != nil {
+			fail("%v", err)
+		}
+		b.Username, b.Password = os.Getenv("FASTVULN_OCI_USERNAME"), os.Getenv("FASTVULN_OCI_PASSWORD")
+		b.Source = *f.ociSource
+		return ocistore.New(b)
+	}
 	if *f.bucket == "" {
-		fail("--bucket (or $FASTVULN_S3_BUCKET) is required")
+		fail("set --oci (or $FASTVULN_OCI_REPO) or --bucket (or $FASTVULN_S3_BUCKET)")
 	}
 	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(*f.region))
 	if err != nil {
@@ -55,7 +72,7 @@ func (f s3Flags) store(ctx context.Context) *s3store.Store {
 			o.UsePathStyle = true
 		}
 	})
-	return &s3store.Store{API: client, Bucket: *f.bucket, Prefix: *f.prefix}
+	return s3store.New(client, *f.bucket, *f.prefix)
 }
 
 func fail(format string, args ...any) {
@@ -63,7 +80,7 @@ func fail(format string, args ...any) {
 	os.Exit(1)
 }
 
-func printPointer(p *s3store.Pointer) {
+func printPointer(p *bundlestore.Pointer) {
 	b, _ := json.MarshalIndent(p, "", "  ")
 	fmt.Println(string(b))
 }
@@ -82,7 +99,7 @@ func runPublish(args []string) {
 	in := fs.String("in", "bundle.tar.gz", "bundle to publish")
 	force := fs.Bool("force", false, "skip the regression and shrink checks (rollback)")
 	maxShrink := fs.Float64("max-shrink", 0.02, "refuse a bundle with more than this fraction fewer ranges or packages than the live one, per shard (1 = no limit)")
-	sf := addS3Flags(fs)
+	sf := addStoreFlags(fs)
 	_ = fs.Parse(args)
 
 	ctx := context.Background()
@@ -96,7 +113,7 @@ func runPublish(args []string) {
 			fail("publish: %v", err)
 		}
 	}
-	p, err := st.Publish(ctx, b, s3store.PublishOptions{Force: *force})
+	p, err := st.Publish(ctx, b, bundlestore.PublishOptions{Force: *force})
 	if err != nil {
 		fail("publish: %v", err)
 	}
@@ -108,7 +125,7 @@ func runPublish(args []string) {
 func runFetch(args []string) {
 	fs := flag.NewFlagSet("fetch", flag.ExitOnError)
 	out := fs.String("out", "bundle.tar.gz", "where to write the live bundle")
-	sf := addS3Flags(fs)
+	sf := addStoreFlags(fs)
 	_ = fs.Parse(args)
 
 	ctx := context.Background()
@@ -123,12 +140,12 @@ func runFetch(args []string) {
 }
 
 // verified records that a run checked OSV and found nothing to apply to the
-// bundle with --sha256, advancing current.json's verified_at — the freshness
+// bundle with --sha256, advancing the pointer's verified_at — the freshness
 // signal consumers alert on.
 func runVerified(args []string) {
 	fs := flag.NewFlagSet("verified", flag.ExitOnError)
 	sha := fs.String("sha256", "", "sha256 of the bundle the run started from (from fetch)")
-	sf := addS3Flags(fs)
+	sf := addStoreFlags(fs)
 	_ = fs.Parse(args)
 
 	if *sha == "" {
@@ -146,12 +163,12 @@ func runVerified(args []string) {
 // shard. No live bundle (first publish) or an unreadable one (older format)
 // passes: there is nothing trustworthy to compare with, and the cursor and
 // shard checks in Publish still apply.
-func checkShrinkAgainstLive(ctx context.Context, st *s3store.Store, candidate []byte, maxShrink float64) error {
+func checkShrinkAgainstLive(ctx context.Context, st *bundlestore.Store, candidate []byte, maxShrink float64) error {
 	if maxShrink >= 1 {
 		return nil
 	}
 	_, live, err := st.Download(ctx)
-	if errors.Is(err, s3store.ErrNoPointer) {
+	if errors.Is(err, bundlestore.ErrNoPointer) {
 		return nil
 	}
 	if err != nil {

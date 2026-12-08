@@ -28,13 +28,16 @@ jobs:
       - run: make bootstrap
       - run: make test
 
-  # The S3 store and the publish → fetch → delta → verified pipeline against a
-  # real S3 API (LocalStack's S3 emulation): the conditional-request error
-  # codes and 304 handling they depend on are the SDK's, not a fake's. MinIO
-  # passes the same tests but no longer ships a public image.
-  s3-integration:
+  # Both bundle stores and the publish → fetch → delta → verified pipeline
+  # against real servers: LocalStack's S3 emulation (the conditional-request
+  # error codes and 304 handling are the SDK's, not a fake's; MinIO passes the
+  # same tests but no longer ships a public image) and the CNCF distribution
+  # registry (status codes, digest headers and the upload flow of a real
+  # registry).
+  store-integration:
     runs-on: ubuntu-latest
     env:
+      FASTVULN_OCI_TEST_REGISTRY: http://127.0.0.1:5000
       FASTVULN_S3_ENDPOINT: http://127.0.0.1:4566
       FASTVULN_S3_BUCKET: fastvuln-it
       FASTVULN_S3_ACCESS_KEY: test
@@ -53,7 +56,12 @@ jobs:
             sleep 2
           done
           docker logs localstack; exit 1
-      - run: go test -count=1 -run Integration -v ./internal/s3store/ ./cmd/fastvuln/
+      - name: Start an OCI registry
+        run: |
+          docker run -d --name registry -p 5000:5000 registry:3.0.0
+          for _ in $(seq 1 30); do curl -sf http://127.0.0.1:5000/v2/ && exit 0; sleep 1; done
+          docker logs registry; exit 1
+      - run: go test -count=1 -run Integration -v ./internal/s3store/ ./internal/ocistore/ ./cmd/fastvuln/
 
   bench:
     runs-on: self-hosted-amd64
