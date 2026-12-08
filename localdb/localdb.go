@@ -5,8 +5,8 @@
 // Layout of a stream directory:
 //
 //	CURRENT                 name of the live data directory
-//	db-<sha>-<n>/           a bundle directory (fst.WriteBundleDir)
-//	db-<sha>-<n>/state.json where it came from and when it was last confirmed
+//	db-<sha>-<n>-<r>/       a bundle directory (fst.WriteBundleDir)
+//	db-…/state.json         where it came from and when it was last confirmed
 //
 // A sync writes a new data directory completely, then replaces CURRENT with a
 // rename, so a reader sees either the old database or the new one, never a
@@ -206,7 +206,9 @@ func (d *DB) Install(bundle []byte, st State, sha256 string) error {
 		short = short[:12]
 	}
 	retired, _ := d.current() // the live directory this install replaces, if any
-	final := filepath.Join(d.Dir, fmt.Sprintf("%s%s-%d", dataPrefix, short, d.now().UnixNano()))
+	// The temporary directory's random suffix keeps two installs of the
+	// same bundle at the same instant (two syncs racing) apart.
+	final := filepath.Join(d.Dir, fmt.Sprintf("%s%s-%d-%s", dataPrefix, short, d.now().UnixNano(), strings.TrimPrefix(filepath.Base(tmp), ".tmp-")))
 	if err := os.Rename(data, final); err != nil {
 		return fmt.Errorf("localdb: %w", err)
 	}

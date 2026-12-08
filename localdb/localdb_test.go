@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -293,5 +295,41 @@ func TestCurrentMustNameADataDir(t *testing.T) {
 	}
 	if _, err := db.State(); err == nil {
 		t.Fatal("followed a CURRENT outside the stream directory")
+	}
+}
+
+// Concurrent installs, of the same bundle and of different ones (two syncs
+// racing, the CLI and an editor plugin): every one succeeds and the live
+// database is one of them, complete.
+func TestConcurrentInstalls(t *testing.T) {
+	db, _ := newDB(t)
+	same, sameSha := testBundle(t, "same", t0)
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for i := range 16 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, sha := same, sameSha
+			if i%2 == 1 {
+				b, sha = testBundle(t, fmt.Sprintf("p%d", i), t0)
+			}
+			errs <- db.Install(b, State{Origin: "o"}, sha)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, _, err := db.Engine(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if err := db.Verify(); err != nil {
+		t.Fatal(err)
 	}
 }
