@@ -147,8 +147,9 @@ The secondary holds the full range list for any pkg that changed since the
 last full rebuild. On compaction (default: ≥ 2 000 dirty pkgs) a new base FST
 is built and the secondary is drained.
 
-Tombstones are ignored in the POC; the weekly full rebuild handles state
-drift.
+Tombstones: an advisory named in a delta with no ranges (withdrawn, or no
+longer affecting the shard) is removed from every pkg it covered; a pkg left
+with no ranges keeps an empty secondary row that masks the base (ADR-0004).
 
 ## 8. Repo layout
 

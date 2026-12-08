@@ -16,8 +16,8 @@ IsKnownVulnerable(shard, package, version) bool
   *ranges* with a per-ecosystem semver comparator — not just "has this name ever
   had an advisory?".
 - **Deterministic.** Zero false positives **and** zero false negatives within the
-  snapshot's cursor. A `false` is trustworthy enough to gate an install; a `true`
-  needs no second lookup.
+  snapshot's cursor. `Check` returning `VerdictNotVulnerable` is trustworthy
+  enough to gate an install; `VerdictVulnerable` needs no second lookup.
 - **100% advisory coverage**, including the ~92% of advisories that describe
   *ranges* rather than enumerating versions — and with **no package-registry
   dependency** (a version published after the build is still judged correctly).
