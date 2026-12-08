@@ -146,7 +146,7 @@ func runFetch(args []string) {
 func runVerified(args []string) {
 	fs := flag.NewFlagSet("verified", flag.ExitOnError)
 	sha := fs.String("sha256", "", "sha256 of the bundle the run started from (from fetch)")
-	every := fs.Duration("min-interval", time.Hour, "leave a pointer verified more recently than this untouched (each write is a new registry manifest); 0 renews every run")
+	every := fs.Duration("min-interval", 5*time.Minute, "leave a pointer verified more recently than this untouched (each write is a new registry manifest); 0 renews every run")
 	sf := addStoreFlags(fs)
 	_ = fs.Parse(args)
 

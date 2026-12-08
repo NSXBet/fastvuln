@@ -31,7 +31,7 @@ Two timestamps tell different stories:
 
 | Field | Set by | Stops moving when |
 |---|---|---|
-| `verified_at` | the publisher, when it confirms the live bundle is current (at most hourly) | the publisher stopped |
+| `verified_at` | the publisher, when it confirms the live bundle is current (every run, at most every 5 minutes) | the publisher stopped |
 | `checked_at` | your machine, when it last reached the stream | your machine cannot reach the stream |
 
 `--max-age` compares against `verified_at`, so a laptop that synced yesterday from a healthy publisher is fresh, and a CI runner that synced a minute ago from a stalled one is not.

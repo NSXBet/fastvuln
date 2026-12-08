@@ -14,7 +14,7 @@ order: 1
 | Workflow | When | What it does |
 |---|---|---|
 | `build-full` | daily, 03:00 UTC, and on demand | builds every shard from the OSV dumps, catches up with the change feed, compares with the live chain (drift), publishes |
-| `build-delta` | every 10 minutes | fetches the live bundle, applies the OSV changes since its cursor, publishes if anything changed, else renews `verified_at` (at most hourly) |
+| `build-delta` | every 10 minutes | fetches the live bundle, applies the OSV changes since its cursor, publishes if anything changed, else renews `verified_at` (at most every 5 minutes) |
 
 Both share the `fastvuln-publish` concurrency group, so only one writes at a time.
 

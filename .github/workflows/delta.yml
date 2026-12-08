@@ -133,4 +133,4 @@ jobs:
         env:
           FASTVULN_OCI_USERNAME: ${{ github.actor }}
           FASTVULN_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: ./fastvuln-build verified --sha256=${{ steps.live.outputs.sha256 }}
+        run: ./fastvuln-build verified --min-interval=5m --sha256=${{ steps.live.outputs.sha256 }}

@@ -37,7 +37,7 @@ With `--strict`, any unknown verdict and any skipped entry exits `2` (a finding 
 
 `check` and `scan` never touch the network: they read the database `fastvuln sync` last installed. Freshness is the age of `verified_at`, the last time the publisher confirmed the bundle is current, not when your machine downloaded it. (A database built locally with `sync --from-osv` stamps the time the build started.) The default `--max-age` is 48 hours, generous on purpose for laptops that go offline.
 
-Every new bundle stamps `verified_at`; on a quiet feed, when nothing changed, the publisher renews it once an hour. A gate should allow a few hours, not minutes:
+Every new bundle stamps `verified_at`; on a quiet feed, when nothing changed, every publisher run (every 10 minutes, later when GitHub's scheduler lags) renews it. A gate should allow a few hours, not minutes:
 
 ```sh
 fastvuln sync                      # at most one request an hour; --min-interval 0 always asks
@@ -105,7 +105,7 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 - Keep one writer per stream (the workflows share the `fastvuln-publish` concurrency group): an OCI tag write is not a conditional update.
 - Keep `--max-shrink` at its default (`0.02`): a delta or a full build that drops more than 2% of a shard's ranges is refused. `--force` skips that check and the cursor check; use it only for a deliberate rollback.
 - Dispatch `build-full` once before the 10-minute delta runs, and again after a bundle format change.
-- Alert when `verified_at` stops moving (it should advance at least hourly).
+- Alert when `verified_at` stops moving (it should advance every 10 to 25 minutes).
 
 ## 10. Know what is not checked
 

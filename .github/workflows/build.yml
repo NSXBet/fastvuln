@@ -33,7 +33,7 @@ env:
   FASTVULN_S3_PREFIX: ${{ vars.FASTVULN_S3_PREFIX || 'fastvuln/v3' }}
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
   # Which shards the bundle carries. Deltas update exactly these.
-  ECOSYSTEMS: ${{ vars.FASTVULN_ECOSYSTEMS || 'npm' }}
+  ECOSYSTEMS: ${{ vars.FASTVULN_ECOSYSTEMS || 'npm,PyPI,Go' }}
 
 jobs:
   build:

@@ -17,7 +17,7 @@ fastvuln scan --strict --max-age 4h .
 | Flag | Why |
 |---|---|
 | `--strict` | an unknown verdict or a skipped entry (a range in `requirements.txt`, an ecosystem fastvuln does not support) exits `2` instead of `0` |
-| `--max-age 4h` | the default 48 hours suits laptops; a gate wants a database the publisher confirmed recently. `verified_at` moves at least once an hour while the publisher is healthy, so leave a few hours of slack |
+| `--max-age 4h` | the default 48 hours suits laptops; a gate wants a database the publisher confirmed recently. `verified_at` moves every 10 to 25 minutes while the publisher is healthy, so leave a few hours of slack |
 | `--json` | keep the report as a build artifact; it follows the [JSON schema](reference.md#json-report) |
 
 ## GitHub Actions
