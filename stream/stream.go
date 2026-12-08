@@ -74,6 +74,9 @@ var (
 	ErrConcurrentPublish = errors.New("stream: current.json changed concurrently")
 	// ErrIntegrity: the downloaded bundle doesn't match its pointer.
 	ErrIntegrity = errors.New("stream: bundle does not match current.json")
+	// ErrBundleTooLarge means the pointer names a bundle bigger than
+	// Store.MaxBundleSize; nothing was downloaded.
+	ErrBundleTooLarge = errors.New("stream: bundle larger than Store.MaxBundleSize")
 	// ErrUnsupportedFormat means the stream's pointer is in a newer format
 	// than this build reads: update fastvuln.
 	ErrUnsupportedFormat = errors.New("stream: pointer format is newer than this build reads (update fastvuln)")
@@ -302,7 +305,7 @@ func (s *Store) getBundle(ctx context.Context, p *Pointer) ([]byte, error) {
 		limit = DefaultMaxBundleSize
 	}
 	if p.Size < 0 || p.Size > limit {
-		return nil, fmt.Errorf("%w: %s: pointer says %d bytes, limit %d (Store.MaxBundleSize)", ErrIntegrity, p.Key, p.Size, limit)
+		return nil, fmt.Errorf("%w: %s: pointer says %d bytes, limit %d", ErrBundleTooLarge, p.Key, p.Size, limit)
 	}
 	rc, err := s.Backend.GetBundle(ctx, p)
 	if err != nil {

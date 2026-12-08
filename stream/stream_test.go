@@ -179,14 +179,14 @@ func TestFetchRefusesOversizedBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	st.MaxBundleSize = p.Size - 1
-	if _, err := st.Fetch(ctx, p); !errors.Is(err, stream.ErrIntegrity) {
-		t.Fatalf("err = %v, want ErrIntegrity", err)
+	if _, err := st.Fetch(ctx, p); !errors.Is(err, stream.ErrBundleTooLarge) {
+		t.Fatalf("err = %v, want ErrBundleTooLarge", err)
 	}
 	huge := *p
 	huge.Size = stream.DefaultMaxBundleSize + 1
 	st.MaxBundleSize = 0
-	if _, err := st.Fetch(ctx, &huge); !errors.Is(err, stream.ErrIntegrity) {
-		t.Fatalf("default limit: err = %v, want ErrIntegrity", err)
+	if _, err := st.Fetch(ctx, &huge); !errors.Is(err, stream.ErrBundleTooLarge) {
+		t.Fatalf("default limit: err = %v, want ErrBundleTooLarge", err)
 	}
 }
 
