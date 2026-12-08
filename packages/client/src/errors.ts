@@ -14,8 +14,15 @@ export class BinaryNotFoundError extends FastvulnError {
 /** No local database: run sync first. Thrown by requireDatabase. */
 export class DatabaseMissingError extends FastvulnError {
   override name = "DatabaseMissingError";
-  constructor() {
-    super("fastvuln: no local vulnerability database; run `fastvuln sync`");
+  /** The ecosystems the database lacks; empty when there is no database at all. */
+  readonly ecosystems: string[];
+  constructor(ecosystems: string[] = []) {
+    super(
+      ecosystems.length === 0
+        ? "fastvuln: no local vulnerability database; run `fastvuln sync`"
+        : `fastvuln: the local database has no ${ecosystems.join(", ")} data; sync a database that includes ${ecosystems.length === 1 ? "it" : "them"}`,
+    );
+    this.ecosystems = ecosystems;
   }
 }
 

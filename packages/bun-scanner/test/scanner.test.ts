@@ -118,6 +118,14 @@ describe("scan", () => {
     expect(scan(packages, { runner: fake(missing, 2).runner })).rejects.toThrow("fastvuln sync");
   });
 
+  test("a database without npm stops the install", async () => {
+    const noNpm = report({
+      results: packages.map((p) => ({ ecosystem: "npm", name: p.name, version: p.version, verdict: "unknown", reason: "no_database" })),
+      summary: { queries: packages.length, vulnerable: 0, malware: 0, unknown: packages.length },
+    });
+    expect(scan(packages, { runner: fake(noNpm, 2).runner })).rejects.toThrow("no npm data");
+  });
+
   test("a stale database warns and still reports findings, or stops with failOnStale", async () => {
     const stale = report({ database: { status: "stale", age_seconds: 4 * 86400, max_age_seconds: 172800 } });
     const warnings: string[] = [];

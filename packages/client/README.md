@@ -17,7 +17,7 @@ const report = await fastvuln.check([
   { ecosystem: "PyPI", name: "django", version: "4.2.0" },
 ]);
 if (report) {
-  requireDatabase(report); // throws DatabaseMissingError; { failOnStale: true } also DatabaseStaleError
+  requireDatabase(report); // DatabaseMissingError: no database, or none for PyPI; { failOnStale: true } also DatabaseStaleError
   for (const r of report.results) {
     for (const f of r.findings ?? []) console.log(r.name, r.version, f.kind, f.severity, f.ids.join(", "));
   }
@@ -36,7 +36,7 @@ Every error extends `FastvulnError`.
 | `BinaryNotFoundError` | the binary cannot start |
 | `CommandError` | fastvuln exited without a report (bad input, sync failure); has `exitCode` and `stderr` |
 | `UnsupportedOutputError` | the report is from a newer schema, or not a report |
-| `DatabaseMissingError`, `DatabaseStaleError` | from `requireDatabase`, when the caller chooses to fail on them |
+| `DatabaseMissingError`, `DatabaseStaleError` | from `requireDatabase`: no database, one without a queried ecosystem (`ecosystems` names them), or (with `failOnStale`) a stale one |
 
 `check` and `scan` resolve with the report whatever it finds: vulnerable
 packages, unknown verdicts and a stale or missing database are all in the

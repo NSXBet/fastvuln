@@ -12,7 +12,7 @@ export const ExitCode = {
   Clean: 0,
   /** At least one vulnerable or malicious package. */
   Findings: 1,
-  /** No finding, but the database is missing or stale, a lockfile is unreadable, or (strict) a query is unknown or an entry skipped. */
+  /** No finding, but the database is missing, stale or lacks a queried ecosystem, a lockfile is unreadable, or (strict) a query is unknown or an entry skipped. */
   NoAnswer: 2,
 } as const;
 
@@ -155,6 +155,7 @@ export function parseReport(value: unknown): Report {
 export function exitCode(report: Report, strict = report.strict ?? false): number {
   if (report.summary.vulnerable > 0) return ExitCode.Findings;
   if (report.database.status !== "fresh") return ExitCode.NoAnswer;
+  if (report.results.some((r) => r.reason === "no_database")) return ExitCode.NoAnswer;
   const skipped = report.skipped ?? [];
   if (skipped.some((s) => s.reason === "unreadable")) return ExitCode.NoAnswer;
   if (strict && (report.summary.unknown > 0 || skipped.length > 0)) return ExitCode.NoAnswer;

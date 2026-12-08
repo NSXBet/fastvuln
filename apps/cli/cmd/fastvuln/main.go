@@ -27,11 +27,12 @@ commands:
   version   print the version
 
 exit codes of check and scan:
-  0  clean (an unknown verdict, e.g. an unsupported ecosystem, counts as clean
-     unless --strict)
+  0  clean (an unknown verdict, e.g. an ecosystem fastvuln does not support,
+     counts as clean unless --strict)
   1  a vulnerable or malicious package
-  2  no answer: no database, a stale one, an unreadable lockfile, or under
-     --strict an unknown verdict or a skipped entry
+  2  no answer: no database, a stale one, one without a queried ecosystem, an
+     unreadable lockfile, or under --strict an unknown verdict or a skipped
+     entry
 flags go before the arguments.
 `
 

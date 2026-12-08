@@ -103,6 +103,7 @@ func TestCheckExitCodes(t *testing.T) {
 		{"stale, finding still reported", &stale, vuln, false, fastvuln.ExitFindings, localdb.Stale},
 		{"missing", nil, clean, false, fastvuln.ExitNoAnswer, localdb.Missing},
 		{"unknown tolerated", &fresh, unknown, false, fastvuln.ExitClean, localdb.Fresh},
+		{"ecosystem not in the database", &fresh, append(append([]fastvuln.Query(nil), clean...), fastvuln.Query{Ecosystem: "PyPI", Name: "flask", Version: "2.0.0"}), false, fastvuln.ExitNoAnswer, localdb.Fresh},
 		{"unknown under strict", &fresh, unknown, true, fastvuln.ExitNoAnswer, localdb.Fresh},
 		{"finding beats strict", &fresh, append(append([]fastvuln.Query(nil), unknown...), vuln...), true, fastvuln.ExitFindings, localdb.Fresh},
 	} {

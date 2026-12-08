@@ -110,6 +110,8 @@ export interface DatabaseState {
 /** Turns the database status of a report into errors, for callers that must not answer from a missing or stale database. */
 export function requireDatabase(report: Report, opts: { failOnStale?: boolean } = {}): void {
   if (report.database.status === "missing") throw new DatabaseMissingError();
+  const lacking = [...new Set(report.results.filter((r) => r.reason === "no_database").map((r) => r.ecosystem))];
+  if (lacking.length > 0) throw new DatabaseMissingError(lacking.sort());
   if (report.database.status === "stale" && opts.failOnStale) throw new DatabaseStaleError(report.database.age_seconds);
 }
 

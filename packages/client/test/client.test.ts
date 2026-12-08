@@ -36,7 +36,9 @@ function recorder(stdout: string, code = 0, stderr = "") {
 
 describe("parseReport", () => {
   test("skipped: validated, and counted by exitCode like fastvuln", () => {
-    const clean = { ...(golden as Report), summary: { ...(golden as Report).summary, vulnerable: 0 } };
+    const g = golden as Report;
+    // Clean: no finding, and every ecosystem in the database (no no_database result).
+    const clean = { ...g, results: g.results.filter((r) => r.reason !== "no_database"), summary: { ...g.summary, vulnerable: 0 } };
     expect(() => parseReport({ ...clean, skipped: [{ source: "a" }] })).toThrow(UnsupportedOutputError);
     const pinned = parseReport({ ...clean, skipped: [{ source: "r.txt", entry: "flask>=2.0", reason: "not_pinned" }] });
     expect(exitCode(pinned)).toBe(ExitCode.Clean);
@@ -79,11 +81,14 @@ describe("parseReport", () => {
 
 test("exitCode follows fastvuln: findings win, then freshness, then strict", () => {
   const r = parseReport(structuredClone(golden));
-  const clean = { ...r, summary: { ...r.summary, vulnerable: 0 } };
+  const clean = { ...r, results: r.results.filter((x) => x.reason !== "no_database"), summary: { ...r.summary, vulnerable: 0 } };
   expect(exitCode(clean)).toBe(ExitCode.Clean);
   expect(exitCode({ ...clean, summary: { ...clean.summary, unknown: 1 } }, true)).toBe(ExitCode.NoAnswer);
   expect(exitCode({ ...clean, strict: true, summary: { ...clean.summary, unknown: 1 } })).toBe(ExitCode.NoAnswer);
   expect(exitCode({ ...clean, summary: { ...clean.summary, unknown: 1 } })).toBe(ExitCode.Clean);
+  // An ecosystem the database does not hold was never looked at: no answer, strict or not.
+  const noDb = { ecosystem: "PyPI", name: "flask", version: "2.0.0", verdict: "unknown" as const, reason: "no_database" as const };
+  expect(exitCode({ ...clean, results: [...clean.results, noDb], summary: { ...clean.summary, unknown: 1 } })).toBe(ExitCode.NoAnswer);
   expect(exitCode({ ...clean, database: { ...clean.database, status: "stale" } })).toBe(ExitCode.NoAnswer);
   expect(exitCode({ ...r, database: { ...r.database, status: "stale" } })).toBe(ExitCode.Findings);
 });
@@ -137,10 +142,13 @@ describe("Client", () => {
 
 test("requireDatabase", () => {
   const r = parseReport(structuredClone(golden));
-  expect(() => requireDatabase(r)).not.toThrow();
+  // The golden report queries PyPI against an npm-only database.
+  expect(() => requireDatabase(r)).toThrow(/no PyPI data/);
+  const npmOnly: Report = { ...r, results: r.results.filter((x) => x.reason !== "no_database") };
+  expect(() => requireDatabase(npmOnly)).not.toThrow();
   const missing: Report = { ...r, database: { status: "missing", max_age_seconds: 1 } };
   expect(() => requireDatabase(missing)).toThrow(DatabaseMissingError);
-  const stale: Report = { ...r, database: { status: "stale", age_seconds: 3 * 86400, max_age_seconds: 1 } };
+  const stale: Report = { ...npmOnly, database: { status: "stale", age_seconds: 3 * 86400, max_age_seconds: 1 } };
   expect(() => requireDatabase(stale)).not.toThrow();
   expect(() => requireDatabase(stale, { failOnStale: true })).toThrow(DatabaseStaleError);
   expect(() => requireDatabase(stale, { failOnStale: true })).toThrow("verified 72h ago");

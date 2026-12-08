@@ -25,7 +25,7 @@ const DefaultMaxAge = 48 * time.Hour
 const (
 	ExitClean    = 0 // every query answered, nothing found
 	ExitFindings = 1 // at least one vulnerable or malicious package
-	ExitNoAnswer = 2 // no finding, but the database is missing or stale, a lockfile is unreadable, or (strict) a query is unknown or an entry skipped
+	ExitNoAnswer = 2 // no finding, but the database is missing, stale or lacks a queried ecosystem, a lockfile is unreadable, or (strict) a query is unknown or an entry skipped
 )
 
 // Verdict is the answer to one Query, as the report writes it.
@@ -150,14 +150,19 @@ type Summary struct {
 
 // ExitCode is the CLI exit code for the report. A finding wins over
 // everything: it is actionable even from a stale database. Then no answer:
-// a database that is not fresh, a lockfile that could not be read, and,
-// under Strict, an unknown verdict or any skipped entry. An unknown verdict
-// (an unsupported ecosystem, an unparseable version) is otherwise clean.
+// a database that is not fresh, a query whose ecosystem the database does
+// not hold (ReasonNoDatabase: a Go module checked against an npm-only
+// database was never looked at), a lockfile that could not be read, and,
+// under Strict, any other unknown verdict or any skipped entry. Those other
+// unknowns (an ecosystem fastvuln does not support, an unparseable version)
+// are otherwise clean.
 func (r *Report) ExitCode() int {
 	switch {
 	case r.Summary.Vulnerable > 0:
 		return ExitFindings
 	case r.Database.Status != localdb.Fresh:
+		return ExitNoAnswer
+	case slices.ContainsFunc(r.Results, func(res Result) bool { return res.Reason == ReasonNoDatabase }):
 		return ExitNoAnswer
 	case slices.ContainsFunc(r.Skipped, func(s Skip) bool { return s.Reason == SkipUnreadable }):
 		return ExitNoAnswer

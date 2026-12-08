@@ -19,7 +19,8 @@ fastvuln scan .                     # the lockfiles under a directory
 uv.lock, poetry.lock and requirements.txt (pinned lines), and skips
 `node_modules`, `vendor` and virtualenvs. Exit codes of `check` and `scan`:
 0 clean, 1 a vulnerable or malicious package, 2 no answer (no database, a
-stale one, an unreadable lockfile). An unsupported ecosystem or a range in
+stale one, one without an ecosystem the lockfiles use, an unreadable
+lockfile). An ecosystem fastvuln does not support or a range in
 requirements.txt is reported but clean unless `--strict`. `--json` follows
 [`docs/schema/check-output.v1.json`](docs/schema/check-output.v1.json).
 

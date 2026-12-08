@@ -37,7 +37,7 @@ package installs, and an empty cache stops the install with "run
 | Malicious package (OpenSSF `MAL-*`) | `fatal` | install cancelled |
 | Vulnerability at or above `FASTVULN_FATAL_SEVERITY` | `fatal` | install cancelled |
 | Any other vulnerability | `warn` | prompt in a terminal; **exits non-zero in CI** |
-| No local database | error | install stopped: run `fastvuln sync` |
+| No local database, or one without npm data | error | install stopped: run `fastvuln sync` (from a stream that publishes npm) |
 | `fastvuln` not installed, or a check past `FASTVULN_TIMEOUT_MS` | error | install stopped (the scanner fails closed) |
 | Database older than its max age | console warning | findings still reported; with `FASTVULN_FAIL_ON_STALE=1`, install stopped |
 
