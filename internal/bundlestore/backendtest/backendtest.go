@@ -153,6 +153,44 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 		}
 	})
 
+	t.Run("verified renews at most every VerifyEvery", func(t *testing.T) {
+		ctx := context.Background()
+		st := newStore(t)
+		st.VerifyEvery = time.Hour
+		p, err := st.Publish(ctx, Bundle(t, "a", T0), bundlestore.PublishOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, v0, err := st.Current(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		clock(st, p.VerifiedAt.Add(30*time.Minute))
+		got, err := st.Verified(ctx, p.Sha256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, v1, err := st.Current(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v1 != v0 || !got.VerifiedAt.Equal(p.VerifiedAt) {
+			t.Fatalf("renewed within VerifyEvery: version %s -> %s, verified_at %v", v0, v1, got.VerifiedAt)
+		}
+		// A run that started from another bundle is still refused.
+		if _, err := st.Verified(ctx, "some-other-sha"); !errors.Is(err, bundlestore.ErrConcurrentPublish) {
+			t.Fatalf("stale run vouching: err = %v", err)
+		}
+		clock(st, p.VerifiedAt.Add(61*time.Minute))
+		got, err = st.Verified(ctx, p.Sha256)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.VerifiedAt.Equal(p.VerifiedAt.Add(61 * time.Minute)) {
+			t.Fatalf("not renewed after VerifyEvery: %v", got.VerifiedAt)
+		}
+	})
+
 	t.Run("engine refresh", func(t *testing.T) {
 		ctx := context.Background()
 		st := newStore(t)

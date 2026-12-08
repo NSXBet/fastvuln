@@ -1,0 +1,319 @@
+// Package localdb keeps a bundle stream on the local disk for the CLI and its
+// integrations: one directory per stream, holding the unpacked bundle that
+// lookups memory-map and the state a freshness check needs.
+//
+// Layout of a stream directory:
+//
+//	CURRENT                 name of the live data directory
+//	db-<sha>-<n>/           a bundle directory (fst.WriteBundleDir)
+//	db-<sha>-<n>/state.json where it came from and when it was last confirmed
+//
+// A sync writes a new data directory completely, then replaces CURRENT with a
+// rename, so a reader sees either the old database or the new one, never a
+// mix. Old data directories are removed after a grace period; a process that
+// still maps one keeps reading it (POSIX), or the removal is retried later.
+package localdb
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/NSXBet/fastvuln/internal/fst"
+)
+
+// StateFormatVersion is bumped when State changes incompatibly.
+const StateFormatVersion = 1
+
+const (
+	currentFile = "CURRENT"
+	stateFile   = "state.json"
+	dataPrefix  = "db-"
+	// cleanupGrace keeps a replaced data directory this long, so a process
+	// that read CURRENT just before the swap can still open it.
+	cleanupGrace = 10 * time.Minute
+)
+
+// ErrMissing means the stream has no local database yet.
+var ErrMissing = errors.New("localdb: no local database (run fastvuln sync)")
+
+// State describes the live database of a stream.
+type State struct {
+	FormatVersion int `json:"format_version"`
+	// Origin is where the database came from: a stream reference
+	// (ghcr.io/…:current, s3://…) or "osv-dumps" for a local build.
+	Origin string `json:"origin"`
+	// Source is the advisory database (the manifest's source, e.g. "osv").
+	Source       string   `json:"source"`
+	BundleSha256 string   `json:"bundle_sha256"`
+	Shards       []string `json:"shards"`
+	// PointerVersion is the stream pointer's version at the last sync, for
+	// a conditional read next time.
+	PointerVersion string    `json:"pointer_version,omitempty"`
+	BuiltAt        time.Time `json:"built_at"`
+	// VerifiedAt is when the publisher last confirmed this bundle current:
+	// the freshness of every answer.
+	VerifiedAt time.Time `json:"verified_at"`
+	// CheckedAt is when a sync last reached the origin and confirmed it.
+	CheckedAt time.Time `json:"checked_at"`
+}
+
+// Freshness is the state of a local database against a maximum age.
+type Freshness string
+
+const (
+	Fresh   Freshness = "fresh"
+	Stale   Freshness = "stale"
+	Missing Freshness = "missing"
+)
+
+// Freshness reports whether the database is within maxAge of its VerifiedAt,
+// and its age. A zero VerifiedAt is infinitely old.
+func (s *State) Freshness(now time.Time, maxAge time.Duration) (Freshness, time.Duration) {
+	if s == nil {
+		return Missing, 0
+	}
+	if s.VerifiedAt.IsZero() {
+		return Stale, 0
+	}
+	age := now.Sub(s.VerifiedAt)
+	if age < 0 {
+		age = 0
+	}
+	if age > maxAge {
+		return Stale, age
+	}
+	return Fresh, age
+}
+
+// DB is one stream's local database.
+type DB struct {
+	Dir string
+	// Now is the clock (tests); nil means time.Now.
+	Now func() time.Time
+}
+
+// DefaultRoot is $FASTVULN_CACHE_DIR, else <user cache dir>/fastvuln.
+func DefaultRoot() (string, error) {
+	if d := os.Getenv("FASTVULN_CACHE_DIR"); d != "" {
+		return d, nil
+	}
+	d, err := os.UserCacheDir()
+	if err != nil {
+		return "", fmt.Errorf("localdb: %w (set FASTVULN_CACHE_DIR)", err)
+	}
+	return filepath.Join(d, "fastvuln"), nil
+}
+
+// Open returns the database of stream name under root. Nothing is read yet.
+func Open(root, name string) (*DB, error) {
+	if name == "" || strings.ContainsAny(name, `/\`) || name == "." || name == ".." {
+		return nil, fmt.Errorf("localdb: invalid stream name %q", name)
+	}
+	return &DB{Dir: filepath.Join(root, name)}, nil
+}
+
+func (d *DB) now() time.Time {
+	if d.Now != nil {
+		return d.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+// current returns the live data directory, or ErrMissing.
+func (d *DB) current() (string, error) {
+	b, err := os.ReadFile(filepath.Join(d.Dir, currentFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", ErrMissing
+	}
+	if err != nil {
+		return "", fmt.Errorf("localdb: %w", err)
+	}
+	name := strings.TrimSpace(string(b))
+	if !strings.HasPrefix(name, dataPrefix) || strings.ContainsAny(name, `/\`) {
+		return "", fmt.Errorf("localdb: %s names %q", currentFile, name)
+	}
+	return filepath.Join(d.Dir, name), nil
+}
+
+// State returns the live database's state, or ErrMissing.
+func (d *DB) State() (*State, error) {
+	dir, err := d.current()
+	if err != nil {
+		return nil, err
+	}
+	return readState(dir)
+}
+
+func readState(dir string) (*State, error) {
+	b, err := os.ReadFile(filepath.Join(dir, stateFile))
+	if err != nil {
+		return nil, fmt.Errorf("localdb: %w", err)
+	}
+	var st State
+	if err := json.Unmarshal(b, &st); err != nil {
+		return nil, fmt.Errorf("localdb: %s: %w", stateFile, err)
+	}
+	if st.FormatVersion != StateFormatVersion {
+		return nil, fmt.Errorf("localdb: state format %d, want %d (run fastvuln sync)", st.FormatVersion, StateFormatVersion)
+	}
+	return &st, nil
+}
+
+// Install makes bundle the live database. The bundle is verified and fully
+// written before it replaces the old one. st's Source, BuiltAt, Shards and
+// BundleSha256 are taken from the bundle; CheckedAt defaults to now.
+func (d *DB) Install(bundle []byte, st State, sha256 string) error {
+	if err := os.MkdirAll(d.Dir, 0o755); err != nil {
+		return fmt.Errorf("localdb: %w", err)
+	}
+	tmp, err := os.MkdirTemp(d.Dir, ".tmp-")
+	if err != nil {
+		return fmt.Errorf("localdb: %w", err)
+	}
+	defer os.RemoveAll(tmp) // a no-op once renamed
+	data := filepath.Join(tmp, "db")
+	m, err := fst.WriteBundleDir(bytes.NewReader(bundle), data)
+	if err != nil {
+		return err
+	}
+	st.FormatVersion = StateFormatVersion
+	st.Source = m.Source
+	st.BuiltAt = m.BuiltAt
+	st.Shards = append([]string(nil), m.Shards...)
+	st.BundleSha256 = sha256
+	if st.CheckedAt.IsZero() {
+		st.CheckedAt = d.now()
+	}
+	if err := writeState(data, &st); err != nil {
+		return err
+	}
+
+	short := sha256
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	final := filepath.Join(d.Dir, fmt.Sprintf("%s%s-%d", dataPrefix, short, d.now().UnixNano()))
+	if err := os.Rename(data, final); err != nil {
+		return fmt.Errorf("localdb: %w", err)
+	}
+	if err := replaceFile(filepath.Join(d.Dir, currentFile), []byte(filepath.Base(final)+"\n")); err != nil {
+		_ = os.RemoveAll(final)
+		return err
+	}
+	d.cleanup()
+	return nil
+}
+
+// Update rewrites the live database's state (a sync that found the bundle
+// unchanged but its pointer newer).
+func (d *DB) Update(fn func(*State)) (*State, error) {
+	dir, err := d.current()
+	if err != nil {
+		return nil, err
+	}
+	st, err := readState(dir)
+	if err != nil {
+		return nil, err
+	}
+	fn(st)
+	if err := writeState(dir, st); err != nil {
+		return nil, err
+	}
+	return st, nil
+}
+
+// Engine opens the live database for lookups (memory-mapped, no refresh).
+// shards empty loads every shard. Close the engine when done.
+func (d *DB) Engine(shards []string, logger *slog.Logger) (*fst.Engine, *State, error) {
+	dir, err := d.current()
+	if err != nil {
+		return nil, nil, err
+	}
+	st, err := readState(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	e, err := fst.OpenDir(dir, shards, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	return e, st, nil
+}
+
+// Verify checks every file of the live database against its manifest.
+func (d *DB) Verify() error {
+	dir, err := d.current()
+	if err != nil {
+		return err
+	}
+	return fst.VerifyDir(dir)
+}
+
+func writeState(dir string, st *State) error {
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return fmt.Errorf("localdb: %w", err)
+	}
+	return replaceFile(filepath.Join(dir, stateFile), append(b, '\n'))
+}
+
+// replaceFile writes path atomically: a temporary file in the same directory,
+// synced, then renamed over it.
+func replaceFile(path string, b []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-"+filepath.Base(path)+"-")
+	if err != nil {
+		return fmt.Errorf("localdb: %w", err)
+	}
+	tmp := f.Name()
+	_, err = f.Write(b)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, path)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("localdb: write %s: %w", path, err)
+	}
+	return nil
+}
+
+// cleanup removes data directories and temporaries other than the live one,
+// once older than cleanupGrace. Failures are left for the next sync.
+func (d *DB) cleanup() {
+	live, err := d.current()
+	if err != nil {
+		return
+	}
+	entries, err := os.ReadDir(d.Dir)
+	if err != nil {
+		return
+	}
+	cutoff := d.now().Add(-cleanupGrace)
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, dataPrefix) && !strings.HasPrefix(name, ".tmp-") {
+			continue
+		}
+		path := filepath.Join(d.Dir, name)
+		if path == live {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil || info.ModTime().After(cutoff) {
+			continue
+		}
+		_ = os.RemoveAll(path)
+	}
+}

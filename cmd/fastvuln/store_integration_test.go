@@ -16,6 +16,7 @@ import (
 
 	"github.com/NSXBet/fastvuln/internal/bundlestore"
 	"github.com/NSXBet/fastvuln/internal/fst"
+	"github.com/NSXBet/fastvuln/internal/localdb"
 	"github.com/NSXBet/fastvuln/internal/s3store"
 )
 
@@ -98,6 +99,26 @@ func pipeline(t *testing.T, st *bundlestore.Store) {
 	}
 	before, _ := e.Snapshot()
 
+	// A developer machine: sync into a local database and query it mapped.
+	db, err := localdb.Open(t.TempDir(), "osv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := syncStream(ctx, db, st, syncOptions{}); err != nil || out != syncInstalled {
+		t.Fatalf("sync: %v %v", out, err)
+	}
+	if out, _, err := syncStream(ctx, db, st, syncOptions{}); err != nil || out != syncUnchanged {
+		t.Fatalf("second sync: %v %v (want a conditional read that finds no change)", out, err)
+	}
+	local, _, err := db.Engine(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if local.Check("npm", "lodash", "5.0.0") != fst.VerdictVulnerable {
+		t.Fatal("local database misses the delta")
+	}
+	_ = local.Close()
+
 	// build-delta workflow, nothing new: no bundle written, verified_at moves.
 	p, _, err := st.Current(ctx)
 	if err != nil {
@@ -109,7 +130,7 @@ func pipeline(t *testing.T, st *bundlestore.Store) {
 		t.Fatal("no-op delta wrote a bundle")
 	}
 	time.Sleep(10 * time.Millisecond)
-	runVerified([]string{"--sha256=" + p.Sha256})
+	runVerified([]string{"--min-interval=0", "--sha256=" + p.Sha256})
 	if err := e.Refresh(ctx); err != nil {
 		t.Fatal(err)
 	}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -145,6 +146,7 @@ func runFetch(args []string) {
 func runVerified(args []string) {
 	fs := flag.NewFlagSet("verified", flag.ExitOnError)
 	sha := fs.String("sha256", "", "sha256 of the bundle the run started from (from fetch)")
+	every := fs.Duration("min-interval", time.Hour, "leave a pointer verified more recently than this untouched (each write is a new registry manifest); 0 renews every run")
 	sf := addStoreFlags(fs)
 	_ = fs.Parse(args)
 
@@ -152,7 +154,9 @@ func runVerified(args []string) {
 		fail("--sha256 is required")
 	}
 	ctx := context.Background()
-	p, err := sf.store(ctx).Verified(ctx, *sha)
+	st := sf.store(ctx)
+	st.VerifyEvery = *every
+	p, err := st.Verified(ctx, *sha)
 	if err != nil {
 		fail("verified: %v", err)
 	}

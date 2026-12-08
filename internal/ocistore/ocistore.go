@@ -33,8 +33,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/NSXBet/fastvuln/internal/bundlestore"
 )
@@ -65,8 +67,9 @@ type Backend struct {
 	// Client is the HTTP client; nil means http.DefaultClient.
 	Client *http.Client
 
-	mu   sync.Mutex
-	auth string // Authorization header value from the last challenge
+	mu    sync.Mutex
+	auth  string                                       // Authorization header value from the last challenge
+	sleep func(ctx context.Context, d time.Duration) error // throttle backoff; nil = real timer (tests replace it)
 }
 
 var _ bundlestore.Backend = (*Backend)(nil)
@@ -356,7 +359,58 @@ func (b *Backend) client() *http.Client {
 
 // do sends one request, answering at most one auth challenge. The body is a
 // byte slice so the request can be replayed after the challenge.
+// throttleRetries is how many times a request the registry throttled (429,
+// 503) is retried; maxThrottleWait caps one wait, whatever Retry-After says.
+const (
+	throttleRetries = 3
+	maxThrottleWait = 30 * time.Second
+)
+
+// do sends a request, answering one auth challenge and retrying with backoff
+// when the registry throttles: GHCR rate-limits anonymous pulls, and a burst
+// of consumers syncing at once should slow down, not fail.
 func (b *Backend) do(ctx context.Context, method, u string, hdr http.Header, body []byte) (*http.Response, error) {
+	for throttled := 0; ; throttled++ {
+		resp, err := b.doAuth(ctx, method, u, hdr, body)
+		if err != nil {
+			return nil, err
+		}
+		if (resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode != http.StatusServiceUnavailable) || throttled == throttleRetries {
+			return resp, nil
+		}
+		wait := retryAfter(resp.Header.Get("Retry-After"), time.Duration(1<<throttled)*time.Second)
+		drain(resp)
+		if err := b.wait(ctx, wait); err != nil {
+			return nil, err
+		}
+	}
+}
+
+// retryAfter reads a Retry-After in seconds (the HTTP-date form falls back to
+// def), capped at maxThrottleWait.
+func retryAfter(h string, def time.Duration) time.Duration {
+	d := def
+	if s, err := strconv.Atoi(strings.TrimSpace(h)); err == nil && s >= 0 {
+		d = time.Duration(s) * time.Second
+	}
+	return min(d, maxThrottleWait)
+}
+
+func (b *Backend) wait(ctx context.Context, d time.Duration) error {
+	if b.sleep != nil {
+		return b.sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
+func (b *Backend) doAuth(ctx context.Context, method, u string, hdr http.Header, body []byte) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
 		var rdr io.Reader // nil for no body: an empty non-nil one would be sent chunked
 		if body != nil {

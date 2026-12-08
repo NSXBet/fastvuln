@@ -100,6 +100,12 @@ type Store struct {
 	Backend Backend
 	// Now is the clock (tests); nil means time.Now.
 	Now func() time.Time
+	// VerifyEvery is the least time between two verified_at renewals:
+	// Verified leaves a pointer verified more recently untouched. Every
+	// pointer write is a new manifest in an OCI registry, so renewing on
+	// every 10-minute run piles up ~144 untagged versions a day for a
+	// freshness signal consumers judge in hours. Zero renews every time.
+	VerifyEvery time.Duration
 }
 
 func (s *Store) now() time.Time {
@@ -113,6 +119,18 @@ func (s *Store) now() time.Time {
 func (s *Store) Current(ctx context.Context) (*Pointer, string, error) {
 	p, version, _, err := s.getPointer(ctx, "")
 	return p, version, err
+}
+
+// Poll is Current for a consumer that already holds the pointer at version:
+// notModified reports it unchanged, without transferring it where the backend
+// can tell (an S3 ETag, an OCI manifest digest). An empty version always reads.
+func (s *Store) Poll(ctx context.Context, version string) (p *Pointer, newVersion string, notModified bool, err error) {
+	return s.getPointer(ctx, version)
+}
+
+// Fetch downloads the bundle p names, verified against it.
+func (s *Store) Fetch(ctx context.Context, p *Pointer) ([]byte, error) {
+	return s.getBundle(ctx, p)
 }
 
 // getPointer reads the pointer; with ifNoneMatch set, notModified reports that
@@ -240,7 +258,11 @@ func (s *Store) Verified(ctx context.Context, sha string) (*Pointer, error) {
 	if cur.Sha256 != sha {
 		return nil, fmt.Errorf("%w: live bundle is %s, run started from %s", ErrConcurrentPublish, cur.Sha256, sha)
 	}
-	cur.VerifiedAt = s.now()
+	now := s.now()
+	if s.VerifyEvery > 0 && now.Sub(cur.VerifiedAt) < s.VerifyEvery {
+		return cur, nil
+	}
+	cur.VerifiedAt = now
 	if err := s.PutPointer(ctx, cur, version); err != nil {
 		return nil, err
 	}

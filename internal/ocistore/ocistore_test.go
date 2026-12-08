@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/NSXBet/fastvuln/internal/bundlestore"
 	"github.com/NSXBet/fastvuln/internal/bundlestore/backendtest"
@@ -296,5 +298,54 @@ func TestParseChallenge(t *testing.T) {
 	scheme, p = parseChallenge(`Basic realm=Registry`)
 	if scheme != "Basic" || p["realm"] != "Registry" {
 		t.Fatalf("got %q %v", scheme, p)
+	}
+}
+
+func TestThrottleBackoff(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		throttled  int // responses before a 200
+		retryAfter string
+		wantStatus int
+		wantWaits  []time.Duration
+	}{
+		{"retry-after honoured", 2, "2", 200, []time.Duration{2 * time.Second, 2 * time.Second}},
+		{"exponential without retry-after", 1, "", 200, []time.Duration{time.Second}},
+		{"capped", 1, "999", 200, []time.Duration{maxThrottleWait}},
+		{"gives up", 10, "", http.StatusTooManyRequests, []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls <= tc.throttled {
+					if tc.retryAfter != "" {
+						w.Header().Set("Retry-After", tc.retryAfter)
+					}
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
+			var waits []time.Duration
+			b := &Backend{Registry: srv.URL, Repository: "a/b", Tag: "current"}
+			b.sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+			resp, err := b.do(context.Background(), http.MethodHead, srv.URL+"/v2/", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			drain(resp)
+			if resp.StatusCode != tc.wantStatus || !reflect.DeepEqual(waits, tc.wantWaits) {
+				t.Fatalf("status %d waits %v, want %d %v", resp.StatusCode, waits, tc.wantStatus, tc.wantWaits)
+			}
+		})
+	}
+	// A cancelled context stops the wait.
+	b := &Backend{}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := b.wait(ctx, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Fatalf("wait on a cancelled context: %v", err)
 	}
 }

@@ -92,13 +92,23 @@ stream (tag or repository) instead.
 - GHCR creates the package private on first push. Make it public in the
   package settings once the repository is public; the manifest's
   `org.opencontainers.image.source` annotation links it to the repository.
-- Old manifests and configs accumulate as untagged versions (one per publish
-  and per no-op run, ~150 a day). Prune untagged versions with a scheduled
-  job, keeping the tagged one; GHCR keeps blobs a tagged manifest references.
+- Old manifests and configs accumulate as untagged versions, one per pointer
+  write. A no-op run renews `verified_at` only when it is more than an hour
+  old (`verified --min-interval`, `Store.VerifyEvery`), so the 10-minute delta
+  cadence writes about 24 versions a day plus one per real change, instead of
+  ~144. Freshness is judged in hours, so an hour of granularity loses
+  nothing. Prune untagged versions with a scheduled job, keeping the tagged
+  one; GHCR keeps blobs a tagged manifest references.
 - Anonymous pulls can be rate-limited per IP (GHCR does not publish its
-  limits). Many pods behind one NAT polling every minute should authenticate,
-  or use the S3 stream — which is why ADR-0010 stays the choice for an
-  internal consumer with its own infrastructure.
+  limits; Trivy's database, distributed the same way, hit `TOOMANYREQUESTS`
+  in 2024 and added mirrors). The client retries a 429 or 503 up to three
+  times, honouring `Retry-After` (capped at 30 s), and the CLI's `sync` skips
+  the network entirely when it reached the origin less than an hour ago
+  (ADR-0013). Many pods behind one NAT polling every minute should
+  authenticate, or use the S3 stream — which is why ADR-0010 stays the choice
+  for an internal consumer with its own infrastructure. A second stream on
+  another registry or a public bucket, behind the same `bundlestore`, is the
+  fallback if volume ever requires it.
 - Bundle authenticity rests on who can push the package (the repository's
   workflows). A signature checked by consumers (e.g. cosign on the manifest)
   would remove that dependency; not done yet.
