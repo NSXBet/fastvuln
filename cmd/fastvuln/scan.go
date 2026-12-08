@@ -78,7 +78,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 // with the lockfiles that pin it. Clean packages are only counted.
 func writeScanText(w io.Writer, rep *fastvuln.Report, found *lockfile.Result) {
 	for _, r := range rep.Results {
-		if r.Verdict == "not_vulnerable" {
+		if r.Verdict == fastvuln.VerdictNotVulnerable {
 			continue
 		}
 		writeCheckText(w, []fastvuln.Result{r})

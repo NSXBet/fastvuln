@@ -121,7 +121,7 @@ func TestCheckExitCodes(t *testing.T) {
 			schematest.CheckOutput(t, b)
 			if tc.verified == nil {
 				for _, r := range rep.Results {
-					if r.Verdict != "unknown" || r.Reason != fastvuln.ReasonNoDatabase {
+					if r.Verdict != fastvuln.VerdictUnknown || r.Reason != fastvuln.ReasonNoDatabase {
 						t.Fatalf("missing database answered %+v", r)
 					}
 				}

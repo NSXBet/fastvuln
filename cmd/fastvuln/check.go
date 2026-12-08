@@ -103,9 +103,9 @@ func databaseWarning(d fastvuln.Database) string {
 
 func writeCheckText(w io.Writer, results []fastvuln.Result) {
 	for _, r := range results {
-		head := fmt.Sprintf("%s %s@%s: %s", r.Ecosystem, r.Name, r.Version, strings.ReplaceAll(r.Verdict, "_", " "))
+		head := fmt.Sprintf("%s %s@%s: %s", r.Ecosystem, r.Name, r.Version, strings.ReplaceAll(string(r.Verdict), "_", " "))
 		if r.Reason != "" {
-			head += " (" + strings.ReplaceAll(r.Reason, "_", " ") + ")"
+			head += " (" + strings.ReplaceAll(string(r.Reason), "_", " ") + ")"
 		}
 		fmt.Fprintln(w, head)
 		for _, f := range r.Findings {

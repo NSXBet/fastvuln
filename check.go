@@ -27,12 +27,25 @@ const (
 	ExitNoAnswer = 2 // no finding, but the database is missing or stale, or (strict) a query is unknown
 )
 
+// Verdict is the answer to one Query, as the report writes it.
+type Verdict string
+
+// Verdicts, in Result.Verdict.
+const (
+	VerdictVulnerable    Verdict = "vulnerable"
+	VerdictNotVulnerable Verdict = "not_vulnerable"
+	VerdictUnknown       Verdict = "unknown"
+)
+
+// Reason says why a verdict is unknown.
+type Reason string
+
 // Reasons for an unknown verdict, in Result.Reason.
 const (
-	ReasonUnsupportedEcosystem = "unsupported_ecosystem" // no version comparator for the ecosystem
-	ReasonUnparseableVersion   = "unparseable_version"   // the queried version does not parse
-	ReasonUnevaluableRange     = "unevaluable_range"     // an advisory's range cannot be compared to the version
-	ReasonNoDatabase           = "no_database"           // the local database lacks the ecosystem, or does not exist
+	ReasonUnsupportedEcosystem Reason = "unsupported_ecosystem" // no version comparator for the ecosystem
+	ReasonUnparseableVersion   Reason = "unparseable_version"   // the queried version does not parse
+	ReasonUnevaluableRange     Reason = "unevaluable_range"     // an advisory's range cannot be compared to the version
+	ReasonNoDatabase           Reason = "no_database"           // the local database lacks the ecosystem, or does not exist
 )
 
 // Query is one package version to check.
@@ -78,8 +91,8 @@ type Result struct {
 	Ecosystem string    `json:"ecosystem"`
 	Name      string    `json:"name"`
 	Version   string    `json:"version"`
-	Verdict   string    `json:"verdict"`          // vulnerable, not_vulnerable or unknown
-	Reason    string    `json:"reason,omitempty"` // why unknown: one of the Reason constants
+	Verdict   Verdict   `json:"verdict"`
+	Reason    Reason    `json:"reason,omitempty"` // why unknown
 	Findings  []Finding `json:"findings,omitempty"`
 }
 
@@ -171,7 +184,7 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 	}
 
 	for _, q := range queries {
-		r := Result{Ecosystem: q.Ecosystem, Name: q.Name, Version: q.Version, Verdict: vulndb.VerdictUnknown.String()}
+		r := Result{Ecosystem: q.Ecosystem, Name: q.Name, Version: q.Version, Verdict: VerdictUnknown}
 		switch {
 		case !vulndb.SupportedEcosystem(q.Ecosystem):
 			r.Reason = ReasonUnsupportedEcosystem
@@ -179,7 +192,7 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 			r.Reason = ReasonNoDatabase
 		default:
 			v, matches := engine.Lookup(q.Ecosystem, q.Name, q.Version)
-			r.Verdict = v.String()
+			r.Verdict = Verdict(v.String())
 			switch v {
 			case vulndb.VerdictVulnerable:
 				r.Findings = GroupFindings(matches)
@@ -201,7 +214,7 @@ func summarize(results []Result) Summary {
 	s := Summary{Queries: len(results)}
 	for _, r := range results {
 		switch r.Verdict {
-		case vulndb.VerdictVulnerable.String():
+		case VerdictVulnerable:
 			s.Vulnerable++
 			for _, f := range r.Findings {
 				if f.Kind == vulndb.KindMalware {
@@ -209,7 +222,7 @@ func summarize(results []Result) Summary {
 					break
 				}
 			}
-		case vulndb.VerdictUnknown.String():
+		case VerdictUnknown:
 			s.Unknown++
 		}
 	}
