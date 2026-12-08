@@ -173,7 +173,7 @@ export const landing = `
     </div>
     <div class="facts">
       <div class="fact reveal"><h3>The exact version, not the name</h3><p>lodash 4.18.0 is vulnerable and 4.18.1 is not. A package that once had an advisory is not a finding; the version you install has to fall in an affected range.</p></div>
-      <div class="fact reveal"><span class="num">4 ms</span><h3>One package, one CLI run</h3><p>From process start to exit on a laptop, against npm, PyPI and Go. 10,000 packages take about 58 ms.</p></div>
+      <div class="fact reveal"><span class="num">&lt;5 ms</span><h3>One package, one CLI run</h3><p>From process start to exit on one Linux x86-64 machine, against npm, PyPI and Go. 10,000 packages take about 58 ms.</p></div>
       <div class="fact reveal"><span class="num">0.4 ms</span><h3>To open npm, PyPI and Go</h3><p>About a million version ranges, memory-mapped from a 24 MB database, about 9 MiB resident.</p></div>
       <div class="fact reveal"><h3>Malware is its own kind</h3><p>OpenSSF malicious-package reports are never folded into a vulnerability, and they cancel a Bun install at any severity setting.</p></div>
     </div>

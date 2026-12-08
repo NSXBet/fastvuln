@@ -66,7 +66,7 @@ function footer(): string {
   return `<footer class="footer">
   <div class="wrap footer__inner">
     <a class="wordmark" href="index.html">${MARK}fastvuln</a>
-    <span>Offline vulnerability and malware checks. Apache-2.0. Data from <a href="https://osv.dev">OSV</a> (CC-BY 4.0).</span>
+    <span>Offline vulnerability and malware checks. Apache-2.0. Advisory data via <a href="https://osv.dev">OSV</a>; each source keeps its own license.</span>
     <nav aria-label="Footer">
       <a href="quickstart.html">Quick start</a>
       <a href="security.html">Security guide</a>
