@@ -65,7 +65,7 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
   // Even with nothing to query the check runs: it syncs when due and
   // reports a missing or stale database, which must stop the install too.
   const sync = (opts.sync ?? true) ? (opts.syncTimeout ? { timeout: opts.syncTimeout } : true) : undefined;
-  const report = await new Client({ ...opts, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS }).check(queries, { maxAge: opts.maxAge, sync });
+  const report = await new Client({ ...opts, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS }).check(queries, { maxAge: opts.maxAge, sync, trigger: "install:bun" });
   if (report.sync?.error) warn(`fastvuln: sync failed (${report.sync.error}); checked against the installed database`);
   const failOnStale = opts.failOnStale ?? true;
   requireDatabase(report, { failOnStale });

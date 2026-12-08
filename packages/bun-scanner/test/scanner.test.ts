@@ -75,7 +75,7 @@ describe("scan", () => {
         description: "Vulnerability (low) in lodash@4.17.20: GHSA-low",
       },
     ]);
-    expect(calls[0]?.args).toEqual(["check", "--stdin", "--sync"]);
+    expect(calls[0]?.args).toEqual(["check", "--stdin", "--trigger", "install:bun", "--sync"]);
     expect(calls[0]?.stdin).toEqual([
       { ecosystem: "npm", name: "evil", version: "1.0.0" },
       { ecosystem: "npm", name: "lodash", version: "4.17.20" },
@@ -102,7 +102,7 @@ describe("scan", () => {
       ],
       { runner, maxAge: "24h", sync: false },
     );
-    expect(calls[0]?.args).toEqual(["check", "--stdin", "--max-age", "24h"]);
+    expect(calls[0]?.args).toEqual(["check", "--stdin", "--max-age", "24h", "--trigger", "install:bun"]);
     expect(calls[0]?.stdin).toEqual([
       { ecosystem: "npm", name: "a", version: "1.0.0" },
       { ecosystem: "npm", name: "d", version: "2.0.0-beta.1" },

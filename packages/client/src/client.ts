@@ -82,6 +82,8 @@ export interface CheckOptions {
    * installed database, and its freshness decides the exit code.
    */
   sync?: boolean | { timeout?: string; after?: string; stream?: string };
+  /** Who runs the check, for fastvuln's metrics log (`--trigger`), e.g. "install:bun"; default $FASTVULN_TRIGGER, else "cli". */
+  trigger?: string;
 }
 
 export interface SyncOptions {
@@ -184,6 +186,7 @@ export class Client {
 
 function reportArgs(opts: CheckOptions): string[] {
   const args = [...(opts.maxAge ? ["--max-age", opts.maxAge] : []), ...(opts.strict ? ["--strict"] : [])];
+  if (opts.trigger) args.push("--trigger", opts.trigger);
   if (opts.sync) {
     const s = opts.sync === true ? {} : opts.sync;
     args.push("--sync");
