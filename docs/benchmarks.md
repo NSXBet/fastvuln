@@ -131,6 +131,28 @@ written once, untimed, then opened). The mmap open is
 what makes one `fastvuln check` process per install cheap: the bundle pages
 stay in the OS page cache, not in each process's heap.
 
+## fastvuln scan vs osv-scanner --offline (measured)
+
+`make compare` runs `fastvuln scan --json` and osv-scanner 2.7.0
+(`scan source -r --offline-vulnerabilities`) on the same tree, each with a
+database downloaded at the start of the run, and compares the advisory ids
+per package version. Corpus: `bench/compare/corpus` (an npm lockfile of 84
+packages and a requirements.txt, pinned to old versions) plus this
+repository's go.mod. Same Linux x86-64 machine, 2026-12-08:
+
+| | fastvuln | osv-scanner |
+|---|---:|---:|
+| package versions with the same advisories | 152 of 152 | 152 of 152 |
+| advisory ids only one tool reports | 0 | 0 |
+| scan, median of 5 | 10 ms | 16.8 s |
+| database on disk | 24 MB (npm, PyPI, Go) | 263 MB (what the corpus needs) |
+| first download | 31.6 s (built from the OSV dumps; the stream is one ~24 MB bundle) | 22.8 s (download and first scan) |
+
+One advisory is listed by id in one report and only as an alias in the
+other; the comparison counts it as the same issue. osv-scanner's scan time
+is its offline databases being loaded on every run; fastvuln maps its
+database and reads only the pages a lookup touches.
+
 ## How production scanners compare _(from-memory, unverified)_
 
 | Tool | Storage | RAM | Notes |

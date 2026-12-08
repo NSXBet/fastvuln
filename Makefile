@@ -154,3 +154,8 @@ act-ram-compare: act-check ## Run the ram-compare workflow locally via act
 .PHONY: release-snapshot
 release-snapshot: ## Build every release archive into dist/ without publishing (GoReleaser)
 	mise x goreleaser@2.20.0 -- goreleaser release --snapshot --clean --skip=publish
+
+# ---------- Comparison with osv-scanner ----------
+.PHONY: compare
+compare: ## fastvuln scan vs osv-scanner --offline on bench/compare/corpus (downloads both databases)
+	bun bench/compare/run.ts

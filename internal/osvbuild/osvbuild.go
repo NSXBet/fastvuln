@@ -55,7 +55,7 @@ func Build(ctx context.Context, baseURL string, ecosystems []string, logger *slo
 		results = append(results, result)
 		logger.Info("shard built", "shard", eco)
 	}
-	manifest := &fst.Manifest{BuiltAt: time.Now(), Source: "osv", Shards: shards}
+	manifest := &fst.Manifest{BuiltAt: time.Now().UTC(), Source: "osv", Shards: shards}
 	// Resume the modified feed from the newest record actually in each dump,
 	// not from "now": anything OSV changed between exporting all.zip and this
 	// run finishing is newer than that, so the next delta picks it up instead
