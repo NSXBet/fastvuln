@@ -172,14 +172,20 @@ in [`docs/benchmarks.md`](docs/benchmarks.md).
 
 ## Run your own worker
 
-Two GitHub Actions handle the data, both publishing to artifact `fastvuln-bundle`:
+Two GitHub Actions workflows build the data and publish it to a bundle
+stream (ADR-0011): an OCI registry such as GHCR when the repository variable
+`FASTVULN_OCI_REPO` is set, an S3 prefix when `FASTVULN_S3_BUCKET` is set,
+else a GitHub Actions artifact (`fastvuln-bundle`) for trying it out.
 
-- **`build-full`** — full rebuild from the OSV ZIP. Weekly (Sun 03:00 UTC) + manual.
-- **`build-delta`** — incremental from `modified_id.csv`, runs every 10 minutes.
-  If OSV reports no changes since the last cursor, the run is a no-op: the
-  previous bundle stays current and no new artifact is uploaded. Each run posts a
+- **`build-full`**: full rebuild from the OSV ZIP, checked for drift against
+  the live delta chain before it replaces it. Daily (03:00 UTC) + manual.
+- **`build-delta`**: incremental from `modified_id.csv`, runs every 10 minutes.
+  If OSV reports no changes since the last cursor, nothing new is published;
+  the run only renews the live bundle's `verified_at`. Each run posts a
   markdown summary into the GitHub Actions step summary (per-shard counts,
   before/after cursor, applied vs no-op).
+
+Both run `fastvuln-build`; consumers only need `fastvuln sync`.
 
 Test locally with `act`:
 
@@ -188,6 +194,6 @@ make act-build    # build-full
 make act-delta    # build-delta
 ```
 
-> Bootstrap order: trigger `build-full` once first (manual `workflow_dispatch`) —
-> the delta job needs a prior artifact to apply against. After that the schedule
-> does the rest.
+> Bootstrap order: dispatch `build-full` once first (manual `workflow_dispatch`):
+> the delta job needs a live bundle in the stream to apply against. After that
+> the schedule does the rest.

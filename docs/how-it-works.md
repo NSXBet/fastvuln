@@ -60,12 +60,13 @@ End-to-end: sub-µs per query. No I/O. No locks on the hot path.
 
 ## 4. How a snapshot gets built
 
-Two workflows, both publishing to the same GitHub Actions artifact
-`fastvuln-bundle`:
+Two workflows, both publishing to the same bundle stream (an OCI registry,
+an S3 prefix, or a GitHub Actions artifact when neither is configured;
+ADR-0011):
 
 | Workflow | Cadence | Input | Output |
 |---|---|---|---|
-| `build-full` | weekly + manual | OSV `all.zip` | full rebuild |
+| `build-full` | daily + manual | OSV `all.zip` | full rebuild |
 | `build-delta` | every 10 min | OSV `modified_id.csv` rows strictly after each shard's cursor | delta applied to base + republish |
 
 Both extract `affected[].ranges[].events[]` (symbolic) **and**
