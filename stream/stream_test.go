@@ -169,6 +169,27 @@ func TestDownloadDetectsTamperedBundle(t *testing.T) {
 	}
 }
 
+// A pointer naming a bundle over MaxBundleSize is refused before the
+// download: Fetch holds the whole bundle in memory.
+func TestFetchRefusesOversizedBundle(t *testing.T) {
+	ctx := context.Background()
+	st, _ := newStore()
+	p, err := st.Publish(ctx, bundle(t, "a", t0), stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.MaxBundleSize = p.Size - 1
+	if _, err := st.Fetch(ctx, p); !errors.Is(err, stream.ErrIntegrity) {
+		t.Fatalf("err = %v, want ErrIntegrity", err)
+	}
+	huge := *p
+	huge.Size = stream.DefaultMaxBundleSize + 1
+	st.MaxBundleSize = 0
+	if _, err := st.Fetch(ctx, &huge); !errors.Is(err, stream.ErrIntegrity) {
+		t.Fatalf("default limit: err = %v, want ErrIntegrity", err)
+	}
+}
+
 func openEngine(t *testing.T, src *stream.Source) *fst.Engine {
 	t.Helper()
 	e, err := fst.Open(context.Background(), fst.Config{Shards: []string{"npm"}, RefreshInterval: time.Hour}, src)

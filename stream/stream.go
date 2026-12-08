@@ -106,7 +106,15 @@ type Store struct {
 	// every 10-minute run piles up ~144 untagged versions a day for a
 	// freshness signal consumers judge in hours. Zero renews every time.
 	VerifyEvery time.Duration
+	// MaxBundleSize refuses a pointer naming a bigger bundle before any
+	// download: Fetch holds the bundle in memory, and the size comes from
+	// the stream. Zero means DefaultMaxBundleSize.
+	MaxBundleSize int64
 }
+
+// DefaultMaxBundleSize is Store.MaxBundleSize when zero: twice a bundle of
+// every OSV ecosystem, distros included (~730 MB in 2026).
+const DefaultMaxBundleSize int64 = 2 << 30
 
 func (s *Store) now() time.Time {
 	if s.Now != nil {
@@ -283,6 +291,13 @@ func (s *Store) Download(ctx context.Context) (*Pointer, []byte, error) {
 }
 
 func (s *Store) getBundle(ctx context.Context, p *Pointer) ([]byte, error) {
+	limit := s.MaxBundleSize
+	if limit <= 0 {
+		limit = DefaultMaxBundleSize
+	}
+	if p.Size < 0 || p.Size > limit {
+		return nil, fmt.Errorf("%w: %s: pointer says %d bytes, limit %d (Store.MaxBundleSize)", ErrIntegrity, p.Key, p.Size, limit)
+	}
 	rc, err := s.Backend.GetBundle(ctx, p)
 	if err != nil {
 		return nil, err
