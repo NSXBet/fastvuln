@@ -22,7 +22,7 @@ will go green.
 - `make validate` — prove the engine against the real OSV catalog (recall + negatives)
 - `make ram-compare` — compare candidate in-memory layouts on the npm shard
 - `make test-ts` — tests and typecheck of the TypeScript packages
-  (`fastvuln-client` and the Bun security scanner)
+  (`fastvuln-client`, the Bun security scanner, the docs site)
 - `make run-embed` — run `examples/embed`, the SDK embedded in a program
 - `make compare` — `fastvuln scan` vs `osv-scanner --offline` on
   `packages/fastvuln/bench/compare/corpus`; downloads both databases (see docs/benchmarks.md)
@@ -44,6 +44,10 @@ will go green.
   (`go test ./internal/fixture -run CLIBundle -update` rewrites it).
 - `packages/client` (typed client for the CLI) and `packages/bun-scanner`
   (the Bun security scanner built on it) are TypeScript.
+- `apps/docs-web` is the documentation site: Markdown in `content/`, the
+  landing page in `src/landing.ts`, built to `dist/` by `bun run build.ts`
+  (`--serve` for a local preview on port 4321). Its tests check every
+  internal link, the CSP and that nothing loads from another origin.
 
 ## Style
 

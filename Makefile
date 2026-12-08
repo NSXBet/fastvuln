@@ -37,7 +37,7 @@ test: install
 
 .PHONY: test-ts
 test-ts: install
-	$(TURBO) run test typecheck --filter=fastvuln-client --filter=fastvuln-bun-scanner
+	$(TURBO) run test typecheck --filter=fastvuln-client --filter=fastvuln-bun-scanner --filter=docs-web
 
 .PHONY: test-property
 test-property:

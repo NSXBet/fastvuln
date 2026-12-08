@@ -2,7 +2,7 @@
   "name": "fastvuln-monorepo",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/client", "packages/bun-scanner"],
+  "workspaces": ["packages/client", "packages/bun-scanner", "apps/docs-web"],
   "packageManager": "bun@1.4.5",
   "scripts": {
     "build": "turbo run build",
