@@ -4,7 +4,8 @@ Checks every package `bun install` / `bun add` resolves against the local
 [fastvuln](../../README.md) database, offline, before anything is installed.
 It implements Bun's
 [security scanner API](https://bun.sh/docs/install/security-scanner-api)
-version 1 by calling `fastvuln check --stdin --json`.
+version 1 on top of [fastvuln-client](../client), which runs
+`fastvuln check --stdin --json`.
 
 ## Setup
 
@@ -55,11 +56,15 @@ skipped. Advisories that alias each other are reported once, with every id.
 
 ## Development
 
+`integrations/` is a Bun workspace holding this package and the client.
+From `integrations/`:
+
 ```sh
 mise run install   # bun install --frozen-lockfile
-mise run test      # bun test
+mise run test      # bun test (both packages)
 bun run typecheck
 ```
 
 The tests run without `fastvuln`: a fake runner answers with fixed reports,
-and one test spawns a stand-in script to exercise the process path.
+the client's tests read the Go golden report, and one test spawns a
+stand-in script to exercise the process path.

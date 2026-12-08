@@ -1,0 +1,152 @@
+import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  BinaryNotFoundError,
+  Client,
+  CommandError,
+  DatabaseMissingError,
+  DatabaseStaleError,
+  ExitCode,
+  FastvulnError,
+  type Report,
+  type Runner,
+  UnsupportedOutputError,
+  exitCode,
+  parseReport,
+  requireDatabase,
+  spawnRunner,
+} from "../src/index.ts";
+
+// The Go golden report: what `fastvuln check --json` prints for the
+// fixture database. Reading it keeps the TypeScript types honest against
+// the real output.
+const golden: unknown = JSON.parse(readFileSync(join(import.meta.dir, "../../../testdata/check-output.golden.json"), "utf8"));
+
+function recorder(stdout: string, code = 0, stderr = "") {
+  const calls: { args: string[]; stdin?: string }[] = [];
+  const runner: Runner = async (args, stdin) => {
+    calls.push({ args, stdin });
+    return { code, stdout, stderr };
+  };
+  return { runner, calls };
+}
+
+describe("parseReport", () => {
+  test("accepts the Go golden report", () => {
+    const r = parseReport(golden);
+    expect(r.schema_version).toBe(1);
+    expect(r.results.length).toBeGreaterThan(0);
+    const evil = r.results.find((x) => x.name === "evil");
+    expect(evil?.findings?.[0]?.kind).toBe("malware");
+    expect(exitCode(r)).toBe(ExitCode.Findings);
+  });
+
+  test("rejects what a consumer cannot rely on", () => {
+    const base = structuredClone(golden) as Report;
+    const cases: [string, (r: Record<string, any>) => void][] = [
+      ["schema_version 2", (r) => (r.schema_version = 2)],
+      ["database", (r) => (r.database.status = "ancient")],
+      ["results[0].verdict", (r) => (r.results[0].verdict = "maybe")],
+      ["results[0].findings[0]", (r) => (r.results[0].findings[0].kind = "spam")],
+      ["summary", (r) => delete r.summary.malware],
+    ];
+    for (const [msg, mutate] of cases) {
+      const r = structuredClone(base) as unknown as Record<string, any>;
+      mutate(r);
+      expect(() => parseReport(r)).toThrow(UnsupportedOutputError);
+      expect(() => parseReport(r)).toThrow(msg);
+    }
+    expect(() => parseReport("nope")).toThrow("not an object");
+  });
+});
+
+test("exitCode follows fastvuln: findings win, then freshness, then strict", () => {
+  const r = parseReport(structuredClone(golden));
+  const clean = { ...r, summary: { ...r.summary, vulnerable: 0 } };
+  expect(exitCode(clean)).toBe(ExitCode.Clean);
+  expect(exitCode({ ...clean, summary: { ...clean.summary, unknown: 1 } }, true)).toBe(ExitCode.NoAnswer);
+  expect(exitCode({ ...clean, database: { ...clean.database, status: "stale" } })).toBe(ExitCode.NoAnswer);
+  expect(exitCode({ ...r, database: { ...r.database, status: "stale" } })).toBe(ExitCode.Findings);
+});
+
+describe("Client", () => {
+  test("check sends the queries on stdin with the database and report flags", async () => {
+    const { runner, calls } = recorder(JSON.stringify(golden), 1);
+    const c = new Client({ runner, cacheDir: "/c", name: "osv" });
+    const rep = await c.check([{ ecosystem: "npm", name: "lodash", version: "4.17.20" }], { maxAge: "24h", strict: true });
+    expect(rep?.summary.vulnerable).toBeGreaterThan(0);
+    expect(calls[0]?.args).toEqual(["check", "--stdin", "--cache-dir", "/c", "--name", "osv", "--max-age", "24h", "--strict"]);
+    expect(JSON.parse(calls[0]?.stdin ?? "")).toEqual([{ ecosystem: "npm", name: "lodash", version: "4.17.20" }]);
+  });
+
+  test("check with no queries does not run fastvuln", async () => {
+    const { runner, calls } = recorder("");
+    expect(await new Client({ runner }).check([])).toBeUndefined();
+    expect(calls).toHaveLength(0);
+  });
+
+  test("scan passes the directory last", async () => {
+    const { runner, calls } = recorder(JSON.stringify(golden), 1);
+    await new Client({ runner }).scan("/src", { maxAge: "1h" });
+    expect(calls[0]?.args).toEqual(["scan", "--json", "--max-age", "1h", "/src"]);
+  });
+
+  test("no report is a CommandError with the exit code and stderr", async () => {
+    const { runner } = recorder("", 2, "check: read queries: EOF\n");
+    const err = await new Client({ runner }).check([{ ecosystem: "npm", name: "a", version: "1.0.0" }]).catch((e) => e);
+    expect(err).toBeInstanceOf(CommandError);
+    expect(err).toBeInstanceOf(FastvulnError);
+    expect(err.exitCode).toBe(2);
+    expect(err.message).toBe("fastvuln check failed (exit 2): check: read queries: EOF");
+  });
+
+  test("sync builds its flags and returns the state", async () => {
+    const state = { outcome: "installed", origin: "ghcr.io/x/y:current", source: "osv", bundle_sha256: "ab", shards: ["npm"], built_at: "", verified_at: "", checked_at: "" };
+    const { runner, calls } = recorder(JSON.stringify(state));
+    const c = new Client({ runner });
+    expect((await c.sync({ stream: "ghcr.io/x/y:current", minInterval: "0s", force: true })).outcome).toBe("installed");
+    expect(calls[0]?.args).toEqual(["sync", "--json", "--oci", "ghcr.io/x/y:current", "--min-interval", "0s", "--force"]);
+    await c.sync({ fromOSV: { ecosystems: ["npm", "PyPI"] } });
+    expect(calls[1]?.args).toEqual(["sync", "--json", "--from-osv", "--ecosystems", "npm,PyPI"]);
+  });
+
+  test("a failed sync is a CommandError", async () => {
+    const { runner } = recorder("", 1, "sync: 403 Forbidden");
+    expect(new Client({ runner }).sync()).rejects.toThrow(CommandError);
+  });
+});
+
+test("requireDatabase", () => {
+  const r = parseReport(structuredClone(golden));
+  expect(() => requireDatabase(r)).not.toThrow();
+  const missing: Report = { ...r, database: { status: "missing", max_age_seconds: 1 } };
+  expect(() => requireDatabase(missing)).toThrow(DatabaseMissingError);
+  const stale: Report = { ...r, database: { status: "stale", age_seconds: 3 * 86400, max_age_seconds: 1 } };
+  expect(() => requireDatabase(stale)).not.toThrow();
+  expect(() => requireDatabase(stale, { failOnStale: true })).toThrow(DatabaseStaleError);
+  expect(() => requireDatabase(stale, { failOnStale: true })).toThrow("verified 72h ago");
+});
+
+describe("spawnRunner", () => {
+  test("passes args and stdin, returns exit code and output", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fastvuln-client-"));
+    const bin = join(dir, "fastvuln");
+    writeFileSync(
+      bin,
+      `#!/usr/bin/env bun\nconst q = await Bun.stdin.json();\nconsole.log(JSON.stringify({ args: process.argv.slice(2), q }));\nconsole.error("note");\nprocess.exit(1);\n`,
+    );
+    chmodSync(bin, 0o755);
+    const out = await spawnRunner(bin)(["check", "--stdin"], JSON.stringify([{ ecosystem: "npm", name: "x", version: "1.0.0" }]));
+    expect(out.code).toBe(1);
+    expect(out.stderr.trim()).toBe("note");
+    expect(JSON.parse(out.stdout)).toEqual({ args: ["check", "--stdin"], q: [{ ecosystem: "npm", name: "x", version: "1.0.0" }] });
+  });
+
+  test("a missing binary is a BinaryNotFoundError that says how to fix it", async () => {
+    const err = await spawnRunner("/nonexistent/fastvuln")(["check"], "[]").catch((e) => e);
+    expect(err).toBeInstanceOf(BinaryNotFoundError);
+    expect(err.message).toContain("FASTVULN_BIN");
+  });
+});

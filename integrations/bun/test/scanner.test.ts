@@ -1,8 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { type CheckReport, type Runner, isRegistryVersion, optionsFromEnv, scan, spawnRunner } from "../src/scanner.ts";
+import type { Report, Runner } from "fastvuln-client";
+import { isRegistryVersion, optionsFromEnv, scan } from "../src/scanner.ts";
 import { scanner } from "../src/index.ts";
 
 const pkg = (name: string, version: string, tarball = `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`): Bun.Security.Package => ({
@@ -12,7 +10,7 @@ const pkg = (name: string, version: string, tarball = `https://registry.npmjs.or
   requestedRange: `^${version}`,
 });
 
-function report(overrides: Partial<CheckReport> = {}): CheckReport {
+function report(overrides: Partial<Report> = {}): Report {
   return {
     schema_version: 1,
     database: { status: "fresh", verified_at: "2026-12-01T11:00:00Z", age_seconds: 3600, max_age_seconds: 172800 },
@@ -42,10 +40,10 @@ function report(overrides: Partial<CheckReport> = {}): CheckReport {
 }
 
 /** A runner that records its call and answers with a fixed report. */
-function fake(answer: CheckReport | string, code = 1) {
+function fake(answer: Report | string, code = 1) {
   const calls: { args: string[]; stdin: unknown }[] = [];
   const runner: Runner = async (args, stdin) => {
-    calls.push({ args, stdin: JSON.parse(stdin) });
+    calls.push({ args, stdin: JSON.parse(stdin ?? "null") });
     return { code, stdout: typeof answer === "string" ? answer : JSON.stringify(answer), stderr: "boom" };
   };
   return { runner, calls };
@@ -131,27 +129,7 @@ describe("scan", () => {
 
   test("unreadable output and unknown schema versions fail loudly", async () => {
     expect(scan(packages, { runner: fake("panic: oops", 2).runner })).rejects.toThrow("fastvuln check failed (exit 2): boom");
-    expect(scan(packages, { runner: fake(report({ schema_version: 2 })).runner })).rejects.toThrow("schema 2");
-  });
-});
-
-describe("process", () => {
-  test("spawnRunner passes stdin and returns exit code and output", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "fastvuln-bun-"));
-    const bin = join(dir, "fastvuln");
-    writeFileSync(
-      bin,
-      `#!/usr/bin/env bun\nconst q = await Bun.stdin.json();\nconsole.log(JSON.stringify({ args: process.argv.slice(2), q }));\nconsole.error("note");\nprocess.exit(1);\n`,
-    );
-    chmodSync(bin, 0o755);
-    const out = await spawnRunner(bin)(["check", "--stdin"], JSON.stringify([{ ecosystem: "npm", name: "x", version: "1.0.0" }]));
-    expect(out.code).toBe(1);
-    expect(out.stderr.trim()).toBe("note");
-    expect(JSON.parse(out.stdout)).toEqual({ args: ["check", "--stdin"], q: [{ ecosystem: "npm", name: "x", version: "1.0.0" }] });
-  });
-
-  test("a missing binary says how to fix it", async () => {
-    expect(spawnRunner("/nonexistent/fastvuln")(["check"], "[]")).rejects.toThrow("FASTVULN_BIN");
+    expect(scan(packages, { runner: fake(report({ schema_version: 2 })).runner })).rejects.toThrow("schema_version 2");
   });
 });
 

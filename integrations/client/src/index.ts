@@ -1,0 +1,8 @@
+// Typed client for the fastvuln CLI: check package versions and lockfiles
+// against the local vulnerability and malware database, and keep it synced.
+
+export { Client, requireDatabase, spawnRunner } from "./client.ts";
+export type { CheckOptions, ClientOptions, DatabaseState, Runner, SyncOptions, SyncOutcome } from "./client.ts";
+export { BinaryNotFoundError, CommandError, DatabaseMissingError, DatabaseStaleError, FastvulnError, UnsupportedOutputError, formatAge } from "./errors.ts";
+export { ExitCode, SCHEMA_VERSION, exitCode, parseReport } from "./report.ts";
+export type { Database, DatabaseStatus, Finding, Kind, Query, Reason, Report, Result, Severity, Summary, Verdict } from "./report.ts";

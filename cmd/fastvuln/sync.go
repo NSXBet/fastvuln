@@ -62,7 +62,11 @@ func runSync(args []string) {
 	}
 	fmt.Fprintln(os.Stderr, describeSync(res.Outcome, res.State, time.Now()))
 	if *jsonOut {
-		b, _ := json.MarshalIndent(res.State, "", "  ")
+		// The state, with what this sync did.
+		b, _ := json.MarshalIndent(struct {
+			Outcome fastvuln.SyncOutcome `json:"outcome"`
+			*localdb.State
+		}{res.Outcome, res.State}, "", "  ")
 		fmt.Println(string(b))
 	}
 }
