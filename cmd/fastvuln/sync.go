@@ -11,6 +11,7 @@ import (
 
 	"github.com/NSXBet/fastvuln"
 	"github.com/NSXBet/fastvuln/localdb"
+	"github.com/NSXBet/fastvuln/stream/oci"
 )
 
 func runSync(args []string) {
@@ -23,7 +24,7 @@ func runSync(args []string) {
 	baseURL := fs.String("base-url", "", "with --from-osv: OSV base URL (empty = public)")
 	verify := fs.Bool("verify", false, "check every file of the local database against its manifest, then exit")
 	jsonOut := fs.Bool("json", false, "print the database state as JSON on stdout")
-	sf := addStoreFlags(fs)
+	of := addOCIFlags(fs)
 	_ = fs.Parse(args)
 
 	db, err := dbf.open()
@@ -48,8 +49,13 @@ func runSync(args []string) {
 		if *minInterval == 0 {
 			opts.MinInterval = -1 // the flag's 0 means "always ask"; the SDK's zero means the default
 		}
-		if *sf.oci != "" || *sf.bucket != "" {
-			opts.Store = sf.store(ctx)
+		if *of.ref != "" {
+			be, err := oci.Parse(*of.ref)
+			if err != nil {
+				fail("%v", err)
+			}
+			be.Username, be.Password = os.Getenv("FASTVULN_OCI_USERNAME"), os.Getenv("FASTVULN_OCI_PASSWORD")
+			opts.Store = oci.New(be)
 		}
 		res, err = db.Sync(ctx, opts)
 	}

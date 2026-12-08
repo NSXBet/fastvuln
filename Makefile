@@ -149,3 +149,8 @@ act-ram-compare: act-check ## Run the ram-compare workflow locally via act
 	act workflow_dispatch \
 		-W .github/workflows/ram-compare.yml \
 		-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+# ---------- Release dry run ----------
+.PHONY: release-snapshot
+release-snapshot: ## Build every release archive into dist/ without publishing (GoReleaser)
+	mise x goreleaser@2.20.0 -- goreleaser release --snapshot --clean --skip=publish

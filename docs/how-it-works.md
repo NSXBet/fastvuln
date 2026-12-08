@@ -163,7 +163,8 @@ localdb/             the on-disk database (ADR-0013)
 lockfile/            lockfiles as queries (osv-scalibr extractors)
 stream/              bundle streams; stream/oci (GHCR), stream/s3, stream/streamtest
 internal/fst/        FST engine (builder, bundle, engine, ranges, delta, version)
-cmd/fastvuln/        CLI: sync, check, scan, and the pipeline (build-full, apply-delta, publish, …)
+cmd/fastvuln/        CLI: sync, check, scan
+cmd/fastvuln-build/  pipeline: build-full, apply-delta, drift, publish, fetch, verified
 examples/embed/      a third-party CLI with fastvuln built in
 integrations/bun/    Bun install scanner
 bench/               benchmarks (ramcompare, lsmsecondary) + validation harness

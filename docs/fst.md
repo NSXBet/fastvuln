@@ -64,7 +64,7 @@ The engine itself lives in `internal/fst`; `vulndb` is its public surface.
 
 ## Build & ship
 
-The `cmd/fastvuln` worker and the `build-full` / `build-delta` GitHub Actions
+The `cmd/fastvuln-build` worker and the `build-full` / `build-delta` GitHub Actions
 build the per-shard bundle and publish it as the `fastvuln-bundle` artifact
 (`bundle.tar.gz`). See the top-level README's "Run your own worker", and
 [`deployment.md`](deployment.md) for the orc + snapshot-store + pods layout.

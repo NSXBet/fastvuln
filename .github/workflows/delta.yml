@@ -34,7 +34,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bootstrap
-      - run: go build -o fastvuln ./cmd/fastvuln
+      - run: go build -o fastvuln-build ./cmd/fastvuln-build
 
       # ---- where the chain continues from ----
       - name: Download latest bundle (POC mode)
@@ -68,7 +68,7 @@ jobs:
           FASTVULN_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p inbound
-          ./fastvuln fetch --out=inbound/bundle.tar.gz > live.json
+          ./fastvuln-build fetch --out=inbound/bundle.tar.gz > live.json
           # first "sha256" field of the pointer JSON; no jq on the runner image
           echo "sha256=$(sed -n 's/^  "sha256": "\([0-9a-f]*\)",$/\1/p' live.json)" >> "$GITHUB_OUTPUT"
 
@@ -78,7 +78,7 @@ jobs:
           # shard set is decided by build-full; a delta that updated only some
           # of them would leave the rest silently stale. apply-delta also
           # refuses a delta that shrinks a shard by more than 2% (--max-shrink).
-          ./fastvuln apply-delta \
+          ./fastvuln-build apply-delta \
             --in=./inbound/bundle.tar.gz \
             --out=bundle.tar.gz \
             --summary=summary.json \
@@ -123,7 +123,7 @@ jobs:
         env:
           FASTVULN_OCI_USERNAME: ${{ github.actor }}
           FASTVULN_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: ./fastvuln publish --in=bundle.tar.gz
+        run: ./fastvuln-build publish --in=bundle.tar.gz
 
       # Nothing to apply still proves the live bundle current as of now; that is
       # the verified_at consumers alert on. Quoting the sha256 we started from
@@ -133,4 +133,4 @@ jobs:
         env:
           FASTVULN_OCI_USERNAME: ${{ github.actor }}
           FASTVULN_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
-        run: ./fastvuln verified --sha256=${{ steps.live.outputs.sha256 }}
+        run: ./fastvuln-build verified --sha256=${{ steps.live.outputs.sha256 }}

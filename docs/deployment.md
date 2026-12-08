@@ -116,7 +116,7 @@ export FASTVULN_S3_ENDPOINT=http://127.0.0.1:4566 FASTVULN_S3_BUCKET=fastvuln-it
 export FASTVULN_S3_ACCESS_KEY=test FASTVULN_S3_SECRET_KEY=test
 docker run -d -p 5000:5000 registry:3.0.0
 export FASTVULN_OCI_TEST_REGISTRY=http://127.0.0.1:5000
-go test -count=1 -run Integration -v ./stream/s3/ ./stream/oci/ ./cmd/fastvuln/
+go test -count=1 -run Integration -v ./stream/s3/ ./stream/oci/ ./cmd/fastvuln-build/
 ```
 
 The same tests run in CI (`store-integration` job); the S3 ones pass against
