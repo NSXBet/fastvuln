@@ -42,7 +42,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_CACHE_DIR` | CLI, client, scanner | local database root |
 | `FASTVULN_OCI_REPO` | `sync` | the OCI stream to read |
 | `FASTVULN_OCI_USERNAME`, `FASTVULN_OCI_PASSWORD` | `sync` | credentials for a private registry |
-| `FASTVULN_BIN` | client, scanner | the `fastvuln` binary to run |
+| `FASTVULN_BIN` | scanner | the `fastvuln` binary to run (the client takes `new Client({ bin })`) |
 | `FASTVULN_MAX_AGE` | scanner | `--max-age` for its checks |
 | `FASTVULN_FATAL_SEVERITY` | scanner | `critical`, `high`, `medium` or `low`: vulnerabilities at or above it cancel the install |
 | `FASTVULN_FAIL_ON_STALE` | scanner | `1` stops the install on a stale database |
@@ -61,7 +61,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | Verdict | Meaning |
 |---|---|
 | `vulnerable` | at least one advisory matches; `findings` lists them |
-| `not_vulnerable` | the database covers the package and no range matches |
+| `not_vulnerable` | the database holds the ecosystem and no advisory range matches; a name OSV has never seen is `not_vulnerable` too |
 | `unknown` | no answer; `reason` says why |
 
 | Reason | Meaning | Exit without `--strict` |

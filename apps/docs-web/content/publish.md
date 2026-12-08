@@ -18,6 +18,8 @@ order: 1
 
 Both share the `fastvuln-publish` concurrency group, so only one writes at a time.
 
+> **Gap:** the workflows run on `self-hosted-amd64` runners and pin actions from the `nsx-actions` mirror organisation. In a fork, point `runs-on` at your runners and the `uses:` lines at the upstream actions, pinned by commit.
+
 ## Where it publishes
 
 The workflows pick the first that is configured:

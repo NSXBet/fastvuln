@@ -37,7 +37,7 @@ order: 3
 | `fastvuln` missing, or a check slower than `FASTVULN_TIMEOUT_MS` | error | install stopped |
 | Database older than its max age | warning | with `FASTVULN_FAIL_ON_STALE=1`, install stopped |
 
-The scanner fails closed: when it cannot get an answer, nothing is installed.
+When the scanner gets no answer at all, nothing is installed. It is not a `--strict` gate: an unknown verdict passes, and a stale database only warns until you set `FASTVULN_FAIL_ON_STALE`.
 
 ## Configuration
 
@@ -53,5 +53,5 @@ The scanner fails closed: when it cannot get an answer, nothing is installed.
 ## What it does not check
 
 - Git, tarball, `file:` and `link:` dependencies: they resolve to specifiers no database can look up, so they are skipped.
-- Unknown verdicts pass: a version fastvuln cannot parse is not blocked. The [CI gate](ci.md) with `--strict` catches those.
+- Unknown verdicts pass: a version fastvuln cannot parse, or one whose advisory range cannot be evaluated, is not blocked. The [CI gate](ci.md) with `--strict` catches those.
 - A vulnerability whose advisory has no CVSS v3 score and no severity label ranks as `unknown`, below every threshold, so it warns.

@@ -16,6 +16,7 @@ The CLI is a thin shell over a Go SDK. A tool that wants the check built in impo
 ```go
 import (
     "context"
+    "log"
     "os"
     "time"
 
@@ -29,8 +30,11 @@ func main() {
     if err != nil {
         panic(err)
     }
-    // At most one conditional request an hour; a failure keeps the old database.
-    _, _ = db.Sync(ctx, fastvuln.SyncOptions{})
+    // At most one conditional request an hour. A failure keeps the old
+    // database; MaxAge below decides whether it is still good enough.
+    if _, err := db.Sync(ctx, fastvuln.SyncOptions{}); err != nil {
+        log.Printf("fastvuln sync: %v", err)
+    }
 
     found, err := lockfile.Extract(ctx, ".")
     if err != nil {
@@ -40,12 +44,15 @@ func main() {
     if err != nil {
         panic(err)
     }
+    if len(found.Queries()) == 0 && len(found.Skipped) == 0 {
+        log.Fatal("fastvuln: no lockfile found") // the CLI exits 2 here too
+    }
     report.Skipped = found.Skipped // an unreadable lockfile is exit 2
     os.Exit(report.ExitCode())     // 0 clean, 1 findings, 2 no answer
 }
 ```
 
-Two lines are easy to drop, and both matter. Copy `found.Skipped` into the report, or an unreadable lockfile looks clean. Decide with `ExitCode()`, which already treats a stale database and a missing ecosystem as no answer.
+Three things are easy to drop, and all matter. Refuse a tree with no lockfile, or an empty scan looks clean. Copy `found.Skipped` into the report, or an unreadable lockfile looks clean. Decide with `ExitCode()`, which already treats a stale database and a missing ecosystem as no answer.
 
 | Package | Use it for |
 |---|---|
@@ -74,15 +81,17 @@ engine, err := vulndb.Open(ctx, vulndb.Config{
 - A refresh that fails, or a bundle that does not verify, leaves the last good snapshot serving. Alert on `now - Snapshot().VerifiedAt` (the publisher stopped) and on `now - Snapshot().CheckedAt` (this process cannot reach the stream).
 - `vulndb.Open` fails when no bundle exists yet. Do not treat that as clean.
 - S3 streams use `stream/s3` here; the CLI reads OCI streams only.
+- Anonymous pulls from GHCR are rate limited, and a fleet behind one NAT shares the limit. Poll every few minutes rather than every minute, or give the service registry credentials or an S3 stream.
+- `defer engine.Close()` when the service stops.
 
 ## TypeScript
 
-`fastvuln-client` drives the CLI with typed results. It runs in Bun and in anything that can spawn a process.
+`fastvuln-client` drives the CLI with typed results. Its default runner uses `Bun.spawn`; elsewhere, such as Node, pass your own `runner`. It does not read `FASTVULN_BIN`: pass `new Client({ bin })` with an absolute path.
 
 ```ts
 import { Client, exitCode, requireDatabase } from "fastvuln-client";
 
-const fastvuln = new Client({ timeoutMs: 30_000 });
+const fastvuln = new Client({ bin: "/usr/local/bin/fastvuln", timeoutMs: 30_000 });
 await fastvuln.sync();
 const report = await fastvuln.scan(".", { strict: true, maxAge: "4h" });
 requireDatabase(report, { failOnStale: true }); // throws when there is no answer to give

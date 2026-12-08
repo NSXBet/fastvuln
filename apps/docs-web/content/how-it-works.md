@@ -21,7 +21,7 @@ fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package ve
 
 - **vulnerable**: the version falls in a range of at least one advisory, or is listed explicitly. Advisories that alias each other (a GHSA and its CVE) are grouped into one finding. A malicious-package report (OpenSSF `MAL-*`) is its own kind, never folded into a vulnerability.
 - **not_vulnerable**: the database holds the package's ecosystem, the version parsed, and no range matched. A package name with advisories against other versions is not a finding.
-- **unknown**: no honest answer. The ecosystem is missing from the database or unsupported, the version does not parse, or a range could not be evaluated. Unknown is never reported as clean; see the [exit codes](reference.md#exit-codes).
+- **unknown**: no honest answer. The ecosystem is missing from the database or unsupported, the version does not parse, or a range could not be evaluated. A missing ecosystem always fails a check (exit `2`); the other unknowns fail it only under `--strict`, so run gates with it. See the [exit codes](reference.md#exit-codes).
 
 Within the snapshot the answer is deterministic: the same database and query always give the same verdict. The snapshot itself trails OSV by the publisher's schedule (10 minutes for changes) plus your sync interval (an hour by default).
 
@@ -38,12 +38,15 @@ Two timestamps tell different stories:
 
 ## Size
 
-Measured on the full public catalog, in memory for the lookup structure:
+Measured on the full public catalog for npm, PyPI and Go (about a million version ranges), bundle format v4, on one Linux x86-64 machine:
 
-| Ecosystems | Ranges | Heap |
-|---|---|---|
-| npm | 247,147 | 8.45 MB |
-| npm + PyPI + Go | 1,013,170 | 17.55 MB |
-| all 18 language ecosystems | 2,666,611 | 43.6 MB |
+| What | Result |
+|---|---|
+| Bundle size | 24.4 MB |
+| Open the local database (mmap) | ~0.4 ms, ~8.7 MiB resident |
+| Open into the heap (a service) | ~25 ms, ~31 MiB Go heap |
+| `fastvuln check --stdin`, 10,000 queries | ~58 ms per process, open included |
+
+The method and the raw numbers are in the repository's [benchmarks](https://github.com/NSXBet/fastvuln/blob/main/docs/benchmarks.md).
 
 Building npm, PyPI and Go straight from the OSV dumps takes about 20 seconds on a laptop. The design decisions behind all of this are recorded in the repository's [ADRs](https://github.com/NSXBet/fastvuln/tree/main/docs/adr).

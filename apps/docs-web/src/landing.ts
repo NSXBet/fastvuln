@@ -25,7 +25,7 @@ function node(x: number, y: number, w: number, title: string, sub: string, you =
 const map = `<div class="map" data-reveal-map>
 <svg viewBox="0 0 1110 370" role="img" aria-labelledby="map-title map-desc">
   <title id="map-title">The fastvuln data path</title>
-  <desc id="map-desc">OSV dumps feed the publisher, fastvuln-build, which writes bundles to a stream: an OCI registry tag or an S3 prefix. fastvuln sync downloads a changed bundle, checks its SHA-256 and size against the pointer and every file against the manifest, and swaps it into the local database. The CI gate, the Bun install scanner and the Go SDK then answer from that local database, offline, refusing a database older than --max-age.</desc>
+  <desc id="map-desc">OSV dumps feed the publisher, fastvuln-build, which writes bundles to a stream: an OCI registry tag or an S3 prefix. fastvuln sync downloads a changed bundle, checks its SHA-256 and size against the pointer and every file against the manifest, and swaps it into the local database. The CLI syncs from OCI; S3 streams are read through the Go SDK. The CI gate, the Bun install scanner and the Go SDK then answer from that local database, offline, and a gate refuses a database older than --max-age.</desc>
   <rect class="boundary" x="200" y="30" width="430" height="180" rx="10"/>
   <text class="boundary-label" x="216" y="54">WHO CAN WRITE THE STREAM</text>
   <rect class="boundary" x="660" y="30" width="435" height="325" rx="10"/>
@@ -87,7 +87,7 @@ FASTVULN_FAIL_ON_STALE=1`,
 _, _ = db.Sync(ctx, fastvuln.SyncOptions{})
 found, _ := lockfile.Extract(ctx, ".")
 report, _ := db.Check(ctx, found.Queries(),
-    fastvuln.CheckOptions{Strict: true})
+    fastvuln.CheckOptions{Strict: true, MaxAge: 4 * time.Hour})
 report.Skipped = found.Skipped
 os.Exit(report.ExitCode())`,
     note: "The same report and exit code as the CLI, in-process. <a href=\"embed.html\">Embed it</a>.",
@@ -98,10 +98,10 @@ os.Exit(report.ExitCode())`,
     lang: "ts",
     code: `const fastvuln = new Client();
 await fastvuln.sync();
-const report = await fastvuln.scan(".", { strict: true });
-requireDatabase(report);
+const report = await fastvuln.scan(".", { strict: true, maxAge: "4h" });
+requireDatabase(report, { failOnStale: true });
 process.exit(exitCode(report));`,
-    note: "Typed results over the CLI, for Bun and Node tooling. <a href=\"embed.html#typescript\">TypeScript client</a>.",
+    note: "Typed results over the CLI, for Bun tooling (bring a runner for Node). <a href=\"embed.html#typescript\">TypeScript client</a>.",
   },
 ];
 
@@ -141,7 +141,7 @@ export const landing = `
   <div class="wrap">
     <div class="section__head">
       <span class="label">The data path</span>
-      <h2 id="path">OSV, a publisher, your disk. Every hop is checked.</h2>
+      <h2 id="path">OSV, a publisher, your disk. Every download is checked.</h2>
       <p>Work happens once, upstream. What reaches your machine is verified before it can answer, and nothing after the sync touches the network.</p>
     </div>
     ${map}
@@ -159,7 +159,7 @@ export const landing = `
     <div class="section__head reveal">
       <span class="label">Up in a minute</span>
       <h2 id="ways">Four ways in, one answer.</h2>
-      <p>The CLI, the Bun scanner, the Go SDK and the TypeScript client share one report and one exit code, so a gate means the same thing everywhere.</p>
+      <p>The CLI, the Go SDK and the TypeScript client share one report and one exit code, so a gate means the same thing everywhere. The Bun scanner maps the same report onto install warnings and cancellations.</p>
     </div>
     <div class="reveal">${ways}</div>
   </div>
@@ -173,8 +173,8 @@ export const landing = `
     </div>
     <div class="facts">
       <div class="fact reveal"><h3>The exact version, not the name</h3><p>lodash 4.18.0 is vulnerable and 4.18.1 is not. A package that once had an advisory is not a finding; the version you install has to fall in an affected range.</p></div>
-      <div class="fact reveal"><span class="num">4 ms</span><h3>A whole CLI check</h3><p>Measured end to end on a laptop, from process start to exit, against npm, PyPI and Go.</p></div>
-      <div class="fact reveal"><span class="num">17.6 MB</span><h3>npm, PyPI and Go in memory</h3><p>About a million version ranges, from the complete public OSV catalog.</p></div>
+      <div class="fact reveal"><span class="num">4 ms</span><h3>One package, one CLI run</h3><p>From process start to exit on a laptop, against npm, PyPI and Go. 10,000 packages take about 58 ms.</p></div>
+      <div class="fact reveal"><span class="num">0.4 ms</span><h3>To open npm, PyPI and Go</h3><p>About a million version ranges, memory-mapped from a 24 MB database, about 9 MiB resident.</p></div>
       <div class="fact reveal"><h3>Malware is its own kind</h3><p>OpenSSF malicious-package reports are never folded into a vulnerability, and they cancel a Bun install at any severity setting.</p></div>
     </div>
   </div>

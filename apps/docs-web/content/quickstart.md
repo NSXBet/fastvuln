@@ -17,6 +17,7 @@ There is no tagged release yet. Build the CLI from source with Go 1.25:
 git clone https://github.com/NSXBet/fastvuln
 cd fastvuln
 go build -o fastvuln ./apps/cli/cmd/fastvuln
+sudo install fastvuln /usr/local/bin/   # or anywhere on your PATH
 ```
 
 Release archives for Linux, macOS and Windows (amd64 and arm64) come with the first tag, with a `checksums.txt` beside them.
@@ -49,7 +50,7 @@ npm lodash@4.17.20: vulnerable
   vuln medium GHSA-xxjr-mmjv-4gpg (aka CVE-2025-13465)
 ```
 
-A reported malicious package is its own kind, listed first:
+A reported malicious package is its own kind, listed first. Each line is the kind, the severity and the advisory id; malware records carry no severity score, hence `unknown`:
 
 ```text
 $ fastvuln check npm flatmap-stream 0.1.1
