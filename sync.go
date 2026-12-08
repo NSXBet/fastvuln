@@ -71,8 +71,10 @@ type SyncResult struct {
 
 // Sync brings the local database up to date with a bundle stream: one
 // conditional read of the stream's pointer, and a download only when it
-// names a different bundle. On error the database is left as it was; the
-// returned error wraps the cause (stream.ErrNoPointer, an HTTP status, …).
+// names a different bundle. On error the database is left as it was, except
+// that its state records the failure (State.FailedAt, State.LastError) so
+// the next Sync backs off (ErrSyncBackoff); the returned error wraps the
+// cause (stream.ErrNoPointer, an oci.StatusError, …).
 func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	st := opts.Store
 	if st == nil {
@@ -102,15 +104,17 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		return &SyncResult{SyncSkipped, cur}, nil
 	}
 	if same && !opts.Force && !cur.FailedAt.IsZero() && now.Sub(cur.FailedAt) < min(minInterval, SyncFailureBackoff) {
-		return nil, fmt.Errorf("sync %s: %w (%s ago: %s)", origin, ErrSyncBackoff, now.Sub(cur.FailedAt).Round(time.Second), cur.LastError)
+		return nil, fmt.Errorf("%w (%s ago: %s)", ErrSyncBackoff, now.Sub(cur.FailedAt).Round(time.Second), cur.LastError)
 	}
 	// A failure is recorded on the live database of this origin, so the next
-	// Sync backs off; a caller canceling is not the origin failing.
+	// Sync backs off; a caller canceling is not the origin failing. With no
+	// database of this origin there is nowhere to record it, and every Sync
+	// tries again.
 	failed := func(err error) error {
 		err = fmt.Errorf("sync %s: %w", origin, err)
 		if same && ctx.Err() == nil {
 			_, _ = db.local.Update(func(s *localdb.State) {
-				s.FailedAt = now
+				s.FailedAt = db.now().UTC()
 				s.LastError = err.Error()
 			})
 		}
@@ -147,7 +151,9 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	}
 	next := localdb.State{Origin: origin, PointerVersion: newVersion, VerifiedAt: p.VerifiedAt, CheckedAt: now}
 	if err := db.local.Install(b, next, p.Sha256); err != nil {
-		return nil, err
+		// A bundle this build cannot install (or a full disk) would be
+		// downloaded again on every Sync: back off as for a download error.
+		return nil, failed(err)
 	}
 	installed, err := db.local.State()
 	return &SyncResult{SyncInstalled, installed}, err

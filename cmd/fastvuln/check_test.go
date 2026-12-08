@@ -25,7 +25,7 @@ func cacheRoot(t *testing.T, verifiedAt time.Time) string {
 		t.Fatal(err)
 	}
 	st := localdb.State{Origin: "test", VerifiedAt: verifiedAt, CheckedAt: verifiedAt}
-	if err := db.Install(fixture.CheckBundle(verifiedAt.Add(-24*time.Hour)), st, "sha"); err != nil {
+	if err := db.Install(fixture.CheckBundle(verifiedAt.Add(-24*time.Hour)), st, "5ba5"); err != nil {
 		t.Fatal(err)
 	}
 	return root

@@ -33,7 +33,7 @@ func checkDB(t *testing.T, verifiedAt *time.Time) *fastvuln.DB {
 			t.Fatal(err)
 		}
 		st := localdb.State{Origin: "test", VerifiedAt: *verifiedAt, CheckedAt: *verifiedAt}
-		if err := local.Install(fixture.CheckBundle(c0.Add(-24*time.Hour)), st, "sha"); err != nil {
+		if err := local.Install(fixture.CheckBundle(c0.Add(-24*time.Hour)), st, "5ba5"); err != nil {
 			t.Fatal(err)
 		}
 	}

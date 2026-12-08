@@ -179,7 +179,7 @@ func TestSyncOtherOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := local.Install(fixture.MalwareBundle("x", s0), localdb.State{Origin: fastvuln.OSVOrigin, CheckedAt: s0}, "local"); err != nil {
+	if err := local.Install(fixture.MalwareBundle("x", s0), localdb.State{Origin: fastvuln.OSVOrigin, CheckedAt: s0}, "0ca1"); err != nil {
 		t.Fatal(err)
 	}
 	mem := &memStream{}
