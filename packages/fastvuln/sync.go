@@ -22,6 +22,15 @@ const DefaultStream = "ghcr.io/nsxbet/fastvuln-bundle:current"
 // network, when SyncOptions.MinInterval is zero.
 const DefaultMinInterval = time.Hour
 
+// DefaultPollAfter is how old the last poll of the stream may be before
+// Refresh polls again, when RefreshOptions.PollAfter is zero.
+const DefaultPollAfter = 10 * time.Minute
+
+// staleDebounce is the least time between two Refresh polls while the
+// database is stale: often enough to pick up a publisher that recovers,
+// rarely enough that a burst of installs makes one request.
+const staleDebounce = time.Minute
+
 // SyncFailureBackoff is the least time between a Sync that failed to reach
 // the stream and the next one that tries again (or MinInterval, if shorter).
 const SyncFailureBackoff = 5 * time.Minute
@@ -97,6 +106,14 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	if minInterval == 0 {
 		minInterval = DefaultMinInterval
 	}
+	// One sync at a time per database: a second one (an install while the
+	// background timer syncs) waits, then reads the state the first left
+	// and normally skips the network.
+	unlock, err := db.local.Lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	now := db.now().UTC()
 	origin := st.Backend.String()
 	cur, err := db.local.State()
@@ -168,6 +185,48 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	}
 	installed, err := db.local.State()
 	return &SyncResult{SyncInstalled, installed}, err
+}
+
+// RefreshOptions configures Refresh.
+type RefreshOptions struct {
+	// Stream and Store select the stream as in SyncOptions.
+	Stream string
+	Store  *stream.Store
+	// PollAfter: a database whose last poll is older than this is polled
+	// (one conditional request); zero means DefaultPollAfter.
+	PollAfter time.Duration
+	// MaxAge: a database the publisher confirmed longer ago than this is
+	// polled after a minute even if polled recently; zero means
+	// DefaultMaxAge. Use the MaxAge of the Check that follows.
+	MaxAge time.Duration
+}
+
+// Refresh syncs only when it is due, for the path in front of an install:
+// a missing database always, a stale one at most once a minute, a fresh one
+// when its last poll is older than PollAfter. Otherwise it returns at once
+// (SyncSkipped) without touching the network. Bound it with ctx: on error
+// the installed database is unchanged, and the Check that follows reports
+// its freshness.
+func (db *DB) Refresh(ctx context.Context, opts RefreshOptions) (*SyncResult, error) {
+	pollAfter := opts.PollAfter
+	if pollAfter <= 0 {
+		pollAfter = DefaultPollAfter
+	}
+	maxAge := opts.MaxAge
+	if maxAge <= 0 {
+		maxAge = DefaultMaxAge
+	}
+	interval := pollAfter
+	st, err := db.local.State()
+	switch {
+	case err != nil:
+		interval = -1 // missing or unreadable: always ask
+	default:
+		if f, _ := st.Freshness(db.now(), maxAge); f != localdb.Fresh {
+			interval = min(interval, staleDebounce)
+		}
+	}
+	return db.Sync(ctx, SyncOptions{Stream: opts.Stream, Store: opts.Store, MinInterval: interval})
 }
 
 // OSVOptions configures SyncFromOSV.

@@ -41,6 +41,7 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	strict := fs.Bool("strict", false, "exit 2 when any query is unknown")
 	stdinMode := fs.Bool("stdin", false, `read queries as a JSON array of {"ecosystem","name","version"} from stdin`)
 	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json); implied by --stdin")
+	rf := addRefreshFlags(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
@@ -73,11 +74,13 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "check: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
+	synced := rf.run(db, *maxAge, stderr)
 	rep, err := db.Check(context.Background(), queries, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
+	rep.Sync = synced
 	if *jsonOut {
 		writeJSON(stdout, rep)
 	} else {

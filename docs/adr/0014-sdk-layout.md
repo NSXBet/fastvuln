@@ -59,7 +59,7 @@ renamed if a second consumer appears.
   a golden test pins the output, and the TypeScript client validates every
   report it reads against the schema's required fields.
 - Zero values are useful: an empty `SyncOptions` syncs from the public
-  stream at most once an hour, an empty `CheckOptions` uses a 48 h max age.
+  stream at most once an hour, an empty `CheckOptions` uses a 2 h max age.
   A negative `MinInterval` always reaches the network.
 
 ### The CLI

@@ -108,3 +108,30 @@ func TestCheckHelpAndFlagOrder(t *testing.T) {
 		t.Fatalf("flag after args: exit %d %q", code, errOut.String())
 	}
 }
+
+// --sync refreshes before checking; a sync that fails is reported in the
+// report, and the check still answers from the installed database.
+func TestCheckSyncFirst(t *testing.T) {
+	root := cacheRoot(t, time.Now().Add(-time.Hour))
+	var out, errOut bytes.Buffer
+	args := []string{"--cache-dir", root, "--sync", "--sync-timeout", "5s", "--oci", "127.0.0.1:1/none/bundle:current", "--json", "npm", "lodash", "4.17.21"}
+	if code := check(args, nil, &out, &errOut); code != fastvuln.ExitClean {
+		t.Fatalf("exit %d, stderr %s", code, errOut.String())
+	}
+	checkOutputSchema(t, out.Bytes())
+	var rep fastvuln.Report
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatal(err)
+	}
+	if rep.Sync == nil || rep.Sync.Error == "" || rep.Sync.Outcome != "" || !strings.Contains(errOut.String(), "sync failed") {
+		t.Fatalf("sync report %+v, stderr %q", rep.Sync, errOut.String())
+	}
+	if rep.Database.CheckedAt == nil {
+		t.Fatalf("database has no checked_at: %+v", rep.Database)
+	}
+
+	out.Reset()
+	if code := check([]string{"--cache-dir", root, "npm", "lodash", "4.17.21"}, nil, &out, &errOut); code != fastvuln.ExitClean || strings.Contains(out.String(), "sync") {
+		t.Fatalf("without --sync: exit %d, %s", code, out.String())
+	}
+}

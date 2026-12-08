@@ -103,10 +103,18 @@ describe("Client", () => {
     expect(JSON.parse(calls[0]?.stdin ?? "")).toEqual([{ ecosystem: "npm", name: "lodash", version: "4.17.20" }]);
   });
 
-  test("check with no queries does not run fastvuln", async () => {
-    const { runner, calls } = recorder("");
-    expect(await new Client({ runner }).check([])).toBeUndefined();
-    expect(calls).toHaveLength(0);
+  test("check with no queries still reports the database", async () => {
+    const { runner, calls } = recorder(JSON.stringify(golden), 1);
+    expect((await new Client({ runner }).check([])).database.status).toBe("fresh");
+    expect(calls[0]?.stdin).toBe("[]");
+  });
+
+  test("check with sync passes the sync flags", async () => {
+    const { runner, calls } = recorder(JSON.stringify(golden), 1);
+    await new Client({ runner }).check([], { sync: { timeout: "5s", after: "1m", stream: "r/x:current" } });
+    expect(calls[0]?.args).toEqual(["check", "--stdin", "--sync", "--sync-timeout", "5s", "--sync-after", "1m", "--oci", "r/x:current"]);
+    await new Client({ runner }).check([], { sync: true });
+    expect(calls[1]?.args).toEqual(["check", "--stdin", "--sync"]);
   });
 
   test("scan passes the directory last", async () => {

@@ -24,6 +24,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	maxAge := fs.Duration("max-age", fastvuln.DefaultMaxAge, "a database not confirmed current within this is stale: no finding exits 2")
 	strict := fs.Bool("strict", false, "exit 2 when any package is unknown")
 	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json)")
+	rf := addRefreshFlags(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
@@ -55,11 +56,13 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
+	synced := rf.run(db, *maxAge, stderr)
 	rep, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
+	rep.Sync = synced
 
 	rep.Skipped = found.Skipped
 	if *jsonOut {

@@ -4,19 +4,30 @@
 import { Client, type ClientOptions, DatabaseStaleError, type Query, type Severity, requireDatabase } from "fastvuln-client";
 
 export interface Options extends ClientOptions {
-  /** `--max-age` for check, e.g. "48h"; default fastvuln's. */
+  /** `--max-age` for check, e.g. "2h"; default fastvuln's. */
   maxAge?: string;
-  /** Vulnerabilities at or above this severity are fatal; below it they warn. "none" (default): every vulnerability warns. Malware is always fatal. */
+  /** Vulnerabilities at or above this severity are fatal; below it they warn. Default "high"; "none": every vulnerability warns. Malware is always fatal. */
   fatalSeverity?: Severity | "none";
-  /** Stop the install when the database is stale (default: report what it finds and print a warning). */
+  /**
+   * Stop the install when the database is stale (default true). False is
+   * the break-glass (FASTVULN_ALLOW_STALE=1): findings are still reported,
+   * and a warning says the answer is old.
+   */
   failOnStale?: boolean;
+  /** Sync before checking when it is due (default true): no database, a stale one, or a last poll older than 10 minutes. */
+  sync?: boolean;
+  /** `--sync-timeout`, e.g. "20s"; default fastvuln's (20s, below DEFAULT_TIMEOUT_MS). */
+  syncTimeout?: string;
   warn?: (message: string) => void;
 }
 
-/** A check reads the local database and takes milliseconds; past this the install should not wait. */
+/** A check takes milliseconds; a sync in front of it at most 20 s (fastvuln's --sync-timeout). Past this the install should not wait. */
 export const DEFAULT_TIMEOUT_MS = 30_000;
 
 const rank: Record<Severity, number> = { unknown: 0, low: 1, medium: 2, high: 3, critical: 4 };
+
+const off = (v: string | undefined) => v === "0" || v === "false" || v === "no";
+const on = (v: string | undefined) => v === "1" || v === "true" || v === "yes";
 
 /** Options from the environment, for the scanner Bun loads. */
 export function optionsFromEnv(env: Record<string, string | undefined>): Options {
@@ -26,7 +37,9 @@ export function optionsFromEnv(env: Record<string, string | undefined>): Options
     timeoutMs: Number(env.FASTVULN_TIMEOUT_MS) > 0 ? Number(env.FASTVULN_TIMEOUT_MS) : undefined,
     maxAge: env.FASTVULN_MAX_AGE || undefined,
     fatalSeverity: fatal && (fatal === "none" || fatal in rank) ? (fatal as Severity | "none") : undefined,
-    failOnStale: env.FASTVULN_FAIL_ON_STALE === "1" || env.FASTVULN_FAIL_ON_STALE === "true",
+    failOnStale: !on(env.FASTVULN_ALLOW_STALE),
+    sync: !off(env.FASTVULN_SYNC),
+    syncTimeout: env.FASTVULN_SYNC_TIMEOUT || undefined,
   };
 }
 
@@ -49,12 +62,16 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
     queries.push({ ecosystem: "npm", name: p.name, version: p.version });
   }
 
-  const report = await new Client({ ...opts, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS }).check(queries, { maxAge: opts.maxAge });
-  if (!report) return [];
-  requireDatabase(report, { failOnStale: opts.failOnStale });
-  if (report.database.status === "stale") warn(new DatabaseStaleError(report.database.age_seconds).message);
+  // Even with nothing to query the check runs: it syncs when due and
+  // reports a missing or stale database, which must stop the install too.
+  const sync = (opts.sync ?? true) ? (opts.syncTimeout ? { timeout: opts.syncTimeout } : true) : undefined;
+  const report = await new Client({ ...opts, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS }).check(queries, { maxAge: opts.maxAge, sync });
+  if (report.sync?.error) warn(`fastvuln: sync failed (${report.sync.error}); checked against the installed database`);
+  const failOnStale = opts.failOnStale ?? true;
+  requireDatabase(report, { failOnStale });
+  if (report.database.status === "stale") warn(`${new DatabaseStaleError(report.database.age_seconds).message} (FASTVULN_ALLOW_STALE is set)`);
 
-  const threshold = opts.fatalSeverity ?? "none";
+  const threshold = opts.fatalSeverity ?? "high";
   const advisories: Bun.Security.Advisory[] = [];
   for (const r of report.results) {
     for (const f of r.findings ?? []) {

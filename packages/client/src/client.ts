@@ -71,10 +71,17 @@ export interface ClientOptions {
 }
 
 export interface CheckOptions {
-  /** A database not confirmed current within this is stale, e.g. "48h" (fastvuln's default). */
+  /** A database not confirmed current within this is stale, e.g. "1h"; default fastvuln's (2h). */
   maxAge?: string;
   /** Count an unknown verdict as no answer in exitCode. */
   strict?: boolean;
+  /**
+   * Sync first when it is due (no database, a stale one, or a last poll
+   * older than `after`, default 10m), within `timeout` (default 20s). A
+   * failed sync is reported in Report.sync; the check still answers from the
+   * installed database, and its freshness decides the exit code.
+   */
+  sync?: boolean | { timeout?: string; after?: string; stream?: string };
 }
 
 export interface SyncOptions {
@@ -131,9 +138,8 @@ export class Client {
     this.#dbArgs = [...(opts.cacheDir ? ["--cache-dir", opts.cacheDir] : []), ...(opts.name ? ["--name", opts.name] : [])];
   }
 
-  /** Checks package versions. An empty list resolves without running fastvuln. */
-  async check(queries: Query[], opts: CheckOptions = {}): Promise<Report | undefined> {
-    if (queries.length === 0) return undefined;
+  /** Checks package versions. An empty list still reports the database (and syncs it, with sync). */
+  async check(queries: Query[], opts: CheckOptions = {}): Promise<Report> {
     const args = ["check", "--stdin", ...this.#dbArgs, ...reportArgs(opts)];
     return this.#report(args, JSON.stringify(queries));
   }
@@ -177,5 +183,13 @@ export class Client {
 }
 
 function reportArgs(opts: CheckOptions): string[] {
-  return [...(opts.maxAge ? ["--max-age", opts.maxAge] : []), ...(opts.strict ? ["--strict"] : [])];
+  const args = [...(opts.maxAge ? ["--max-age", opts.maxAge] : []), ...(opts.strict ? ["--strict"] : [])];
+  if (opts.sync) {
+    const s = opts.sync === true ? {} : opts.sync;
+    args.push("--sync");
+    if (s.timeout) args.push("--sync-timeout", s.timeout);
+    if (s.after) args.push("--sync-after", s.after);
+    if (s.stream) args.push("--oci", s.stream);
+  }
+  return args;
 }

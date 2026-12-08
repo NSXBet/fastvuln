@@ -19,7 +19,7 @@ const SchemaVersion = 1
 
 // DefaultMaxAge is how long a database stays fresh after the publisher last
 // confirmed it current, when CheckOptions.MaxAge is zero.
-const DefaultMaxAge = 48 * time.Hour
+const DefaultMaxAge = 2 * time.Hour
 
 // Exit codes of the CLI's check and scan, and of Report.ExitCode.
 const (
@@ -109,16 +109,31 @@ type Report struct {
 	// empty; a caller that extracted the queries (fastvuln scan, the
 	// lockfile package) fills it in.
 	Skipped []Skip `json:"skipped,omitempty"`
+	// Sync says what a sync run just before the check did. Check leaves it
+	// nil; a caller that refreshed first (fastvuln check --sync) fills it in.
+	Sync *SyncReport `json:"sync,omitempty"`
+}
+
+// SyncReport is what a sync run before a check did, in Report.Sync.
+type SyncReport struct {
+	Outcome    SyncOutcome `json:"outcome,omitempty"` // empty when it failed
+	Error      string      `json:"error,omitempty"`   // the check then answered from the database already installed
+	DurationMs int64       `json:"duration_ms"`
 }
 
 // Database describes the database a Report was answered from.
 type Database struct {
-	Status        localdb.Freshness `json:"status"` // fresh, stale or missing
-	Source        string            `json:"source,omitempty"`
-	BuiltAt       *time.Time        `json:"built_at,omitempty"`
-	VerifiedAt    *time.Time        `json:"verified_at,omitempty"`
-	AgeSeconds    *int64            `json:"age_seconds,omitempty"`
-	MaxAgeSeconds int64             `json:"max_age_seconds"`
+	Status     localdb.Freshness `json:"status"` // fresh, stale or missing
+	Source     string            `json:"source,omitempty"`
+	BuiltAt    *time.Time        `json:"built_at,omitempty"`
+	VerifiedAt *time.Time        `json:"verified_at,omitempty"`
+	AgeSeconds *int64            `json:"age_seconds,omitempty"`
+	// CheckedAt is the local clock: when a sync on this machine last reached
+	// the origin. Freshness is VerifiedAt, the publisher's.
+	CheckedAt     *time.Time `json:"checked_at,omitempty"`
+	FailedAt      *time.Time `json:"failed_at,omitempty"` // set while the last sync failed
+	LastError     string     `json:"last_error,omitempty"`
+	MaxAgeSeconds int64      `json:"max_age_seconds"`
 }
 
 // Result answers one Query.
@@ -214,6 +229,12 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 		rep.Database = Database{Status: status, Source: st.Source, BuiltAt: &builtAt, MaxAgeSeconds: rep.Database.MaxAgeSeconds}
 		if !verifiedAt.IsZero() {
 			rep.Database.VerifiedAt, rep.Database.AgeSeconds = &verifiedAt, &secs
+		}
+		if checkedAt := st.CheckedAt; !checkedAt.IsZero() {
+			rep.Database.CheckedAt = &checkedAt
+		}
+		if failedAt := st.FailedAt; !failedAt.IsZero() {
+			rep.Database.FailedAt, rep.Database.LastError = &failedAt, st.LastError
 		}
 		need := map[string]bool{}
 		for _, q := range queries {

@@ -62,7 +62,21 @@ export interface Database {
   /** When the publisher last confirmed the database current. */
   verified_at?: string;
   age_seconds?: number;
+  /** The local clock: when a sync on this machine last reached the origin. Freshness is verified_at. */
+  checked_at?: string;
+  /** Set while the last sync failed. */
+  failed_at?: string;
+  last_error?: string;
   max_age_seconds: number;
+}
+
+/** What the sync run before the check did (check or scan with sync). */
+export interface SyncReport {
+  /** Absent when the sync failed. */
+  outcome?: "skipped" | "unchanged" | "verified" | "installed";
+  /** Why the sync failed; the check answered from the database already installed. */
+  error?: string;
+  duration_ms: number;
 }
 
 export interface Summary {
@@ -82,6 +96,8 @@ export interface Report {
   skipped?: Skip[];
   /** The check ran with --strict: an unknown verdict or a skipped entry means exit code 2. */
   strict?: boolean;
+  /** Set when the check synced first. */
+  sync?: SyncReport;
 }
 
 const verdicts = new Set<string>(["vulnerable", "not_vulnerable", "unknown"]);

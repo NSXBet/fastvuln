@@ -7,6 +7,17 @@
   "additionalProperties": false,
   "properties": {
     "schema_version": { "const": 1 },
+    "sync": {
+      "type": "object",
+      "description": "what the sync run before this check did (check or scan --sync)",
+      "required": ["duration_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "outcome": { "enum": ["skipped", "unchanged", "verified", "installed"], "description": "absent when the sync failed" },
+        "error": { "type": "string", "description": "why the sync failed; the check answered from the database already installed" },
+        "duration_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
     "database": {
       "type": "object",
       "required": ["status"],
@@ -17,6 +28,9 @@
         "built_at": { "type": "string", "format": "date-time" },
         "verified_at": { "type": "string", "format": "date-time", "description": "last time the publisher confirmed the database current" },
         "age_seconds": { "type": "integer", "minimum": 0, "description": "now - verified_at" },
+        "checked_at": { "type": "string", "format": "date-time", "description": "last time a sync on this machine reached the origin and confirmed the database: the local clock (freshness is verified_at)" },
+        "failed_at": { "type": "string", "format": "date-time", "description": "set while the last sync failed" },
+        "last_error": { "type": "string", "description": "why the last sync failed" },
         "max_age_seconds": { "type": "integer", "minimum": 0 }
       }
     },

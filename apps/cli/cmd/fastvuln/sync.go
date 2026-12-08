@@ -11,7 +11,6 @@ import (
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
-	"github.com/NSXBet/fastvuln/packages/fastvuln/stream/oci"
 )
 
 func runSync(args []string) {
@@ -49,13 +48,8 @@ func runSync(args []string) {
 		if *minInterval == 0 {
 			opts.MinInterval = -1 // the flag's 0 means "always ask"; the SDK's zero means the default
 		}
-		if *of.ref != "" {
-			be, err := oci.Parse(*of.ref)
-			if err != nil {
-				fail("%v", err)
-			}
-			be.Username, be.Password = os.Getenv("FASTVULN_OCI_USERNAME"), os.Getenv("FASTVULN_OCI_PASSWORD")
-			opts.Store = oci.New(be)
+		if opts.Store, err = of.store(); err != nil {
+			fail("%v", err)
 		}
 		res, err = db.Sync(ctx, opts)
 	}

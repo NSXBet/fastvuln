@@ -9,12 +9,10 @@ version 1 on top of [fastvuln-client](../client), which runs
 
 ## Setup
 
-1. Install `fastvuln` and download the database (repeat it from cron or CI;
-   it does nothing if it checked less than an hour ago):
-
-   ```sh
-   fastvuln sync
-   ```
+1. Install `fastvuln`. The scanner syncs the database itself before each
+   check when it is due (none yet, older than the max age, or last polled
+   more than 10 minutes ago), within 20 seconds. A background sync keeps
+   installs from waiting on it (see the docs site, "Keep it fresh").
 
 2. Add the scanner to the project's dev dependencies, then point
    `bunfig.toml` at it. The order matters: Bun refuses every install while
@@ -25,8 +23,7 @@ version 1 on top of [fastvuln-client](../client), which runs
    scanner = "fastvuln-bun-scanner"
    ```
 
-Checked end to end with Bun 1.4.5: `bun add lodash@4.17.20` with
-`FASTVULN_FATAL_SEVERITY=high` is cancelled (2 fatal, 2 warnings), a clean
+Checked end to end with Bun 1.4.5: `bun add lodash@4.17.20` is cancelled (2 fatal, 2 warnings), a clean
 package installs, and an empty cache stops the install with "run
 `fastvuln sync`".
 
@@ -35,11 +32,11 @@ package installs, and an empty cache stops the install with "run
 | Finding | Advisory level | Effect |
 |---|---|---|
 | Malicious package (OpenSSF `MAL-*`) | `fatal` | install cancelled |
-| Vulnerability at or above `FASTVULN_FATAL_SEVERITY` | `fatal` | install cancelled |
+| Vulnerability at or above `FASTVULN_FATAL_SEVERITY` (default `high`) | `fatal` | install cancelled |
 | Any other vulnerability | `warn` | prompt in a terminal; **exits non-zero in CI** |
 | No local database, or one without npm data | error | install stopped: run `fastvuln sync` (from a stream that publishes npm) |
 | `fastvuln` not installed, or a check past `FASTVULN_TIMEOUT_MS` | error | install stopped (the scanner fails closed) |
-| Database older than its max age | console warning | findings still reported; with `FASTVULN_FAIL_ON_STALE=1`, install stopped |
+| Database older than its max age, after the sync in front of the check | error | install stopped; with `FASTVULN_ALLOW_STALE=1`, a warning and findings still reported |
 
 Only registry versions are checked. Git, tarball, `file:` and `link:`
 dependencies resolve to specifiers the database cannot look up and are
@@ -51,10 +48,12 @@ skipped. Advisories that alias each other are reported once, with every id.
 |---|---|---|
 | `FASTVULN_BIN` | `fastvuln` on `PATH` | the fastvuln binary |
 | `FASTVULN_CACHE_DIR` | user cache dir + `/fastvuln` | where `fastvuln sync` keeps the database |
-| `FASTVULN_MAX_AGE` | fastvuln's (48h) | `--max-age` for `check` |
-| `FASTVULN_FATAL_SEVERITY` | `none` | `critical`, `high`, `medium` or `low`: vulnerabilities at or above it are fatal |
+| `FASTVULN_MAX_AGE` | fastvuln's (2h) | `--max-age` for `check` |
+| `FASTVULN_FATAL_SEVERITY` | `high` | `critical`, `high`, `medium`, `low`, or `none` (every vulnerability only warns): vulnerabilities at or above it are fatal |
 | `FASTVULN_TIMEOUT_MS` | `30000` | stop a `check` that runs longer (it reads a local file and takes milliseconds) |
-| `FASTVULN_FAIL_ON_STALE` | off | `1` stops the install when the database is stale |
+| `FASTVULN_SYNC` | on | `0` turns off the sync in front of the check |
+| `FASTVULN_SYNC_TIMEOUT` | `20s` | give up that sync after this and check against the installed database |
+| `FASTVULN_ALLOW_STALE` | off | `1` is the break-glass: a stale database warns instead of stopping the install |
 
 ## Development
 

@@ -6,7 +6,8 @@
     "built_at": "2026-11-30T12:00:00Z",
     "verified_at": "2026-12-01T11:00:00Z",
     "age_seconds": 3600,
-    "max_age_seconds": 172800
+    "checked_at": "2026-12-01T11:00:00Z",
+    "max_age_seconds": 7200
   },
   "results": [
     {

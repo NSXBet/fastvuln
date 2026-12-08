@@ -52,9 +52,9 @@ function fake(answer: Report | string, code = 1) {
 const packages = [pkg("evil", "1.0.0"), pkg("lodash", "4.17.20"), pkg("left-pad", "1.3.0")];
 
 describe("scan", () => {
-  test("malware is fatal, vulnerabilities warn by default", async () => {
+  test("malware is fatal, vulnerabilities below the threshold warn", async () => {
     const { runner, calls } = fake(report());
-    const got = await scan(packages, { runner });
+    const got = await scan(packages, { runner, fatalSeverity: "critical" });
     expect(got).toEqual([
       {
         level: "fatal",
@@ -75,7 +75,7 @@ describe("scan", () => {
         description: "Vulnerability (low) in lodash@4.17.20: GHSA-low",
       },
     ]);
-    expect(calls[0]?.args).toEqual(["check", "--stdin"]);
+    expect(calls[0]?.args).toEqual(["check", "--stdin", "--sync"]);
     expect(calls[0]?.stdin).toEqual([
       { ecosystem: "npm", name: "evil", version: "1.0.0" },
       { ecosystem: "npm", name: "lodash", version: "4.17.20" },
@@ -83,9 +83,11 @@ describe("scan", () => {
     ]);
   });
 
-  test("a severity threshold makes vulnerabilities fatal", async () => {
-    const got = await scan(packages, { runner: fake(report()).runner, fatalSeverity: "high" });
+  test("high and critical vulnerabilities are fatal by default; none makes them warn", async () => {
+    const got = await scan(packages, { runner: fake(report()).runner });
     expect(got.map((a) => a.level)).toEqual(["fatal", "fatal", "warn"]);
+    const lenient = await scan(packages, { runner: fake(report()).runner, fatalSeverity: "none" });
+    expect(lenient.map((a) => a.level)).toEqual(["fatal", "warn", "warn"]);
   });
 
   test("only registry versions are queried, each once", async () => {
@@ -98,7 +100,7 @@ describe("scan", () => {
         pkg("c", "file:packages/c", ""),
         pkg("d", "2.0.0-beta.1"),
       ],
-      { runner, maxAge: "24h" },
+      { runner, maxAge: "24h", sync: false },
     );
     expect(calls[0]?.args).toEqual(["check", "--stdin", "--max-age", "24h"]);
     expect(calls[0]?.stdin).toEqual([
@@ -107,10 +109,20 @@ describe("scan", () => {
     ]);
   });
 
-  test("nothing to query: fastvuln is not run", async () => {
-    const { runner, calls } = fake(report());
+  test("nothing to query: the database is still synced and checked", async () => {
+    const { runner, calls } = fake(report({ results: [], summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
     expect(await scan([pkg("c", "link:c", "")], { runner })).toEqual([]);
-    expect(calls).toHaveLength(0);
+    expect(calls[0]?.stdin).toEqual([]);
+    const missing = report({ database: { status: "missing", max_age_seconds: 7200 }, results: [] });
+    expect(scan([], { runner: fake(missing, 2).runner })).rejects.toThrow("fastvuln sync");
+  });
+
+  test("a failed sync warns, and the check answers from the installed database", async () => {
+    const warnings: string[] = [];
+    const r = report({ sync: { error: "dial tcp: refused", duration_ms: 12 } });
+    const got = await scan(packages, { runner: fake(r).runner, warn: (m) => warnings.push(m), syncTimeout: "5s" });
+    expect(got).toHaveLength(3);
+    expect(warnings).toEqual(["fastvuln: sync failed (dial tcp: refused); checked against the installed database"]);
   });
 
   test("a missing database stops the install", async () => {
@@ -126,13 +138,13 @@ describe("scan", () => {
     expect(scan(packages, { runner: fake(noNpm, 2).runner })).rejects.toThrow("no npm data");
   });
 
-  test("a stale database warns and still reports findings, or stops with failOnStale", async () => {
-    const stale = report({ database: { status: "stale", age_seconds: 4 * 86400, max_age_seconds: 172800 } });
+  test("a stale database stops the install; the break-glass warns and reports findings", async () => {
+    const stale = report({ database: { status: "stale", age_seconds: 4 * 86400, max_age_seconds: 7200 } });
+    expect(scan(packages, { runner: fake(stale).runner })).rejects.toThrow("stale");
     const warnings: string[] = [];
-    const got = await scan(packages, { runner: fake(stale).runner, warn: (m) => warnings.push(m) });
+    const got = await scan(packages, { runner: fake(stale).runner, failOnStale: false, warn: (m) => warnings.push(m) });
     expect(got).toHaveLength(3);
-    expect(warnings).toEqual(["fastvuln: vulnerability database is stale (verified 96h ago); run `fastvuln sync`"]);
-    expect(scan(packages, { runner: fake(stale).runner, failOnStale: true })).rejects.toThrow("stale");
+    expect(warnings).toEqual(["fastvuln: vulnerability database is stale (verified 96h ago); run `fastvuln sync` (FASTVULN_ALLOW_STALE is set)"]);
   });
 
   test("unreadable output and unknown schema versions fail loudly", async () => {
@@ -149,12 +161,10 @@ test("isRegistryVersion", () => {
 });
 
 test("optionsFromEnv", () => {
-  expect(optionsFromEnv({ FASTVULN_BIN: "/x", FASTVULN_MAX_AGE: "12h", FASTVULN_FATAL_SEVERITY: "high", FASTVULN_FAIL_ON_STALE: "1" })).toEqual({
-    bin: "/x",
-    maxAge: "12h",
-    fatalSeverity: "high",
-    failOnStale: true,
-  });
+  expect(optionsFromEnv({})).toEqual({ failOnStale: true, sync: true });
+  expect(
+    optionsFromEnv({ FASTVULN_BIN: "/x", FASTVULN_MAX_AGE: "12h", FASTVULN_FATAL_SEVERITY: "critical", FASTVULN_ALLOW_STALE: "1", FASTVULN_SYNC: "0", FASTVULN_SYNC_TIMEOUT: "5s" }),
+  ).toEqual({ bin: "/x", maxAge: "12h", fatalSeverity: "critical", failOnStale: false, sync: false, syncTimeout: "5s" });
   expect(optionsFromEnv({ FASTVULN_FATAL_SEVERITY: "bogus" }).fatalSeverity).toBeUndefined();
   expect(optionsFromEnv({ FASTVULN_TIMEOUT_MS: "5000" }).timeoutMs).toBe(5000);
   expect(optionsFromEnv({ FASTVULN_TIMEOUT_MS: "nope" }).timeoutMs).toBeUndefined();
