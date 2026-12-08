@@ -90,6 +90,16 @@ describe("scan", () => {
     expect(lenient.map((a) => a.level)).toEqual(["fatal", "warn", "warn"]);
   });
 
+  test("without a terminal, vulnerabilities below the threshold are only printed", async () => {
+    const warnings: string[] = [];
+    const got = await scan(packages, { runner: fake(report()).runner, interactive: false, warn: (m) => warnings.push(m) });
+    expect(got.map((a) => [a.level, a.package])).toEqual([
+      ["fatal", "evil"],
+      ["fatal", "lodash"],
+    ]);
+    expect(warnings).toEqual(["fastvuln: Vulnerability (low) in lodash@4.17.20: GHSA-low https://osv.dev/vulnerability/GHSA-low"]);
+  });
+
   test("only registry versions are queried, each once", async () => {
     const { runner, calls } = fake(report({ results: [], summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
     await scan(

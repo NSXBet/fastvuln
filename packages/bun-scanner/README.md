@@ -33,7 +33,7 @@ package installs, and an empty cache stops the install with "run
 |---|---|---|
 | Malicious package (OpenSSF `MAL-*`) | `fatal` | install cancelled |
 | Vulnerability at or above `FASTVULN_FATAL_SEVERITY` (default `high`) | `fatal` | install cancelled |
-| Any other vulnerability | `warn` | prompt in a terminal; **exits non-zero in CI** |
+| Any other vulnerability | `warn` | prompt in a terminal; without one (CI), printed and the install goes on, as with the other hooks (`FASTVULN_FATAL_SEVERITY=low` stops it) |
 | No local database, or one without npm data | error | install stopped: run `fastvuln sync` (from a stream that publishes npm) |
 | `fastvuln` not installed, or a check past `FASTVULN_TIMEOUT_MS` | error | install stopped (the scanner fails closed) |
 | Database older than its max age, after the sync in front of the check | error | install stopped; with `FASTVULN_ALLOW_STALE=1`, a warning and findings still reported |

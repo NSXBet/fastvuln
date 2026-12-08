@@ -18,6 +18,13 @@ export interface Options extends ClientOptions {
   sync?: boolean;
   /** `--sync-timeout`, e.g. "20s"; default fastvuln's (20s, below DEFAULT_TIMEOUT_MS). */
   syncTimeout?: string;
+  /**
+   * Whether Bun can ask the user (default true). Bun answers a "warn"
+   * advisory with a prompt, and without a terminal it cancels the install.
+   * When false, vulnerabilities below the fatal threshold are printed as
+   * warnings and the install goes on, as with the other install hooks.
+   */
+  interactive?: boolean;
   warn?: (message: string) => void;
 }
 
@@ -78,14 +85,15 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
       const fatal = f.kind === "malware" || (threshold !== "none" && rank[f.severity] >= rank[threshold]);
       const primary = f.ids[0] ?? "unknown";
       const others = [...f.ids.slice(1), ...(f.aliases ?? [])];
-      advisories.push({
-        level: fatal ? "fatal" : "warn",
-        package: r.name,
-        url: `https://osv.dev/vulnerability/${encodeURIComponent(primary)}`,
-        description:
-          `${f.kind === "malware" ? "Malicious package" : `Vulnerability (${f.severity})`} in ${r.name}@${r.version}: ${primary}` +
-          (others.length ? ` (also ${others.join(", ")})` : ""),
-      });
+      const url = `https://osv.dev/vulnerability/${encodeURIComponent(primary)}`;
+      const description =
+        `${f.kind === "malware" ? "Malicious package" : `Vulnerability (${f.severity})`} in ${r.name}@${r.version}: ${primary}` +
+        (others.length ? ` (also ${others.join(", ")})` : "");
+      if (!fatal && opts.interactive === false) {
+        warn(`fastvuln: ${description} ${url}`);
+        continue;
+      }
+      advisories.push({ level: fatal ? "fatal" : "warn", package: r.name, url, description });
     }
   }
   return advisories;
