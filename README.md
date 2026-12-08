@@ -24,7 +24,7 @@ requirements.txt is reported but clean unless `--strict`. `--json` follows
 [`docs/schema/check-output.v1.json`](docs/schema/check-output.v1.json).
 
 The same in Go, for a tool that wants it built in (see [Quick start](#quick-start)),
-and as a [Bun install scanner](integrations/bun) that blocks malware and
+and as a [Bun install scanner](packages/bun-scanner) that blocks malware and
 vulnerable versions before `bun install` writes them.
 
 - **Version-precise.** Evaluates the queried version against OSV's vulnerable
@@ -67,7 +67,7 @@ row only matters if you're scanning container images. See
 ## Quick start
 
 ```sh
-go get github.com/NSXBet/fastvuln
+go get github.com/NSXBet/fastvuln/packages/fastvuln
 ```
 
 ```go
@@ -75,8 +75,8 @@ import (
     "context"
     "os"
 
-    "github.com/NSXBet/fastvuln"
-    "github.com/NSXBet/fastvuln/lockfile"
+    "github.com/NSXBet/fastvuln/packages/fastvuln"
+    "github.com/NSXBet/fastvuln/packages/fastvuln/lockfile"
 )
 
 func main() {
@@ -106,17 +106,35 @@ The report is the CLI's `--json` output
 ([schema](docs/schema/check-output.v1.json)): one result per query, advisories
 that alias each other grouped, malware never hidden behind a vulnerability,
 and how fresh the database is. A runnable version is
-[`examples/embed`](examples/embed/main.go).
+[`examples/embed`](packages/fastvuln/examples/embed/main.go).
 
 | Package | Use it for | Pulls in |
 |---|---|---|
-| [`fastvuln`](doc.go) | sync a local database, check batches, the report | vellum, mmap |
-| [`vulndb`](vulndb) | the engine alone: `Check`/`Lookup` on a bundle, memory-mapped or refreshed in the background for a long-running service | vellum, mmap |
-| [`lockfile`](lockfile) | lockfiles of a source tree as queries | osv-scalibr extractors |
-| [`localdb`](localdb) | the on-disk database `Sync` maintains | nothing more |
-| [`stream`](stream), [`stream/oci`](stream/oci), [`stream/s3`](stream/s3) | publish and fetch bundle streams | S3: the AWS SDK |
+| [`fastvuln`](packages/fastvuln/doc.go) | sync a local database, check batches, the report | vellum, mmap |
+| [`vulndb`](packages/fastvuln/vulndb) | the engine alone: `Check`/`Lookup` on a bundle, memory-mapped or refreshed in the background for a long-running service | vellum, mmap |
+| [`lockfile`](packages/fastvuln/lockfile) | lockfiles of a source tree as queries | osv-scalibr extractors |
+| [`localdb`](packages/fastvuln/localdb) | the on-disk database `Sync` maintains | nothing more |
+| [`stream`](packages/fastvuln/stream), [`stream/oci`](packages/fastvuln/stream/oci), [`stream/s3`](packages/fastvuln/stream/s3) | publish and fetch bundle streams | S3: the AWS SDK |
 
 The API is v0 until the first tagged release ([ADR-0014](docs/adr/0014-sdk-layout.md)).
+
+## Repository layout
+
+A Turborepo monorepo ([ADR-0015](docs/adr/0015-monorepo-layout.md)): Go
+modules join through `go.work` (turbo's experimental Go workspaces), the
+TypeScript packages through Bun workspaces.
+
+| Path | What |
+|---|---|
+| [`packages/fastvuln`](packages/fastvuln) | Go module: the SDK, the engine, and the `fastvuln-build` publisher |
+| [`packages/client`](packages/client) | `fastvuln-client`, a typed TypeScript client for the CLI |
+| [`packages/bun-scanner`](packages/bun-scanner) | `fastvuln-bun-scanner`, a Bun install security scanner |
+| [`apps/cli`](apps/cli) | Go module: the `fastvuln` CLI |
+
+```sh
+bun install --frozen-lockfile
+bunx turbo run test lint typecheck build   # what make ci runs
+```
 
 ## How we know it works
 

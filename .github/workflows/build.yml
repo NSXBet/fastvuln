@@ -43,7 +43,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bootstrap
-      - run: go build -o fastvuln-build ./cmd/fastvuln-build
+      - run: go build -o fastvuln-build ./packages/fastvuln/cmd/fastvuln-build
 
       - name: Build full bundle
         run: |

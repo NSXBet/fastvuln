@@ -158,15 +158,17 @@ with no ranges keeps an empty secondary row that masks the base (ADR-0004).
 ## 8. Repo layout
 
 ```
-fastvuln (root)      SDK facade: local database sync, batch check, the report
-vulndb/              public engine surface (Check, Lookup, Open, OpenDir)
-localdb/             the on-disk database (ADR-0013)
-lockfile/            lockfiles as queries (osv-scalibr extractors)
-stream/              bundle streams; stream/oci (GHCR), stream/s3, stream/streamtest
-internal/fst/        FST engine (builder, bundle, engine, ranges, delta, version)
-cmd/fastvuln/        CLI: sync, check, scan
-cmd/fastvuln-build/  pipeline: build-full, apply-delta, drift, publish, fetch, verified
-examples/embed/      a third-party CLI with fastvuln built in
-integrations/bun/    Bun install scanner
-bench/               benchmarks (ramcompare, lsmsecondary) + validation harness
+packages/fastvuln/       Go module (ADR-0015)
+  (root)                 SDK facade: local database sync, batch check, the report
+  vulndb/                public engine surface (Check, Lookup, Open, OpenDir)
+  localdb/               the on-disk database (ADR-0013)
+  lockfile/              lockfiles as queries (osv-scalibr extractors)
+  stream/                bundle streams; stream/oci (GHCR), stream/s3, stream/streamtest
+  internal/fst/          FST engine (builder, bundle, engine, ranges, delta, version)
+  cmd/fastvuln-build/    pipeline: build-full, apply-delta, drift, publish, fetch, verified
+  examples/embed/        a third-party CLI with fastvuln built in
+  bench/                 benchmarks (ramcompare, lsmsecondary) + validation harness
+packages/client/         fastvuln-client: typed TypeScript client for the CLI
+packages/bun-scanner/    Bun install scanner
+apps/cli/                Go module: the fastvuln CLI (sync, check, scan)
 ```

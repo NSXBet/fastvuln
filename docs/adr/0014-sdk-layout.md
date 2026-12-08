@@ -14,7 +14,7 @@ sync rate limiting, lockfile extraction).
 
 ## Decision
 
-### Go packages (module `github.com/NSXBet/fastvuln`)
+### Go packages (module `github.com/NSXBet/fastvuln/packages/fastvuln`)
 
 | Package | Role | Pulls in |
 |---|---|---|

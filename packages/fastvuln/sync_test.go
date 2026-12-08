@@ -1,0 +1,236 @@
+package fastvuln_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"testing"
+	"time"
+
+	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fixture"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
+)
+
+// memStream is a bundle stream in memory that counts what a consumer asks.
+type memStream struct {
+	pointer   []byte
+	version   int
+	bundles   map[string][]byte
+	polls     int
+	notMod    int
+	downloads int
+	failGet   error
+}
+
+func (m *memStream) GetPointer(_ context.Context, ifNoneMatch string) ([]byte, string, error) {
+	m.polls++
+	if m.failGet != nil {
+		return nil, "", m.failGet
+	}
+	if m.pointer == nil {
+		return nil, "", stream.ErrNoPointer
+	}
+	v := fmt.Sprintf("v%d", m.version)
+	if ifNoneMatch == v {
+		m.notMod++
+		return nil, "", stream.ErrNotModified
+	}
+	return m.pointer, v, nil
+}
+
+func (m *memStream) PutPointer(_ context.Context, body []byte, _ *stream.Pointer, version string) error {
+	if cur := fmt.Sprintf("v%d", m.version); m.pointer != nil && version != cur {
+		return stream.ErrConcurrentPublish
+	}
+	m.pointer = body
+	m.version++
+	return nil
+}
+
+func (m *memStream) PutBundle(_ context.Context, sha string, b []byte) (string, error) {
+	if m.bundles == nil {
+		m.bundles = map[string][]byte{}
+	}
+	m.bundles[sha] = b
+	return "bundles/" + sha, nil
+}
+
+func (m *memStream) GetBundle(_ context.Context, p *stream.Pointer) (io.ReadCloser, error) {
+	m.downloads++
+	return io.NopCloser(bytes.NewReader(m.bundles[p.Sha256])), nil
+}
+
+func (m *memStream) String() string { return "mem://stream" }
+
+var s0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+func TestSync(t *testing.T) {
+	ctx := context.Background()
+	mem := &memStream{}
+	now := s0
+	clock := func() time.Time { return now }
+	st := &stream.Store{Backend: mem, Now: clock}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir(), Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := fastvuln.SyncOptions{Store: st}
+	sync := func() (*fastvuln.SyncResult, error) { return db.Sync(ctx, opts) }
+
+	// Nothing published yet: an error, and no local database.
+	if _, err := sync(); !errors.Is(err, stream.ErrNoPointer) {
+		t.Fatalf("empty stream: %v", err)
+	}
+	if _, err := db.State(); !errors.Is(err, localdb.ErrMissing) {
+		t.Fatalf("state after failed sync: %v", err)
+	}
+
+	p1, err := st.Publish(ctx, fixture.MalwareBundle("one", s0), stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := sync()
+	if err != nil || res.Outcome != fastvuln.SyncInstalled || res.State.BundleSha256 != p1.Sha256 || !res.State.VerifiedAt.Equal(p1.VerifiedAt) || res.State.Origin != "mem://stream" {
+		t.Fatalf("first sync: %+v %v", res, err)
+	}
+
+	// Within DefaultMinInterval: no network at all.
+	now = now.Add(30 * time.Minute)
+	polls := mem.polls
+	if res, err := sync(); err != nil || res.Outcome != fastvuln.SyncSkipped || mem.polls != polls {
+		t.Fatalf("recent sync: %+v %v, polls %d -> %d", res, err, polls, mem.polls)
+	}
+
+	// After the interval, an unchanged pointer is a conditional read only.
+	now = now.Add(time.Hour)
+	if res, err := sync(); err != nil || res.Outcome != fastvuln.SyncUnchanged || mem.notMod != 1 || !res.State.CheckedAt.Equal(now) {
+		t.Fatalf("unchanged: %+v %v", res, err)
+	}
+
+	// The publisher vouches for the same bundle: verified_at moves, no download.
+	st.Now = func() time.Time { return s0.Add(3 * time.Hour) }
+	if _, err := st.Verified(ctx, p1.Sha256); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	downloads := mem.downloads
+	if res, err := sync(); err != nil || res.Outcome != fastvuln.SyncVerified || mem.downloads != downloads || !res.State.VerifiedAt.Equal(s0.Add(3*time.Hour)) {
+		t.Fatalf("verified: %+v %v", res, err)
+	}
+
+	// A new bundle is downloaded and served.
+	p2, err := st.Publish(ctx, fixture.MalwareBundle("two", s0.Add(time.Hour)), stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(2 * time.Hour)
+	if res, err := sync(); err != nil || res.Outcome != fastvuln.SyncInstalled || res.State.BundleSha256 != p2.Sha256 {
+		t.Fatalf("new bundle: %+v %v", res, err)
+	}
+	e, err := db.Engine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Check("npm", "two", "1.0.0") != vulndb.VerdictVulnerable {
+		t.Fatal("new bundle not served")
+	}
+	_ = e.Close()
+
+	// The origin failing keeps the database.
+	mem.failGet = errors.New("429 too many requests")
+	now = now.Add(2 * time.Hour)
+	if _, err := sync(); err == nil {
+		t.Fatal("failing origin: no error")
+	}
+	if kept, err := db.State(); err != nil || kept.BundleSha256 != p2.Sha256 || !kept.FailedAt.Equal(now) || kept.LastError == "" {
+		t.Fatalf("failing origin: state %+v %v", kept, err)
+	}
+	// Right after a failure, Sync backs off without reaching the origin.
+	now = now.Add(time.Minute)
+	polls = mem.polls
+	if _, err := sync(); !errors.Is(err, fastvuln.ErrSyncBackoff) || mem.polls != polls {
+		t.Fatalf("after a failure: %v, polls %d -> %d", err, polls, mem.polls)
+	}
+	mem.failGet = nil
+	// Once the backoff passes it tries again, and success clears the failure.
+	now = now.Add(fastvuln.SyncFailureBackoff)
+	if res, err := sync(); err != nil || !res.State.FailedAt.IsZero() || res.State.LastError != "" {
+		t.Fatalf("after the backoff: %+v %v", res, err)
+	}
+
+	// Force downloads even an unchanged bundle.
+	downloads = mem.downloads
+	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, Force: true}); err != nil || res.Outcome != fastvuln.SyncInstalled || mem.downloads != downloads+1 {
+		t.Fatalf("force: %+v %v", res, err)
+	}
+}
+
+// A database synced from another origin is replaced, not trusted: its pointer
+// version means nothing to this stream.
+func TestSyncOtherOrigin(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	local, err := localdb.Open(root, fastvuln.DefaultName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := local.Install(fixture.MalwareBundle("x", s0), localdb.State{Origin: fastvuln.OSVOrigin, CheckedAt: s0}, "0ca1"); err != nil {
+		t.Fatal(err)
+	}
+	mem := &memStream{}
+	st := &stream.Store{Backend: mem, Now: func() time.Time { return s0 }}
+	if _, err := st.Publish(ctx, fixture.MalwareBundle("y", s0), stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: root, Now: func() time.Time { return s0 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st})
+	if err != nil || res.Outcome != fastvuln.SyncInstalled || res.State.Origin != "mem://stream" {
+		t.Fatalf("other origin: %+v %v", res, err)
+	}
+}
+
+func TestSyncBadStream(t *testing.T) {
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Sync(context.Background(), fastvuln.SyncOptions{Stream: "not a reference"}); err == nil {
+		t.Fatal("bad reference: no error")
+	}
+}
+
+// A canceled sync is an error that leaves the database as it was and is
+// not recorded as the origin failing (no backoff).
+func TestSyncCanceled(t *testing.T) {
+	mem := &memStream{}
+	st := &stream.Store{Backend: mem, Now: func() time.Time { return s0 }}
+	if _, err := st.Publish(context.Background(), fixture.MalwareBundle("one", s0), stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	now := s0
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Sync(context.Background(), fastvuln.SyncOptions{Store: st}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	mem.failGet = context.Canceled
+	now = now.Add(2 * time.Hour)
+	if _, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st}); err == nil {
+		t.Fatal("canceled sync: no error")
+	}
+	if cur, err := db.State(); err != nil || !cur.FailedAt.IsZero() {
+		t.Fatalf("canceled sync recorded as a failure: %+v %v", cur, err)
+	}
+}

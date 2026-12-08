@@ -22,7 +22,7 @@ import (
     "context"
     "time"
 
-    "github.com/NSXBet/fastvuln/vulndb"
+    "github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
 
 engine, err := vulndb.Open(ctx, vulndb.Config{

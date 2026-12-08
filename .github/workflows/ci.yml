@@ -26,23 +26,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bootstrap
+      # Go (both modules) and TypeScript (client, Bun scanner, docs site)
+      # through turbo; the TS tests use a fake runner, no fastvuln binary.
       - run: make test
-
-  # The TypeScript workspace: fastvuln-client and the Bun scanner, against
-  # a fake runner (no fastvuln binary needed).
-  integrations:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: integrations
-    steps:
-      - uses: actions/checkout@v4
-      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
-        with:
-          working_directory: integrations
-      - run: bun install --frozen-lockfile
-      - run: bun test
-      - run: bun run typecheck
+      - run: bunx turbo run typecheck build
 
   # Both bundle stores and the publish → fetch → delta → verified pipeline
   # against real servers: LocalStack's S3 emulation (the conditional-request
@@ -78,6 +65,7 @@ jobs:
           for _ in $(seq 1 30); do curl -sf http://127.0.0.1:5000/v2/ && exit 0; sleep 1; done
           docker logs registry; exit 1
       - run: go test -count=1 -run Integration -v ./stream/s3/ ./stream/oci/ ./cmd/fastvuln-build/
+        working-directory: packages/fastvuln
 
   bench:
     runs-on: self-hosted-amd64
@@ -90,4 +78,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: bench-latest
-          path: bench/latest.txt
+          path: packages/fastvuln/bench/latest.txt

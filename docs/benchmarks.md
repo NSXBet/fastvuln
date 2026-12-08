@@ -1,6 +1,6 @@
 # Benchmarks
 
-Single page; auto-generated tables live in [`/bench/`](../bench/) and are
+Single page; auto-generated tables live in [`packages/fastvuln/bench/`](../packages/fastvuln/bench/) and are
 referenced from here. All numbers measured, not estimated.
 
 ## Top 3 ecosystems (the ones most users care about)
@@ -26,7 +26,7 @@ Surprises worth noting:
   individual numbers — small per-process overhead amortizes across
   shards, but there's no magic compression across them.
 
-Reproduce: `go run ./bench/cmd/ramcompare -ecosystem npm,PyPI,Go`.
+Reproduce (in `packages/fastvuln`): `go run ./bench/cmd/ramcompare -ecosystem npm,PyPI,Go`.
 
 ## npm, full catalog — every representation, by size
 

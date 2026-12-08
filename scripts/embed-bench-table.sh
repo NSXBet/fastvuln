@@ -2,7 +2,7 @@
 set -euo pipefail
 # Extract the markdown table (the contiguous run of `|`-prefixed lines starting
 # at the "Representation" header) from RAMCOMPARE.md.
-table=$(awk '/^\| Representation/{found=1} found && /^\|/{print} found && !/^\|/{exit}' bench/RAMCOMPARE.md)
+table=$(awk '/^\| Representation/{found=1} found && /^\|/{print} found && !/^\|/{exit}' packages/fastvuln/bench/RAMCOMPARE.md)
 # Substitute the bench table block in README.md
 python3 -c "
 import sys, re

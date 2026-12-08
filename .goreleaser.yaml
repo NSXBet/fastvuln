@@ -12,6 +12,7 @@ before:
 
 builds:
   - id: fastvuln
+    dir: apps/cli
     main: ./cmd/fastvuln
     binary: fastvuln
     env: [CGO_ENABLED=0]
@@ -21,6 +22,7 @@ builds:
     goarch: [amd64, arm64]
     mod_timestamp: "{{ .CommitTimestamp }}"
   - id: fastvuln-build
+    dir: packages/fastvuln
     main: ./cmd/fastvuln-build
     binary: fastvuln-build
     env: [CGO_ENABLED=0]

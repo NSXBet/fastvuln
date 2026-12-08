@@ -33,7 +33,7 @@ jobs:
       - name: Append report to job summary
         if: always()
         run: |
-          report="bench/validation-${{ matrix.ecosystem }}.md"
+          report="packages/fastvuln/bench/validation-${{ matrix.ecosystem }}.md"
           if [ -f "$report" ]; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
           else
@@ -44,5 +44,5 @@ jobs:
         if: always()
         with:
           name: fastvuln-validation-report-${{ matrix.ecosystem }}
-          path: bench/validation-*.md
+          path: packages/fastvuln/bench/validation-*.md
           retention-days: 30

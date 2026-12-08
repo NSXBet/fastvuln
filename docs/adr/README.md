@@ -19,6 +19,7 @@ with a new one rather than rewriting it.
 | [0012](0012-advisory-metadata-and-lookup.md) | Advisory metadata in the bundle (v4), `Lookup`, and the consumer contract | Proposed |
 | [0013](0013-local-database.md) | The local database behind `fastvuln sync` | Proposed |
 | [0014](0014-sdk-layout.md) | fastvuln is an SDK first; the CLI is a thin shell over it | Proposed |
+| [0015](0015-monorepo-layout.md) | A Turborepo monorepo: Go in packages/ and apps/, joined by go.work | Proposed |
 
 ## Template
 
