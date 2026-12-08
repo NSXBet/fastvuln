@@ -55,7 +55,25 @@ func writeBundleDir(dir string, manifest *Manifest, shards map[string]*shardData
 		return fmt.Errorf("bundle dir: %w", err)
 	}
 	// The manifest goes last: a directory with a manifest has all its files.
-	return writeSynced(filepath.Join(dir, manifestFile), body)
+	if err := writeSynced(filepath.Join(dir, manifestFile), body); err != nil {
+		return err
+	}
+	// Make the entries durable too, before the caller renames the
+	// directory into place. Best effort: Windows cannot sync a directory.
+	for _, name := range manifest.Shards {
+		syncDir(filepath.Join(dir, name))
+	}
+	syncDir(dir)
+	return nil
+}
+
+func syncDir(dir string) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = f.Sync()
+	_ = f.Close()
 }
 
 func (sd *shardData) file(name string) []byte {

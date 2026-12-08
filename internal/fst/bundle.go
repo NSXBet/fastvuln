@@ -346,13 +346,14 @@ func sha256Hex(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// checkShardNames refuses shard names that are not a single path element:
-// they become directory names when a bundle is written to disk, and a
-// manifest naming "../x" would write outside it.
+// checkShardNames refuses shard names that are not a plain, portable
+// directory name: they become directories when a bundle is written to disk,
+// and a manifest naming "../x" (or, on Windows, "C:x" or "NUL") would write
+// outside it. OSV ecosystem names ("npm", "crates.io", "Rocky Linux") pass.
 func (m *Manifest) checkShardNames() error {
 	seen := make(map[string]bool, len(m.Shards))
 	for _, name := range m.Shards {
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+		if !validShardName(name) {
 			return fmt.Errorf("invalid shard name %q", name)
 		}
 		if seen[name] {
@@ -361,4 +362,27 @@ func (m *Manifest) checkShardNames() error {
 		seen[name] = true
 	}
 	return nil
+}
+
+func validShardName(name string) bool {
+	if name == "" || len(name) > 64 || strings.HasPrefix(name, ".") || strings.HasPrefix(name, " ") ||
+		strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return false
+	}
+	for _, r := range name {
+		ok := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '.' || r == '-' || r == '_' || r == ' '
+		if !ok {
+			return false
+		}
+	}
+	// Windows device names, with or without an extension.
+	base, _, _ := strings.Cut(strings.ToUpper(name), ".")
+	switch base {
+	case "CON", "PRN", "AUX", "NUL":
+		return false
+	}
+	if len(base) == 4 && (strings.HasPrefix(base, "COM") || strings.HasPrefix(base, "LPT")) && base[3] >= '0' && base[3] <= '9' {
+		return false
+	}
+	return true
 }

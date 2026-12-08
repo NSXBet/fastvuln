@@ -188,10 +188,14 @@ func TestWriteBundleDirRefusesPathShardNames(t *testing.T) {
 }
 
 func TestCheckShardNames(t *testing.T) {
-	for _, shards := range [][]string{{"npm", "npm"}, {"npm\x00"}} {
+	for _, shards := range [][]string{{"npm", "npm"}, {"npm\x00"}, {"C:x"}, {"NUL"}, {"com1.txt"}, {"npm."}, {".npm"}, {"a\\b"}} {
 		m := Manifest{FormatVersion: BundleFormatVersion, Shards: shards}
 		if err := m.checkShardNames(); err == nil {
 			t.Fatalf("shards %q accepted", shards)
 		}
+	}
+	ok := Manifest{FormatVersion: BundleFormatVersion, Shards: []string{"npm", "PyPI", "crates.io", "Rocky Linux", "GitHub_Actions", "Debian-12"}}
+	if err := ok.checkShardNames(); err != nil {
+		t.Fatal(err)
 	}
 }
