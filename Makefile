@@ -39,6 +39,13 @@ test: install
 test-ts: install
 	$(TURBO) run test typecheck --filter=fastvuln-client --filter=fastvuln-bun-scanner --filter=docs-web
 
+# Real package managers (Bun, pnpm, Poetry, npm, pip, uv) against a local
+# registry, index and database; see e2e/README.md.
+.PHONY: e2e
+e2e: install
+	bunx tsc --noEmit -p e2e
+	bun e2e/run.ts
+
 .PHONY: test-property
 test-property:
 	cd $(SDK) && $(GO) test -tags=property -run=Property -count=20 ./...
