@@ -31,6 +31,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The tracked reports must not pass for this run's output when the
+      # benchmark fails before writing new ones.
+      - name: Clear report outputs
+        run: rm -f bench/RAMCOMPARE.md bench/RAMCOMPARE-ALL.md bench/ramcompare-npm.json bench/ramcompare-all.json
+
       # `-ecosystem all` keeps both the downloaded zip AND its extracted copy on
       # disk for every shard, because `fst_ranges_aggregate` re-reads all of them
       # in one process afterwards. Measured peak: 2.71 GB of zips + 18.80 GB
