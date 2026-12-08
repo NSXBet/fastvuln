@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -18,6 +19,8 @@ import (
 // runs in a background goroutine until Close.
 type Engine struct {
 	state           atomic.Pointer[engineState]
+	checkedAt       atomic.Int64 // unix nanos of the last refresh that confirmed the snapshot current
+	loadMu          sync.Mutex   // one Fetch→load→Ack at a time (refresh loop vs Refresh)
 	cfg             Config
 	bundleSource    BundleSource
 	cancel          context.CancelFunc
@@ -68,6 +71,28 @@ type BundleSource interface {
 
 // ErrNoBundle is returned by Open when the BundleSource cannot locate a bundle.
 var ErrNoBundle = errors.New("fst: no bundle available")
+
+// ErrNotModified is returned by a BundleSource's Fetch when the bundle is
+// unchanged since its previous Fetch (e.g. an HTTP 304). The engine keeps its
+// snapshot and counts the refresh as successful.
+var ErrNotModified = errors.New("fst: bundle not modified")
+
+// FetchAcker is implemented by a BundleSource that needs to know whether the
+// engine actually loaded what Fetch returned. Ack(true) follows a swap or an
+// ErrNotModified; Ack(false) follows any failure, so a source that remembers
+// "already have this version" (an ETag) can forget it and fetch again next
+// time. Without it, a bundle that downloads but fails to load would be
+// answered "not modified" forever while the engine kept serving the old one.
+type FetchAcker interface {
+	Ack(loaded bool)
+}
+
+// VerifiedAtReporter is implemented by a BundleSource that knows when the
+// publisher last confirmed its bundle current — a run that found nothing new
+// still confirms it. Snapshot surfaces it as SnapshotInfo.VerifiedAt.
+type VerifiedAtReporter interface {
+	VerifiedAt() time.Time
+}
 
 // Open builds an Engine from the given BundleSource and starts the refresh goroutine.
 func Open(ctx context.Context, cfg Config, src BundleSource) (*Engine, error) {
@@ -329,11 +354,20 @@ type SnapshotInfo struct {
 	// BuiltAt is when the bundle was first built (build-full).
 	BuiltAt time.Time
 	// Cursors is, per loaded shard, the newest OSV modification the index
-	// reflects. now - Cursors[shard] bounds how stale a verdict can be.
+	// reflects. It is NOT a staleness bound on its own: a quiet ecosystem's
+	// cursor legitimately stays days old. Use VerifiedAt for that.
 	Cursors map[string]time.Time
-	// LoadedAt is when this process last swapped in a snapshot. A LoadedAt
-	// that stops advancing means refresh is failing.
+	// LoadedAt is when this process last swapped in a snapshot. It stops
+	// advancing whenever the bundle doesn't change, so it isn't a health signal.
 	LoadedAt time.Time
+	// CheckedAt is when a refresh last succeeded — swapped in a new snapshot
+	// or confirmed the current one unchanged. One that stops advancing means
+	// this process can no longer reach its BundleSource.
+	CheckedAt time.Time
+	// VerifiedAt is when the publisher last confirmed the bundle current
+	// against OSV, if the BundleSource reports it (VerifiedAtReporter); zero
+	// otherwise. now - VerifiedAt is the bound on how stale a verdict can be.
+	VerifiedAt time.Time
 }
 
 // Snapshot reports what the engine is serving; ok=false when nothing is loaded.
@@ -346,7 +380,14 @@ func (e *Engine) Snapshot() (SnapshotInfo, bool) {
 	for k, v := range st.cursors {
 		cursors[k] = v
 	}
-	return SnapshotInfo{BuiltAt: st.builtAt, Cursors: cursors, LoadedAt: st.loadedAt}, true
+	info := SnapshotInfo{BuiltAt: st.builtAt, Cursors: cursors, LoadedAt: st.loadedAt}
+	if n := e.checkedAt.Load(); n != 0 {
+		info.CheckedAt = time.Unix(0, n)
+	}
+	if r, ok := e.bundleSource.(VerifiedAtReporter); ok {
+		info.VerifiedAt = r.VerifiedAt()
+	}
+	return info, true
 }
 
 // Shards returns the shard names currently loaded.
@@ -372,8 +413,28 @@ func (e *Engine) Close() error {
 	return nil
 }
 
+// Refresh fetches and, if it changed, swaps in the bundle now, outside the
+// background schedule. On error the current snapshot keeps serving.
+func (e *Engine) Refresh(ctx context.Context) error {
+	return e.loadOnce(ctx)
+}
+
 func (e *Engine) loadOnce(ctx context.Context) error {
+	e.loadMu.Lock()
+	defer e.loadMu.Unlock()
+	err := e.load(ctx)
+	if a, ok := e.bundleSource.(FetchAcker); ok {
+		a.Ack(err == nil)
+	}
+	return err
+}
+
+func (e *Engine) load(ctx context.Context) error {
 	rc, err := e.bundleSource.Fetch(ctx)
+	if errors.Is(err, ErrNotModified) && e.state.Load() != nil {
+		e.checkedAt.Store(time.Now().UnixNano())
+		return nil
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoBundle, err)
 	}
@@ -417,6 +478,7 @@ func (e *Engine) loadOnce(ctx context.Context) error {
 	}
 
 	e.state.Store(state)
+	e.checkedAt.Store(state.loadedAt.UnixNano())
 	e.logger.Info("fst: snapshot loaded",
 		"shards", len(state.shards),
 		"built_at", manifest.BuiltAt.Format(time.RFC3339),

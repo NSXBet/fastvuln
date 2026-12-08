@@ -307,3 +307,24 @@ func TestDeltaIsIdempotent(t *testing.T) {
 		}
 	}
 }
+
+func TestEffectiveRangesOverlaysSecondary(t *testing.T) {
+	base := mustBuild(t, "npm", []ExtractedRange{
+		{Pkg: "a", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "A"},
+		{Pkg: "b", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "B"},
+	})
+	d := roundTrip(t, mustApply(t, base, []string{"B", "C"}, []ExtractedRange{
+		{Pkg: "c", Intro: "1.0.0", Fixed: "2.0.0", Kind: KindFixedExclusive, Adv: "C"},
+	}, 1000))
+	got, err := EffectiveRanges(&BuildShardResult{Shard: "npm", Data: d})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, r := range got {
+		seen[r.Pkg+"/"+r.Adv] = true
+	}
+	if len(got) != 2 || !seen["a/A"] || !seen["c/C"] {
+		t.Fatalf("EffectiveRanges = %+v, want a/A and c/C (b tombstoned)", got)
+	}
+}

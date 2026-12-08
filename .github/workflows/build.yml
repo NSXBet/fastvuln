@@ -1,33 +1,49 @@
 name: build-full
+# Ground-truth rebuild from the OSV dumps. Daily, because it is also the drift
+# check for the delta chain: the fresh build is compared advisory by advisory
+# with the live bundle, and any difference fails the run *after* the fresh
+# build has been published — the chain is healed within a day and someone is
+# told it needed healing.
 on:
   workflow_dispatch:
-    inputs:
-      ecosystems:
-        default: npm
   schedule:
-    - cron: "0 3 * * 0"  # Sunday 03:00 UTC
+    - cron: "0 3 * * *"  # daily 03:00 UTC
 
 permissions:
   contents: read
+  id-token: write  # OIDC → AWS role, S3 mode only
 
+# Shared with build-delta: only one run may publish at a time, so a full and a
+# delta can never race for current.json (the pointer's conditional write
+# would reject the loser anyway, but failing runs are noise).
 concurrency:
-  group: build-full
+  group: fastvuln-publish
   cancel-in-progress: false
+
+env:
+  # S3 mode is on when the bucket variable exists; otherwise the bundle is
+  # still published as a GH Actions artifact (POC mode).
+  FASTVULN_S3_BUCKET: ${{ vars.FASTVULN_S3_BUCKET }}
+  FASTVULN_S3_PREFIX: ${{ vars.FASTVULN_S3_PREFIX || 'fastvuln/v3' }}
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+  # Which shards the bundle carries. Deltas update exactly these.
+  ECOSYSTEMS: ${{ vars.FASTVULN_ECOSYSTEMS || 'npm' }}
 
 jobs:
   build:
     runs-on: self-hosted-amd64
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bootstrap
+      - run: go build -o fastvuln ./cmd/fastvuln
 
       - name: Build full bundle
         run: |
-          go run ./cmd/fastvuln build-full \
-            --ecosystems=${{ inputs.ecosystems || 'npm' }} \
-            --out=bundle.tar.gz \
+          ./fastvuln build-full \
+            --ecosystems="$ECOSYSTEMS" \
+            --out=full.tar \
             --summary=summary.json \
             --markdown=summary.md
 
@@ -44,8 +60,69 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      # ---- POC mode: GH Actions artifact ----
+      - name: Stage artifact
+        if: env.FASTVULN_S3_BUCKET == ''
+        run: cp full.tar bundle.tar.gz  # the name build-delta downloads
       - uses: actions/upload-artifact@v4
+        if: env.FASTVULN_S3_BUCKET == ''
         with:
           name: fastvuln-bundle
           path: bundle.tar.gz
           retention-days: 30
+
+      # ---- S3 mode ----
+      - name: AWS credentials (OIDC)
+        if: env.FASTVULN_S3_BUCKET != ''
+        uses: nsx-actions/aws-actions_configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.2.1
+        with:
+          role-to-assume: ${{ vars.FASTVULN_AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # The dump is older than the modified feed, so replay the feed past the
+      # dump's cursor before publishing: the full must not know less than the
+      # delta chain it replaces (publish would refuse it as a regression).
+      - name: Catch up with the modified feed
+        if: env.FASTVULN_S3_BUCKET != ''
+        run: |
+          ./fastvuln apply-delta --in=full.tar --out=caught-up.tar
+          if [ -f caught-up.tar ]; then mv caught-up.tar candidate.tar; else cp full.tar candidate.tar; fi
+
+      - name: Drift check against the live chain
+        id: drift
+        if: env.FASTVULN_S3_BUCKET != ''
+        run: |
+          if ! ./fastvuln fetch --out=live.tar > live.json 2> fetch.err; then
+            if grep -q "no current.json" fetch.err; then
+              echo "_First publish under this prefix — no live chain to compare._" >> "$GITHUB_STEP_SUMMARY"
+              echo "result=none" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            cat fetch.err; exit 1
+          fi
+          set +e
+          ./fastvuln drift --full=candidate.tar --chain=live.tar | tee drift.txt
+          code=$?
+          set -e
+          { echo "### Drift check"; echo '```'; cat drift.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          case $code in
+            0) echo "result=clean" >> "$GITHUB_OUTPUT" ;;
+            2) echo "result=drift" >> "$GITHUB_OUTPUT" ;;
+            # The live bundle is an older format this build can't read. Not
+            # drift, and it must not block the publish that replaces it.
+            3) echo "::warning::live bundle unreadable by this build (format change?); publishing without a drift check"
+               echo "result=incomparable" >> "$GITHUB_OUTPUT" ;;
+            *) exit $code ;;
+          esac
+
+      - name: Publish
+        if: env.FASTVULN_S3_BUCKET != ''
+        run: |
+          ./fastvuln publish --in=candidate.tar | tee pointer.json
+          { echo "### Published"; echo '```json'; cat pointer.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # After publishing, so the healed bundle is already live when this fails.
+      - name: Fail on drift
+        if: steps.drift.outputs.result == 'drift'
+        run: |
+          echo "::error::the delta chain had drifted from a full rebuild; the full has been published. See the drift check above."
+          exit 1

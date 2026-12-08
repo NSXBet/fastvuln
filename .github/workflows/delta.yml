@@ -8,11 +8,18 @@ on:
 
 permissions:
   contents: read
-  actions: read  # to download artifacts from previous runs
+  actions: read    # POC mode: download artifacts from previous runs
+  id-token: write  # S3 mode: OIDC → AWS role
 
+# Shared with build-full: one publisher at a time (see build.yml).
 concurrency:
-  group: build-delta
-  cancel-in-progress: false  # let an in-flight delta finish
+  group: fastvuln-publish
+  cancel-in-progress: false  # let an in-flight run finish
+
+env:
+  FASTVULN_S3_BUCKET: ${{ vars.FASTVULN_S3_BUCKET }}
+  FASTVULN_S3_PREFIX: ${{ vars.FASTVULN_S3_PREFIX || 'fastvuln/v3' }}
+  AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
 
 jobs:
   delta:
@@ -22,8 +29,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bootstrap
+      - run: go build -o fastvuln ./cmd/fastvuln
 
-      - name: Download latest bundle
+      # ---- where the chain continues from ----
+      - name: Download latest bundle (POC mode)
+        if: env.FASTVULN_S3_BUCKET == ''
         uses: nsx-actions/dawidd6_action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
         with:
           # workflow_search broadens the lookup to any workflow in the repo;
@@ -36,12 +46,31 @@ jobs:
           name: fastvuln-bundle
           path: ./inbound
 
+      - name: AWS credentials (OIDC)
+        if: env.FASTVULN_S3_BUCKET != ''
+        uses: nsx-actions/aws-actions_configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.2.1
+        with:
+          role-to-assume: ${{ vars.FASTVULN_AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # The live bundle, not "the newest artifact": the chain always continues
+      # from exactly what consumers are serving.
+      - name: Fetch the live bundle (S3 mode)
+        id: live
+        if: env.FASTVULN_S3_BUCKET != ''
+        run: |
+          mkdir -p inbound
+          ./fastvuln fetch --out=inbound/bundle.tar.gz > live.json
+          # first "sha256" field of the pointer JSON; no jq on the runner image
+          echo "sha256=$(sed -n 's/^  "sha256": "\([0-9a-f]*\)",$/\1/p' live.json)" >> "$GITHUB_OUTPUT"
+
       - name: Apply delta
         run: |
           # No --ecosystems: every shard the bundle carries gets its delta. The
           # shard set is decided by build-full; a delta that updated only some
-          # of them would leave the rest silently stale.
-          go run ./cmd/fastvuln apply-delta \
+          # of them would leave the rest silently stale. apply-delta also
+          # refuses a delta that shrinks a shard by more than 2% (--max-shrink).
+          ./fastvuln apply-delta \
             --in=./inbound/bundle.tar.gz \
             --out=bundle.tar.gz \
             --summary=summary.json \
@@ -60,7 +89,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Decide whether to upload
+      - name: Decide whether to publish
         id: gate
         run: |
           if [ -f bundle.tar.gz ]; then
@@ -68,13 +97,26 @@ jobs:
           else
             echo "any_changes=false" >> "$GITHUB_OUTPUT"
             echo >> "$GITHUB_STEP_SUMMARY"
-            echo "_No artifact uploaded — upstream had no changes since the last cursor. The previous bundle remains current._" >> "$GITHUB_STEP_SUMMARY"
+            echo "_No new bundle — upstream had no changes since the last cursor. The live bundle remains current._" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload bundle (only if changed)
-        if: steps.gate.outputs.any_changes == 'true'
+      # ---- POC mode ----
+      - name: Upload bundle (POC mode, only if changed)
+        if: env.FASTVULN_S3_BUCKET == '' && steps.gate.outputs.any_changes == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: fastvuln-bundle
           path: bundle.tar.gz
           retention-days: 30
+
+      # ---- S3 mode ----
+      - name: Publish
+        if: env.FASTVULN_S3_BUCKET != '' && steps.gate.outputs.any_changes == 'true'
+        run: ./fastvuln publish --in=bundle.tar.gz
+
+      # Nothing to apply still proves the live bundle current as of now; that is
+      # the verified_at consumers alert on. Quoting the sha256 we started from
+      # means a run that raced another publish cannot vouch for its bundle.
+      - name: Mark the live bundle verified
+        if: env.FASTVULN_S3_BUCKET != '' && steps.gate.outputs.any_changes == 'false'
+        run: ./fastvuln verified --sha256=${{ steps.live.outputs.sha256 }}

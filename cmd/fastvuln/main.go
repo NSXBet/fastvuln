@@ -126,7 +126,7 @@ func intOrDash(n int) string {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintf(os.Stderr, "usage: fastvuln <build-full|apply-delta> [flags]\n")
+		fmt.Fprintf(os.Stderr, "usage: fastvuln <build-full|apply-delta|drift|publish|fetch|verified> [flags]\n")
 		os.Exit(1)
 	}
 	switch os.Args[1] {
@@ -134,6 +134,14 @@ func main() {
 		runBuildFull(os.Args[2:])
 	case "apply-delta":
 		runApplyDelta(os.Args[2:])
+	case "publish":
+		runPublish(os.Args[2:])
+	case "fetch":
+		runFetch(os.Args[2:])
+	case "verified":
+		runVerified(os.Args[2:])
+	case "drift":
+		runDrift(os.Args[2:])
 	default:
 		fmt.Fprintf(os.Stderr, "unknown subcommand: %s\n", os.Args[1])
 		os.Exit(1)
@@ -242,6 +250,7 @@ func runApplyDelta(args []string) {
 	in := fs.String("in", "", "input bundle path (required)")
 	out := fs.String("out", "bundle.tar.gz", "output bundle path")
 	threshold := fs.Int("compaction-threshold", fst.DefaultCompactionThreshold, "dirty pkg compaction threshold")
+	maxShrink := fs.Float64("max-shrink", 0.02, "refuse a delta that removes more than this fraction of a shard's ranges or packages (1 = no limit)")
 	baseURL := fs.String("base-url", "", "OSV base URL (empty = public)")
 	summaryJSON := fs.String("summary", "", "write a JSON run summary here")
 	summaryMD := fs.String("markdown", "", "write a markdown run summary here")
@@ -350,6 +359,11 @@ func runApplyDelta(args []string) {
 			slog.Error("apply delta failed", "shard", eco, "err", err)
 			os.Exit(1)
 		}
+		if err := checkShrink(results[idx], updated, *maxShrink); err != nil {
+			summary.Shards = append(summary.Shards, shardSummary{Name: eco, Status: "error", Error: err.Error()})
+			slog.Error("delta refused", "shard", eco, "err", err)
+			os.Exit(1)
+		}
 		results[idx] = updated
 		manifest.SetCursor(eco, newest)
 		summary.Shards = append(summary.Shards, shardSummary{
@@ -393,4 +407,45 @@ func runApplyDelta(args []string) {
 	}
 	summary.BundlePath = *out
 	slog.Info("bundle written", "out", *out)
+}
+
+// checkShrink refuses a delta that removes more than maxShrink of a shard's
+// ranges or packages. Advisories are withdrawn one at a time; a delta that
+// erases a large slice of the index is far more likely an upstream accident
+// (records served empty, a mass bad edit) or a bug in this worker than real
+// news, and publishing it would silently un-learn every advisory it dropped.
+// The run fails loudly instead; a human can re-run with a higher limit or
+// rebuild with build-full.
+func checkShrink(before, after *fst.BuildShardResult, maxShrink float64) error {
+	if maxShrink >= 1 {
+		return nil
+	}
+	count := func(r *fst.BuildShardResult) (ranges, pkgs int, err error) {
+		rs, err := fst.EffectiveRanges(r)
+		if err != nil {
+			return 0, 0, err
+		}
+		seen := map[string]struct{}{}
+		for _, x := range rs {
+			seen[x.Pkg] = struct{}{}
+		}
+		return len(rs), len(seen), nil
+	}
+	r0, p0, err := count(before)
+	if err != nil {
+		return err
+	}
+	r1, p1, err := count(after)
+	if err != nil {
+		return err
+	}
+	for _, c := range []struct {
+		what          string
+		before, after int
+	}{{"ranges", r0, r1}, {"packages", p0, p1}} {
+		if c.before > 0 && float64(c.before-c.after) > maxShrink*float64(c.before) {
+			return fmt.Errorf("delta would shrink %s from %d to %d (more than %.1f%%)", c.what, c.before, c.after, 100*maxShrink)
+		}
+	}
+	return nil
 }
