@@ -42,7 +42,7 @@ func Cache(dir string, verifiedAt time.Time) string {
 		panic(err)
 	}
 	st := localdb.State{Origin: "fixture", VerifiedAt: verifiedAt, CheckedAt: verifiedAt}
-	if err := db.Install(CheckBundle(verifiedAt.Add(-24*time.Hour)), st, "fixture"); err != nil {
+	if err := db.Install(CheckBundle(verifiedAt.Add(-24*time.Hour)), st, "f1f1"); err != nil {
 		panic(err)
 	}
 	return root

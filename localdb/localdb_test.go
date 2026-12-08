@@ -191,7 +191,7 @@ func TestFailedInstallKeepsTheLiveDatabase(t *testing.T) {
 	if err := db.Install(b, State{Origin: "o"}, sha); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Install(b[:len(b)/2], State{Origin: "o"}, "bad"); err == nil {
+	if err := db.Install(b[:len(b)/2], State{Origin: "o"}, "bad0"); err == nil {
 		t.Fatal("installed a truncated bundle")
 	}
 	st, err := db.State()
@@ -331,5 +331,16 @@ func TestConcurrentInstalls(t *testing.T) {
 	defer e.Close()
 	if err := db.Verify(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The sha256 becomes part of a directory name: anything but hex is refused.
+func TestInstallRefusesNonHexSha(t *testing.T) {
+	db, _ := newDB(t)
+	b, _ := testBundle(t, "evil", t0)
+	for _, sha := range []string{"", "../x", "abc/def", "zz"} {
+		if err := db.Install(b, State{Origin: "o"}, sha); err == nil {
+			t.Fatalf("sha %q accepted", sha)
+		}
 	}
 }

@@ -176,6 +176,9 @@ func readState(dir string) (*State, error) {
 // written before it replaces the old one. st's Source, BuiltAt, Shards and
 // BundleSha256 are taken from the bundle; CheckedAt defaults to now.
 func (d *DB) Install(bundle []byte, st State, sha256 string) error {
+	if !isHex(sha256) {
+		return fmt.Errorf("localdb: bundle sha256 %q is not hex", sha256)
+	}
 	if err := os.MkdirAll(d.Dir, 0o755); err != nil {
 		return fmt.Errorf("localdb: %w", err)
 	}
@@ -205,7 +208,17 @@ func (d *DB) Install(bundle []byte, st State, sha256 string) error {
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	retired, _ := d.current() // the live directory this install replaces, if any
+	// The grace period of the directory this install replaces runs from
+	// now, not from when it was written: it may have been live for days, and
+	// a reader that read CURRENT a moment ago is about to open it. Touched
+	// before the swap, so no cleanup (here or in another process) sees it
+	// replaced with its old mtime.
+	if retired, err := d.current(); err == nil {
+		now := d.now()
+		if err := os.Chtimes(retired, now, now); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("localdb: %w", err)
+		}
+	}
 	// The temporary directory's random suffix keeps two installs of the
 	// same bundle at the same instant (two syncs racing) apart.
 	final := filepath.Join(d.Dir, fmt.Sprintf("%s%s-%d-%s", dataPrefix, short, d.now().UnixNano(), strings.TrimPrefix(filepath.Base(tmp), ".tmp-")))
@@ -215,13 +228,6 @@ func (d *DB) Install(bundle []byte, st State, sha256 string) error {
 	if err := replaceFile(filepath.Join(d.Dir, currentFile), []byte(filepath.Base(final)+"\n")); err != nil {
 		_ = os.RemoveAll(final)
 		return err
-	}
-	// The grace period runs from now, not from when the replaced directory
-	// was written: it may have been live for days, and a reader that read
-	// CURRENT a moment ago is about to open it.
-	if retired != "" {
-		now := d.now()
-		_ = os.Chtimes(retired, now, now)
 	}
 	d.cleanup()
 	return nil
@@ -346,4 +352,16 @@ func (d *DB) cleanup() {
 		}
 		_ = os.RemoveAll(path)
 	}
+}
+
+func isHex(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+			return false
+		}
+	}
+	return true
 }
