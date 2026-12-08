@@ -10,8 +10,8 @@ package lockfile
 
 import (
 	"context"
-	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -49,29 +49,30 @@ type Package struct {
 	Lockfile string
 }
 
-// Skipped is a lockfile entry that cannot be looked up.
-type Skipped struct {
-	Lockfile string
-	Package  string
-	// Reason: "no version", or "not pinned" for a requirement that is a
-	// range (flask>=2.0) rather than a version.
-	Reason string
-	// Spec is the entry as written, for messages.
-	Spec string
-}
-
-func (s Skipped) String() string { return fmt.Sprintf("%s: %s (%s)", s.Lockfile, s.Spec, s.Reason) }
-
 // Result is what Extract found.
 type Result struct {
 	Packages  []Package
-	Lockfiles []string // in walk order
-	Skipped   []Skipped
+	Lockfiles []string // read, in walk order
+	// Skipped lists entries that cannot be looked up (a range, no version)
+	// and lockfiles or directories that could not be read: the walk goes on
+	// past them.
+	Skipped []fastvuln.Skip
 }
 
 // Extract walks root and returns every pinned package of every lockfile it
-// recognizes. An unreadable or malformed lockfile is an error naming it.
+// recognizes; root may also be one lockfile. An unreadable directory or a
+// malformed lockfile does not stop the walk: it is listed in Skipped with
+// SkipUnreadable. The error is for a root that cannot be read, or ctx.
 func Extract(ctx context.Context, root string) (*Result, error) {
+	rootInfo, err := os.Stat(root)
+	if err != nil {
+		return nil, err
+	}
+	only := ""
+	if !rootInfo.IsDir() {
+		only = filepath.Base(root)
+		root = filepath.Dir(root)
+	}
 	exts := make([]filesystem.Extractor, 0, len(extractors))
 	for _, newExt := range extractors {
 		e, err := newExt(nil)
@@ -83,30 +84,44 @@ func Extract(ctx context.Context, root string) (*Result, error) {
 	res := &Result{}
 	fsys := scalibrfs.DirFS(root)
 	seenLock := map[string]bool{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
+	relOf := func(p string) string {
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return filepath.ToSlash(p)
 		}
+		return filepath.ToSlash(rel)
+	}
+	unreadable := func(p string, err error) {
+		res.Skipped = append(res.Skipped, fastvuln.Skip{Source: relOf(p), Reason: fastvuln.SkipUnreadable, Detail: err.Error()})
+	}
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if d.IsDir() {
-			if p != root && slices.Contains(SkipDirs, d.Name()) {
+		if walkErr != nil {
+			if p == root {
+				return walkErr
+			}
+			unreadable(p, walkErr)
+			if d != nil && d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() {
+		if d.IsDir() {
+			if p != root && (only != "" || slices.Contains(SkipDirs, d.Name())) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			return err
+		if !d.Type().IsRegular() || only != "" && d.Name() != only {
+			return nil
 		}
-		rel = filepath.ToSlash(rel)
+		rel := relOf(p)
 		info, err := d.Info()
 		if err != nil {
-			return err
+			unreadable(p, err)
+			return nil
 		}
 		for _, e := range exts {
 			if !e.FileRequired(simplefileapi.New(rel, info)) {
@@ -114,12 +129,17 @@ func Extract(ctx context.Context, root string) (*Result, error) {
 			}
 			f, err := fsys.Open(rel)
 			if err != nil {
-				return err
+				unreadable(p, err)
+				continue
 			}
 			inv, err := e.Extract(ctx, &filesystem.ScanInput{FS: fsys, Path: rel, Root: root, Info: info, Reader: f})
 			_ = f.Close()
 			if err != nil {
-				return fmt.Errorf("%s: %w", rel, err)
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				unreadable(p, err)
+				continue
 			}
 			if !seenLock[rel] {
 				seenLock[rel] = true
@@ -133,11 +153,11 @@ func Extract(ctx context.Context, root string) (*Result, error) {
 					// that builds the module.
 					continue
 				case pk.Version == "":
-					res.Skipped = append(res.Skipped, Skipped{Lockfile: rel, Package: pk.Name, Reason: "no version", Spec: pk.Name})
+					res.Skipped = append(res.Skipped, fastvuln.Skip{Source: rel, Entry: pk.Name, Reason: fastvuln.SkipNoVersion})
 					continue
 				}
 				if m, ok := pk.Metadata.(*requirements.Metadata); ok && m != nil && m.VersionComparator != "==" && m.VersionComparator != "===" {
-					res.Skipped = append(res.Skipped, Skipped{Lockfile: rel, Package: pk.Name, Reason: "not pinned", Spec: pk.Name + m.VersionComparator + pk.Version})
+					res.Skipped = append(res.Skipped, fastvuln.Skip{Source: rel, Entry: pk.Name + m.VersionComparator + pk.Version, Reason: fastvuln.SkipNotPinned})
 					continue
 				}
 				res.Packages = append(res.Packages, Package{fastvuln.Query{Ecosystem: eco, Name: pk.Name, Version: pk.Version}, rel})

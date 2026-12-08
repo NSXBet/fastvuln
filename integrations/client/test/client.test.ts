@@ -35,6 +35,15 @@ function recorder(stdout: string, code = 0, stderr = "") {
 }
 
 describe("parseReport", () => {
+  test("skipped: validated, and counted by exitCode like fastvuln", () => {
+    const clean = { ...(golden as Report), summary: { ...(golden as Report).summary, vulnerable: 0 } };
+    expect(() => parseReport({ ...clean, skipped: [{ source: "a" }] })).toThrow(UnsupportedOutputError);
+    const pinned = parseReport({ ...clean, skipped: [{ source: "r.txt", entry: "flask>=2.0", reason: "not_pinned" }] });
+    expect(exitCode(pinned)).toBe(ExitCode.Clean);
+    expect(exitCode(pinned, true)).toBe(ExitCode.NoAnswer);
+    expect(exitCode({ ...clean, skipped: [{ source: "b.lock", reason: "unreadable", detail: "x" }] })).toBe(ExitCode.NoAnswer);
+  });
+
   test("refuses a strict that is not a boolean", () => {
     expect(() => parseReport({ ...(golden as object), strict: "false" })).toThrow(UnsupportedOutputError);
     expect(parseReport({ ...(golden as object), strict: true }).strict).toBe(true);

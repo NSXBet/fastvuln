@@ -46,6 +46,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	report.Skipped = found.Skipped // an unreadable lockfile makes ExitCode 2
 	for _, r := range report.Results {
 		for _, f := range r.Findings {
 			fmt.Printf("%s %s@%s: %s %s %v in %v\n", r.Ecosystem, r.Name, r.Version, f.Kind, f.Severity, f.IDs, found.Where(fastvuln.Query{Ecosystem: r.Ecosystem, Name: r.Name, Version: r.Version}))

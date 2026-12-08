@@ -53,6 +53,21 @@
         }
       }
     },
+    "skipped": {
+      "type": "array",
+      "description": "what fastvuln scan found but could not check",
+      "items": {
+        "type": "object",
+        "required": ["source", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "source": { "type": "string", "description": "lockfile or directory, relative to the scanned root" },
+          "entry": { "type": "string", "description": "the entry as written, e.g. flask>=2.0" },
+          "reason": { "enum": ["not_pinned", "no_version", "unreadable"] },
+          "detail": { "type": "string" }
+        }
+      }
+    },
     "strict": { "type": "boolean", "description": "true when the check ran with --strict: an unknown verdict makes the exit code 2" },
     "summary": {
       "type": "object",

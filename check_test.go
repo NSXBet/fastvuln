@@ -178,3 +178,25 @@ func TestReportJSONRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// Skipped entries: an unreadable lockfile is no answer; a range or a missing
+// version only under Strict; a finding still wins.
+func TestExitCodeSkipped(t *testing.T) {
+	fresh := fastvuln.Database{Status: localdb.Fresh}
+	for _, tc := range []struct {
+		skip   fastvuln.SkipReason
+		strict bool
+		vuln   int
+		want   int
+	}{
+		{fastvuln.SkipNotPinned, false, 0, fastvuln.ExitClean},
+		{fastvuln.SkipNotPinned, true, 0, fastvuln.ExitNoAnswer},
+		{fastvuln.SkipUnreadable, false, 0, fastvuln.ExitNoAnswer},
+		{fastvuln.SkipUnreadable, false, 1, fastvuln.ExitFindings},
+	} {
+		r := fastvuln.Report{Database: fresh, Strict: tc.strict, Summary: fastvuln.Summary{Vulnerable: tc.vuln}, Skipped: []fastvuln.Skip{{Source: "x", Reason: tc.skip}}}
+		if got := r.ExitCode(); got != tc.want {
+			t.Errorf("%+v: exit %d, want %d", tc, got, tc.want)
+		}
+	}
+}

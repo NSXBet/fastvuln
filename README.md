@@ -12,8 +12,16 @@ vulnerable or malicious:
 ```sh
 fastvuln sync                       # download the database (at most once an hour)
 fastvuln check npm lodash 4.17.20   # one version
-fastvuln scan .                     # every lockfile under a directory
+fastvuln scan .                     # the lockfiles under a directory
 ```
+
+`scan` reads package-lock.json, bun.lock, pnpm-lock.yaml, yarn.lock, go.mod,
+uv.lock, poetry.lock and requirements.txt (pinned lines), and skips
+`node_modules`, `vendor` and virtualenvs. Exit codes of `check` and `scan`:
+0 clean, 1 a vulnerable or malicious package, 2 no answer (no database, a
+stale one, an unreadable lockfile). An unsupported ecosystem or a range in
+requirements.txt is reported but clean unless `--strict`. `--json` follows
+[`docs/schema/check-output.v1.json`](docs/schema/check-output.v1.json).
 
 The same in Go, for a tool that wants it built in (see [Quick start](#quick-start)),
 and as a [Bun install scanner](integrations/bun) that blocks malware and
@@ -89,6 +97,7 @@ func main() {
     if err != nil {
         panic(err)
     }
+    report.Skipped = found.Skipped // an unreadable lockfile makes ExitCode 2
     os.Exit(report.ExitCode()) // 0 clean, 1 findings, 2 no answer
 }
 ```

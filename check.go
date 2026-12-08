@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/NSXBet/fastvuln/localdb"
@@ -24,7 +25,7 @@ const DefaultMaxAge = 48 * time.Hour
 const (
 	ExitClean    = 0 // every query answered, nothing found
 	ExitFindings = 1 // at least one vulnerable or malicious package
-	ExitNoAnswer = 2 // no finding, but the database is missing or stale, or (strict) a query is unknown
+	ExitNoAnswer = 2 // no finding, but the database is missing or stale, a lockfile is unreadable, or (strict) a query is unknown or an entry skipped
 )
 
 // Verdict is the answer to one Query, as the report writes it.
@@ -48,6 +49,36 @@ const (
 	ReasonNoDatabase           Reason = "no_database"           // the local database lacks the ecosystem, or does not exist
 )
 
+// SkipReason says why a scan could not check an entry.
+type SkipReason string
+
+// Reasons in Skip.Reason.
+const (
+	SkipNotPinned  SkipReason = "not_pinned" // a requirement that is a range (flask>=2.0), not a version
+	SkipNoVersion  SkipReason = "no_version" // an entry without a version
+	SkipUnreadable SkipReason = "unreadable" // a lockfile or directory that could not be read or parsed
+)
+
+// Skip is something a scan found but could not check, in Report.Skipped.
+type Skip struct {
+	Source string     `json:"source"`          // lockfile or directory, relative to the scanned root, with forward slashes
+	Entry  string     `json:"entry,omitempty"` // the entry as written, e.g. flask>=2.0
+	Reason SkipReason `json:"reason"`
+	Detail string     `json:"detail,omitempty"` // the error, for unreadable
+}
+
+func (s Skip) String() string {
+	what := s.Source
+	if s.Entry != "" {
+		what += ": " + s.Entry
+	}
+	why := strings.ReplaceAll(string(s.Reason), "_", " ")
+	if s.Detail != "" {
+		why += ": " + s.Detail
+	}
+	return what + " (" + why + ")"
+}
+
 // Query is one package version to check.
 type Query struct {
 	Ecosystem string `json:"ecosystem"` // OSV ecosystem name: "npm", "PyPI", "Go", …
@@ -70,10 +101,14 @@ type Report struct {
 	Database      Database `json:"database"`
 	Results       []Result `json:"results"`
 	Summary       Summary  `json:"summary"`
-	// Strict is CheckOptions.Strict: an unknown verdict counts as no
-	// answer in ExitCode. It travels with the report, so a decoded report
-	// gives the same exit code.
+	// Strict is CheckOptions.Strict: an unknown verdict or a skipped entry
+	// counts as no answer in ExitCode. It travels with the report, so a
+	// decoded report gives the same exit code.
 	Strict bool `json:"strict,omitempty"`
+	// Skipped lists what a scan found but could not check. Check leaves it
+	// empty; a caller that extracted the queries (fastvuln scan, the
+	// lockfile package) fills it in.
+	Skipped []Skip `json:"skipped,omitempty"`
 }
 
 // Database describes the database a Report was answered from.
@@ -114,14 +149,19 @@ type Summary struct {
 }
 
 // ExitCode is the CLI exit code for the report. A finding wins over
-// everything: it is actionable even from a stale database.
+// everything: it is actionable even from a stale database. Then no answer:
+// a database that is not fresh, a lockfile that could not be read, and,
+// under Strict, an unknown verdict or any skipped entry. An unknown verdict
+// (an unsupported ecosystem, an unparseable version) is otherwise clean.
 func (r *Report) ExitCode() int {
 	switch {
 	case r.Summary.Vulnerable > 0:
 		return ExitFindings
 	case r.Database.Status != localdb.Fresh:
 		return ExitNoAnswer
-	case r.Strict && r.Summary.Unknown > 0:
+	case slices.ContainsFunc(r.Skipped, func(s Skip) bool { return s.Reason == SkipUnreadable }):
+		return ExitNoAnswer
+	case r.Strict && (r.Summary.Unknown > 0 || len(r.Skipped) > 0):
 		return ExitNoAnswer
 	}
 	return ExitClean

@@ -24,8 +24,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	maxAge := fs.Duration("max-age", fastvuln.DefaultMaxAge, "a database not confirmed current within this is stale: no finding exits 2")
 	strict := fs.Bool("strict", false, "exit 2 when any package is unknown")
 	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json)")
-	if err := fs.Parse(args); err != nil {
-		return fastvuln.ExitNoAnswer
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
 	}
 	root := "."
 	switch fs.NArg() {
@@ -33,7 +33,10 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	case 1:
 		root = fs.Arg(0)
 	default:
-		fmt.Fprintln(stderr, "usage: fastvuln scan [flags] [dir]")
+		fmt.Fprintln(stderr, "usage: fastvuln scan [flags] [dir or lockfile]")
+		if flagAfterArgs(fs) {
+			fmt.Fprintln(stderr, "scan: flags go before the arguments")
+		}
 		return fastvuln.ExitNoAnswer
 	}
 
@@ -43,7 +46,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
-	if len(found.Lockfiles) == 0 {
+	if len(found.Lockfiles) == 0 && len(found.Skipped) == 0 {
 		fmt.Fprintf(stderr, "scan: no lockfile found under %s\n", root)
 		return fastvuln.ExitNoAnswer
 	}
@@ -58,6 +61,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		return fastvuln.ExitNoAnswer
 	}
 
+	rep.Skipped = found.Skipped
 	if *jsonOut {
 		writeJSON(stdout, rep)
 	} else {

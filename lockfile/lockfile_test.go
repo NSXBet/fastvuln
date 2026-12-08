@@ -2,6 +2,8 @@ package lockfile_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -34,7 +36,7 @@ func TestExtract(t *testing.T) {
 			t.Fatalf("query %d = %+v, want %+v", i, got[i], want[i])
 		}
 	}
-	if len(res.Skipped) != 1 || res.Skipped[0].Reason != "not pinned" || res.Skipped[0].String() != "py/requirements.txt: flask>=2.0 (not pinned)" {
+	if len(res.Skipped) != 1 || res.Skipped[0].Reason != fastvuln.SkipNotPinned || res.Skipped[0].String() != "py/requirements.txt: flask>=2.0 (not pinned)" {
 		t.Fatalf("skipped %v, want the unpinned flask requirement", res.Skipped)
 	}
 	lodash := fastvuln.Query{Ecosystem: "npm", Name: "lodash", Version: "4.17.20"}
@@ -48,5 +50,50 @@ func TestExtractCanceled(t *testing.T) {
 	cancel()
 	if _, err := lockfile.Extract(ctx, "testdata/tree"); err == nil {
 		t.Fatal("canceled context: no error")
+	}
+}
+
+// A malformed lockfile does not stop the scan: it is listed as unreadable
+// and the rest of the tree is still read.
+func TestExtractKeepsGoing(t *testing.T) {
+	root := t.TempDir()
+	if err := os.CopyFS(root, os.DirFS("testdata/tree")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "broken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "broken", "package-lock.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := lockfile.Extract(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Queries()) != 4 {
+		t.Fatalf("queries %+v: the good lockfiles were not read", res.Queries())
+	}
+	var bad []fastvuln.Skip
+	for _, s := range res.Skipped {
+		if s.Reason == fastvuln.SkipUnreadable {
+			bad = append(bad, s)
+		}
+	}
+	if len(bad) != 1 || bad[0].Source != "broken/package-lock.json" || bad[0].Detail == "" {
+		t.Fatalf("unreadable %+v", bad)
+	}
+}
+
+// A lockfile path scans that file alone.
+func TestExtractOneFile(t *testing.T) {
+	res, err := lockfile.Extract(context.Background(), "testdata/tree/web/package-lock.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Lockfiles, []string{"package-lock.json"}) || len(res.Queries()) == 0 {
+		t.Fatalf("lockfiles %v queries %v", res.Lockfiles, res.Queries())
+	}
+	if _, err := lockfile.Extract(context.Background(), "testdata/nope"); err == nil {
+		t.Fatal("missing root: no error")
 	}
 }

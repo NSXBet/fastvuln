@@ -12,7 +12,7 @@ export const ExitCode = {
   Clean: 0,
   /** At least one vulnerable or malicious package. */
   Findings: 1,
-  /** No finding, but the database is missing or stale, or (strict) a query is unknown. */
+  /** No finding, but the database is missing or stale, a lockfile is unreadable, or (strict) a query is unknown or an entry skipped. */
   NoAnswer: 2,
 } as const;
 
@@ -21,6 +21,17 @@ export type Kind = "vuln" | "malware";
 export type Severity = "unknown" | "low" | "medium" | "high" | "critical";
 export type Reason = "unsupported_ecosystem" | "unparseable_version" | "unevaluable_range" | "no_database";
 export type DatabaseStatus = "fresh" | "stale" | "missing";
+export type SkipReason = "not_pinned" | "no_version" | "unreadable";
+
+/** Something a scan found but could not check. */
+export interface Skip {
+  /** Lockfile or directory, relative to the scanned root. */
+  source: string;
+  /** The entry as written, e.g. flask>=2.0. */
+  entry?: string;
+  reason: SkipReason;
+  detail?: string;
+}
 
 export interface Query {
   /** OSV ecosystem name: "npm", "PyPI", "Go", … */
@@ -67,7 +78,9 @@ export interface Report {
   database: Database;
   results: Result[];
   summary: Summary;
-  /** The check ran with --strict: an unknown verdict means exit code 2. */
+  /** What a scan found but could not check. */
+  skipped?: Skip[];
+  /** The check ran with --strict: an unknown verdict or a skipped entry means exit code 2. */
   strict?: boolean;
 }
 
@@ -75,6 +88,7 @@ const verdicts = new Set<string>(["vulnerable", "not_vulnerable", "unknown"]);
 const kinds = new Set<string>(["vuln", "malware"]);
 const severities = new Set<string>(["unknown", "low", "medium", "high", "critical"]);
 const statuses = new Set<string>(["fresh", "stale", "missing"]);
+const skipReasons = new Set<string>(["not_pinned", "no_version", "unreadable"]);
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
@@ -122,6 +136,14 @@ export function parseReport(value: unknown): Report {
     }
   });
   if (value.strict !== undefined && typeof value.strict !== "boolean") return fail("strict: not a boolean");
+  if (value.skipped !== undefined) {
+    if (!Array.isArray(value.skipped)) return fail("skipped: not an array");
+    value.skipped.forEach((s: unknown, i: number) => {
+      if (!isObject(s) || typeof s.source !== "string" || typeof s.reason !== "string" || !skipReasons.has(s.reason)) {
+        fail(`skipped[${i}]: want source and reason (not_pinned, no_version or unreadable)`);
+      }
+    });
+  }
   const s = value.summary;
   if (!isObject(s) || !["queries", "vulnerable", "malware", "unknown"].every((k) => typeof s[k] === "number")) {
     return fail("summary: want queries, vulnerable, malware and unknown");
@@ -133,6 +155,8 @@ export function parseReport(value: unknown): Report {
 export function exitCode(report: Report, strict = report.strict ?? false): number {
   if (report.summary.vulnerable > 0) return ExitCode.Findings;
   if (report.database.status !== "fresh") return ExitCode.NoAnswer;
-  if (strict && report.summary.unknown > 0) return ExitCode.NoAnswer;
+  const skipped = report.skipped ?? [];
+  if (skipped.some((s) => s.reason === "unreadable")) return ExitCode.NoAnswer;
+  if (strict && (report.summary.unknown > 0 || skipped.length > 0)) return ExitCode.NoAnswer;
   return ExitCode.Clean;
 }
