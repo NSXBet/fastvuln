@@ -2,6 +2,7 @@ package osvhttp_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -133,5 +134,15 @@ func TestParseModified_BadTimestampIsAnError(t *testing.T) {
 	in := strings.NewReader("yesterday,npm/GHSA-x\n")
 	if _, _, err := osvhttp.ParseModified(in, time.Time{}); err == nil {
 		t.Fatal("want an error for an unparseable timestamp")
+	}
+}
+
+// An empty export is an error, never "no changes": a run that read it as no
+// changes would renew verified_at on a feed that stopped.
+func TestParseModified_Empty(t *testing.T) {
+	for _, body := range []string{"", "\n\n"} {
+		if _, _, err := osvhttp.ParseModified(strings.NewReader(body), time.Time{}); !errors.Is(err, osvhttp.ErrEmptyModified) {
+			t.Fatalf("%q: err %v, want ErrEmptyModified", body, err)
+		}
 	}
 }

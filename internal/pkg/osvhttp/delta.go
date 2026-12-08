@@ -14,6 +14,10 @@ import (
 	"github.com/NSXBet/fastvuln/osvfetch"
 )
 
+// ErrEmptyModified means modified_id.csv had no rows: a broken export, not
+// an ecosystem without changes.
+var ErrEmptyModified = errors.New("osvhttp: modified_id.csv is empty")
+
 // ModifiedRow is one entry in OSV's modified_id.csv.
 type ModifiedRow struct {
 	Modified time.Time
@@ -21,8 +25,8 @@ type ModifiedRow struct {
 }
 
 // ParseModified reads a modified_id.csv body and returns every row modified
-// strictly after cursor, plus the newest timestamp in the file (cursor itself
-// when the file is empty).
+// strictly after cursor, plus the newest timestamp in the file (or cursor,
+// if newer). An empty file is ErrEmptyModified.
 //
 // Timestamps are compared as times, not strings: RFC 3339 strings with and
 // without fractional seconds don't sort lexically ("…00.5Z" < "…00Z"), which
@@ -36,11 +40,13 @@ func ParseModified(r io.Reader, cursor time.Time) ([]ModifiedRow, time.Time, err
 
 	var out []ModifiedRow
 	newest := cursor
+	rows := 0
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
+		rows++
 		parts := strings.SplitN(line, ",", 2)
 		if len(parts) != 2 {
 			return nil, time.Time{}, fmt.Errorf("osvhttp: bad modified_id row: %q", line)
@@ -63,6 +69,13 @@ func ParseModified(r io.Reader, cursor time.Time) ([]ModifiedRow, time.Time, err
 	}
 	if err := scanner.Err(); err != nil {
 		return nil, time.Time{}, err
+	}
+	// OSV's modified_id.csv lists every record of the ecosystem, so it is
+	// never empty. An empty body is a broken or truncated export; reading it
+	// as "nothing changed" would let the run renew verified_at on data that
+	// is no longer being updated.
+	if rows == 0 {
+		return nil, time.Time{}, ErrEmptyModified
 	}
 	return out, newest, nil
 }
