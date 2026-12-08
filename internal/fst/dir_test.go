@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -161,5 +162,36 @@ func TestWriteBundleDirRefusesBadBundle(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("left %s behind: %v", dir, err)
+	}
+}
+
+// A manifest whose shard name is a path must not write outside the
+// directory: the bundle comes from a stream the caller may not control.
+func TestWriteBundleDirRefusesPathShardNames(t *testing.T) {
+	sd := mustBuild(t, "npm", []ExtractedRange{{Pkg: "a", Fixed: "1.0.0", Kind: KindFixedExclusive, Adv: "GHSA-a"}})
+	for _, name := range []string{"../escape", "a/../../escape", `..\escape`} {
+		m := &Manifest{BuiltAt: time.Unix(1_800_000_000, 0).UTC(), Source: "osv", Shards: []string{name}}
+		m.SetCursor(name, m.BuiltAt)
+		var buf bytes.Buffer
+		if err := PackBundle(&buf, m, map[string]*shardData{name: sd}); err != nil {
+			t.Fatal(err)
+		}
+		root := t.TempDir()
+		_, err := WriteBundleDir(bytes.NewReader(buf.Bytes()), filepath.Join(root, "db"))
+		if err == nil || !strings.Contains(err.Error(), "invalid shard name") {
+			t.Errorf("shard %q: err %v, want an invalid shard name", name, err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "escape")); err == nil {
+			t.Errorf("shard %q: wrote outside the bundle directory", name)
+		}
+	}
+}
+
+func TestCheckShardNames(t *testing.T) {
+	for _, shards := range [][]string{{"npm", "npm"}, {"npm\x00"}} {
+		m := Manifest{FormatVersion: BundleFormatVersion, Shards: shards}
+		if err := m.checkShardNames(); err == nil {
+			t.Fatalf("shards %q accepted", shards)
+		}
 	}
 }

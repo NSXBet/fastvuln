@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -177,6 +178,9 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 	if manifest.FormatVersion != BundleFormatVersion {
 		return nil, nil, fmt.Errorf("bundle: format version %d, want %d", manifest.FormatVersion, BundleFormatVersion)
 	}
+	if err := manifest.checkShardNames(); err != nil {
+		return nil, nil, fmt.Errorf("bundle: %w", err)
+	}
 
 	shards := make(map[string]*shardData, len(manifest.Shards))
 	for _, name := range manifest.Shards {
@@ -340,4 +344,21 @@ func (m *Manifest) SetCursor(shard string, t time.Time) {
 func sha256Hex(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
+}
+
+// checkShardNames refuses shard names that are not a single path element:
+// they become directory names when a bundle is written to disk, and a
+// manifest naming "../x" would write outside it.
+func (m *Manifest) checkShardNames() error {
+	seen := make(map[string]bool, len(m.Shards))
+	for _, name := range m.Shards {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\\x00") {
+			return fmt.Errorf("invalid shard name %q", name)
+		}
+		if seen[name] {
+			return fmt.Errorf("shard %q listed twice", name)
+		}
+		seen[name] = true
+	}
+	return nil
 }

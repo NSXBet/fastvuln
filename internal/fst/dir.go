@@ -107,6 +107,9 @@ func ReadDirManifest(dir string) (*Manifest, error) {
 	if m.FormatVersion != BundleFormatVersion {
 		return nil, fmt.Errorf("bundle dir: format version %d, want %d", m.FormatVersion, BundleFormatVersion)
 	}
+	if err := m.checkShardNames(); err != nil {
+		return nil, fmt.Errorf("bundle dir: %w", err)
+	}
 	return &m, nil
 }
 
