@@ -206,3 +206,31 @@ func TestSyncBadStream(t *testing.T) {
 		t.Fatal("bad reference: no error")
 	}
 }
+
+// A canceled sync is an error that leaves the database as it was and is
+// not recorded as the origin failing (no backoff).
+func TestSyncCanceled(t *testing.T) {
+	mem := &memStream{}
+	st := &stream.Store{Backend: mem, Now: func() time.Time { return s0 }}
+	if _, err := st.Publish(context.Background(), fixture.MalwareBundle("one", s0), stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	now := s0
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir(), Now: func() time.Time { return now }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Sync(context.Background(), fastvuln.SyncOptions{Store: st}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	mem.failGet = context.Canceled
+	now = now.Add(2 * time.Hour)
+	if _, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st}); err == nil {
+		t.Fatal("canceled sync: no error")
+	}
+	if cur, err := db.State(); err != nil || !cur.FailedAt.IsZero() {
+		t.Fatalf("canceled sync recorded as a failure: %+v %v", cur, err)
+	}
+}
