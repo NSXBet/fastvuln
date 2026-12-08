@@ -26,6 +26,7 @@ commands:
   scan      check every lockfile under a directory (or one lockfile)
   status    the local database: data age (publisher) and last sync (this machine)
   stats     metrics of past syncs and checks (--since 24h, --json, --events)
+  service   install, uninstall or print the background sync (systemd user timer, launchd agent)
   version   print the version
 
 exit codes of check and scan:
@@ -54,6 +55,8 @@ func main() {
 		os.Exit(status(os.Args[2:], os.Stdout, os.Stderr))
 	case "stats":
 		os.Exit(stats(os.Args[2:], os.Stdout, os.Stderr))
+	case "service":
+		os.Exit(service(os.Args[2:], os.Stdout, os.Stderr))
 	case "version", "--version":
 		fmt.Println("fastvuln", version)
 	case "help", "-h", "--help":

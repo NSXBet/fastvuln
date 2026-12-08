@@ -1,0 +1,205 @@
+package main
+
+import (
+	"bytes"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"text/template"
+	"time"
+)
+
+// The background sync: a user-level systemd timer (Linux) or launchd agent
+// (macOS) that runs `fastvuln sync --min-interval 0 --trigger timer` every
+// --interval, so an install rarely has to sync in front of its check.
+const (
+	unitName    = "fastvuln-sync"
+	launchLabel = "dev.fastvuln.sync"
+)
+
+type serviceFiles struct {
+	files map[string]string // path -> content
+	start [][]string        // commands that enable it
+	stop  [][]string        // commands that disable it
+}
+
+type serviceParams struct {
+	Bin, CacheDir, OCI string
+	Interval, Jitter   string
+	IntervalSeconds    int
+	Home               string
+}
+
+func service(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || (args[0] != "install" && args[0] != "uninstall" && args[0] != "print") {
+		fmt.Fprintln(stderr, "usage: fastvuln service <install|uninstall|print> [flags]")
+		return 2
+	}
+	action := args[0]
+	fs := flag.NewFlagSet("service "+action, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	interval := fs.Duration("interval", 10*time.Minute, "how often the background sync runs (at least 1m)")
+	cacheDir := fs.String("cache-dir", os.Getenv("FASTVULN_CACHE_DIR"), "database root the sync writes (default $FASTVULN_CACHE_DIR, else the user cache dir)")
+	ociRef := fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "stream to sync from (default $FASTVULN_OCI_REPO, else the public stream)")
+	if code, ok := parseFlags(fs, args[1:]); !ok {
+		return code
+	}
+	if *interval < time.Minute {
+		fmt.Fprintln(stderr, "service: --interval must be at least 1m")
+		return 2
+	}
+	bin, err := os.Executable()
+	if err == nil {
+		bin, err = filepath.EvalSymlinks(bin)
+	}
+	home, herr := os.UserHomeDir()
+	if err != nil || herr != nil {
+		fmt.Fprintf(stderr, "service: %v %v\n", err, herr)
+		return 1
+	}
+	p := serviceParams{
+		Bin: bin, CacheDir: *cacheDir, OCI: *ociRef, Home: home,
+		Interval: systemdSpan(*interval), Jitter: systemdSpan(*interval / 5), IntervalSeconds: int(interval.Seconds()),
+	}
+	sf, err := serviceFor(runtime.GOOS, p)
+	if err != nil {
+		fmt.Fprintf(stderr, "service: %v\n", err)
+		return 1
+	}
+	switch action {
+	case "print":
+		for path, content := range sf.files {
+			fmt.Fprintf(stdout, "# %s\n%s\n", path, content)
+		}
+		return 0
+	case "install":
+		for path, content := range sf.files {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				fmt.Fprintf(stderr, "service: %v\n", err)
+				return 1
+			}
+			if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+				fmt.Fprintf(stderr, "service: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stderr, "wrote %s\n", path)
+		}
+		if !runAll(sf.start, stderr) {
+			return 1
+		}
+		fmt.Fprintf(stderr, "background sync every %s; check it with `fastvuln status` and `fastvuln stats`\n", *interval)
+		return 0
+	default: // uninstall
+		runAll(sf.stop, stderr) // best effort: it may not be loaded
+		for path := range sf.files {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				fmt.Fprintf(stderr, "service: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stderr, "removed %s\n", path)
+		}
+		return 0
+	}
+}
+
+func runAll(cmds [][]string, stderr io.Writer) bool {
+	for _, c := range cmds {
+		cmd := exec.Command(c[0], c[1:]...)
+		cmd.Stdout, cmd.Stderr = stderr, stderr
+		if err := cmd.Run(); err != nil {
+			fmt.Fprintf(stderr, "service: %s: %v\n", strings.Join(c, " "), err)
+			return false
+		}
+	}
+	return true
+}
+
+// systemdSpan writes d as a systemd time span ("10min", "90s").
+func systemdSpan(d time.Duration) string {
+	if d%time.Minute == 0 {
+		return strconv.Itoa(int(d/time.Minute)) + "min"
+	}
+	return strconv.Itoa(int(d/time.Second)) + "s"
+}
+
+func serviceFor(goos string, p serviceParams) (*serviceFiles, error) {
+	render := func(t string) string {
+		var b bytes.Buffer
+		template.Must(template.New("").Parse(t)).Execute(&b, p) //nolint:errcheck // fixed templates over plain strings
+		return b.String()
+	}
+	switch goos {
+	case "linux":
+		dir := filepath.Join(p.Home, ".config", "systemd", "user")
+		return &serviceFiles{
+			files: map[string]string{
+				filepath.Join(dir, unitName+".service"): render(systemdService),
+				filepath.Join(dir, unitName+".timer"):   render(systemdTimer),
+			},
+			start: [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", unitName + ".timer"}},
+			stop:  [][]string{{"systemctl", "--user", "disable", "--now", unitName + ".timer"}},
+		}, nil
+	case "darwin":
+		plist := filepath.Join(p.Home, "Library", "LaunchAgents", launchLabel+".plist")
+		domain := "gui/" + strconv.Itoa(os.Getuid())
+		return &serviceFiles{
+			files: map[string]string{plist: render(launchdPlist)},
+			start: [][]string{{"launchctl", "bootstrap", domain, plist}},
+			stop:  [][]string{{"launchctl", "bootout", domain + "/" + launchLabel}},
+		}, nil
+	}
+	return nil, fmt.Errorf("no background service for %s: run `fastvuln sync --min-interval 0 --trigger timer` from the system scheduler", goos)
+}
+
+const systemdService = `[Unit]
+Description=fastvuln: keep the local vulnerability database current
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+{{if .CacheDir}}Environment=FASTVULN_CACHE_DIR={{.CacheDir}}
+{{end}}{{if .OCI}}Environment=FASTVULN_OCI_REPO={{.OCI}}
+{{end}}ExecStart={{.Bin}} sync --min-interval 0 --trigger timer
+Nice=10
+`
+
+const systemdTimer = `[Unit]
+Description=fastvuln: sync the vulnerability database every {{.Interval}}
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec={{.Interval}}
+RandomizedDelaySec={{.Jitter}}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+`
+
+const launchdPlist = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.fastvuln.sync</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{{.Bin}}</string><string>sync</string><string>--min-interval</string><string>0</string><string>--trigger</string><string>timer</string>
+  </array>
+{{if or .CacheDir .OCI}}  <key>EnvironmentVariables</key>
+  <dict>
+{{if .CacheDir}}    <key>FASTVULN_CACHE_DIR</key><string>{{.CacheDir}}</string>
+{{end}}{{if .OCI}}    <key>FASTVULN_OCI_REPO</key><string>{{.OCI}}</string>
+{{end}}  </dict>
+{{end}}  <key>StartInterval</key><integer>{{.IntervalSeconds}}</integer>
+  <key>RunAtLoad</key><true/>
+  <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>
+`
