@@ -2,7 +2,7 @@
 // against the local vulnerability and malware database, and keep it synced.
 
 export { Client, requireDatabase, spawnRunner } from "./client.ts";
-export type { CheckOptions, ClientOptions, DatabaseState, Runner, SpawnOptions, SyncOptions, SyncOutcome } from "./client.ts";
+export type { CheckOptions, ClientOptions, DatabaseState, RunOptions, Runner, SpawnOptions, SyncOptions, SyncOutcome } from "./client.ts";
 export { BinaryNotFoundError, CommandError, DatabaseMissingError, DatabaseStaleError, FastvulnError, TimeoutError, UnsupportedOutputError, formatAge } from "./errors.ts";
 export { ExitCode, SCHEMA_VERSION, exitCode, parseReport } from "./report.ts";
 export type { Database, DatabaseStatus, Finding, Kind, Query, Reason, Report, Result, Severity, Summary, Verdict } from "./report.ts";

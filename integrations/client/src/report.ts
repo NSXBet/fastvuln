@@ -121,6 +121,7 @@ export function parseReport(value: unknown): Report {
       });
     }
   });
+  if (value.strict !== undefined && typeof value.strict !== "boolean") return fail("strict: not a boolean");
   const s = value.summary;
   if (!isObject(s) || !["queries", "vulnerable", "malware", "unknown"].every((k) => typeof s[k] === "number")) {
     return fail("summary: want queries, vulnerable, malware and unknown");

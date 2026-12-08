@@ -35,6 +35,11 @@ function recorder(stdout: string, code = 0, stderr = "") {
 }
 
 describe("parseReport", () => {
+  test("refuses a strict that is not a boolean", () => {
+    expect(() => parseReport({ ...(golden as object), strict: "false" })).toThrow(UnsupportedOutputError);
+    expect(parseReport({ ...(golden as object), strict: true }).strict).toBe(true);
+  });
+
   test("accepts the Go golden report", () => {
     const r = parseReport(golden);
     expect(r.schema_version).toBe(1);
@@ -147,15 +152,47 @@ describe("spawnRunner", () => {
     expect(JSON.parse(out.stdout)).toEqual({ args: ["check", "--stdin"], q: [{ ecosystem: "npm", name: "x", version: "1.0.0" }] });
   });
 
-  test("a run past timeoutMs is killed and is a TimeoutError", async () => {
+  const script = (body: string) => {
     const dir = mkdtempSync(join(tmpdir(), "fastvuln-client-"));
     const bin = join(dir, "fastvuln");
-    writeFileSync(bin, `#!/usr/bin/env bun\nawait Bun.sleep(10_000);\n`);
+    writeFileSync(bin, body);
     chmodSync(bin, 0o755);
+    return bin;
+  };
+
+  test("a run past timeoutMs is a TimeoutError", async () => {
+    const bin = script(`#!/usr/bin/env bun\nawait Bun.sleep(10_000);\n`);
     const start = performance.now();
-    const err = await spawnRunner(bin, { timeoutMs: 200 })(["check"], "[]").catch((e) => e);
+    const err = await spawnRunner(bin)(["check"], "[]", { timeoutMs: 200 }).catch((e) => e);
     expect(err).toBeInstanceOf(TimeoutError);
     expect(performance.now() - start).toBeLessThan(5_000);
+  });
+
+  test("the timeout holds when a child of the binary keeps its output open", async () => {
+    const bin = script(`#!/bin/sh\nsleep 10 &\nwait\n`);
+    const start = performance.now();
+    const err = await spawnRunner(bin)(["check"], undefined, { timeoutMs: 200 }).catch((e) => e);
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(performance.now() - start).toBeLessThan(5_000);
+  });
+
+  test("a run that finishes in time keeps its exit code; timeoutMs <= 0 is no limit", async () => {
+    const bin = script(`#!/bin/sh\necho ok\nexit 3\n`);
+    expect((await spawnRunner(bin)(["check"], undefined, { timeoutMs: 5_000 })).code).toBe(3);
+    expect((await spawnRunner(bin)(["check"], undefined, { timeoutMs: 0 })).code).toBe(3);
+  });
+
+  test("Client passes timeoutMs to check, and sync only its own", async () => {
+    const seen: (number | undefined)[] = [];
+    const runner: Runner = async (args, _stdin, run) => {
+      seen.push(run?.timeoutMs);
+      return { code: 0, stdout: args[0] === "sync" ? "{}" : JSON.stringify(golden), stderr: "" };
+    };
+    const c = new Client({ runner, timeoutMs: 1_000 });
+    await c.check([{ ecosystem: "npm", name: "x", version: "1.0.0" }]);
+    await c.sync();
+    await c.sync({ timeoutMs: 60_000 });
+    expect(seen).toEqual([1_000, undefined, 60_000]);
   });
 
   test("a missing binary is a BinaryNotFoundError that says how to fix it", async () => {

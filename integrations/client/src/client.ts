@@ -1,20 +1,24 @@
 import { BinaryNotFoundError, CommandError, DatabaseMissingError, DatabaseStaleError, TimeoutError, UnsupportedOutputError } from "./errors.ts";
 import { type Query, type Report, parseReport } from "./report.ts";
 
+/** Per-run options a Runner honours. */
+export interface RunOptions {
+  /** Stop the run and throw TimeoutError after this many milliseconds; unset or <= 0 means no limit. */
+  timeoutMs?: number;
+}
+
 /** Runs fastvuln with args and stdin; resolves with its exit code and output. */
-export type Runner = (args: string[], stdin?: string) => Promise<{ code: number; stdout: string; stderr: string }>;
+export type Runner = (args: string[], stdin?: string, opts?: RunOptions) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 export interface SpawnOptions {
   /** Added to the environment the binary inherits. */
   env?: Record<string, string | undefined>;
-  /** Kill the binary and throw TimeoutError after this many milliseconds; default no limit. */
-  timeoutMs?: number;
 }
 
 /** A Runner that spawns the binary. Throws BinaryNotFoundError if it cannot start, TimeoutError if it outlives timeoutMs. */
 export const spawnRunner =
   (bin: string, opts: SpawnOptions = {}): Runner =>
-  async (args, stdin) => {
+  async (args, stdin, run = {}) => {
     let proc;
     try {
       proc = Bun.spawn([bin, ...args], {
@@ -26,21 +30,31 @@ export const spawnRunner =
     } catch (err) {
       throw new BinaryNotFoundError(bin, err);
     }
-    let timedOut = false;
-    const timer =
-      opts.timeoutMs === undefined
-        ? undefined
-        : setTimeout(() => {
-            timedOut = true;
-            proc.kill("SIGKILL");
-          }, opts.timeoutMs);
-    try {
-      const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-      if (timedOut) throw new TimeoutError(args, opts.timeoutMs ?? 0);
+    const work = Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+    const timeoutMs = run.timeoutMs;
+    if (timeoutMs === undefined || !(timeoutMs > 0)) {
+      const [stdout, stderr, code] = await work;
       return { code, stdout, stderr };
+    }
+    // Race the run against the clock rather than waiting for the pipes to
+    // close after a kill: a wrapper script's child can hold them open.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<"expired">((resolve) => {
+      timer = setTimeout(() => resolve("expired"), timeoutMs);
+    });
+    try {
+      const done = await Promise.race([work, expired]);
+      if (done !== "expired") {
+        const [stdout, stderr, code] = done;
+        return { code, stdout, stderr };
+      }
     } finally {
       clearTimeout(timer);
     }
+    proc.kill("SIGKILL");
+    proc.unref();
+    work.catch(() => {});
+    throw new TimeoutError(args, timeoutMs);
   };
 
 export interface ClientOptions {
@@ -50,7 +64,7 @@ export interface ClientOptions {
   cacheDir?: string;
   /** Local database name (`--name`); default fastvuln's ("osv"). */
   name?: string;
-  /** Kill a fastvuln run that takes longer than this (TimeoutError); default no limit. */
+  /** Stop a check or scan that takes longer than this (TimeoutError); default no limit. sync takes its own. */
   timeoutMs?: number;
   /** Replaces spawning the binary: tests, or a remote runner. */
   runner?: Runner;
@@ -70,6 +84,8 @@ export interface SyncOptions {
   minInterval?: string;
   /** Download the bundle even if unchanged. */
   force?: boolean;
+  /** Stop the sync after this many milliseconds (TimeoutError); default no limit. A download can take minutes. */
+  timeoutMs?: number;
   /** Build from the OSV dumps instead of a stream. */
   fromOSV?: { ecosystems?: string[] };
 }
@@ -104,10 +120,12 @@ export function requireDatabase(report: Report, opts: { failOnStale?: boolean } 
  */
 export class Client {
   readonly #run: Runner;
+  readonly #timeoutMs: number | undefined;
   readonly #dbArgs: string[];
 
   constructor(opts: ClientOptions = {}) {
-    this.#run = opts.runner ?? spawnRunner(opts.bin ?? "fastvuln", { timeoutMs: opts.timeoutMs });
+    this.#run = opts.runner ?? spawnRunner(opts.bin ?? "fastvuln");
+    this.#timeoutMs = opts.timeoutMs;
     this.#dbArgs = [...(opts.cacheDir ? ["--cache-dir", opts.cacheDir] : []), ...(opts.name ? ["--name", opts.name] : [])];
   }
 
@@ -134,7 +152,7 @@ export class Client {
       if (opts.minInterval) args.push("--min-interval", opts.minInterval);
       if (opts.force) args.push("--force");
     }
-    const { code, stdout, stderr } = await this.#run(args);
+    const { code, stdout, stderr } = await this.#run(args, undefined, { timeoutMs: opts.timeoutMs });
     if (code !== 0) throw new CommandError(args, code, stderr);
     try {
       return JSON.parse(stdout) as DatabaseState;
@@ -144,7 +162,7 @@ export class Client {
   }
 
   async #report(args: string[], stdin?: string): Promise<Report> {
-    const { code, stdout, stderr } = await this.#run(args, stdin);
+    const { code, stdout, stderr } = await this.#run(args, stdin, { timeoutMs: this.#timeoutMs });
     let parsed: unknown;
     try {
       parsed = JSON.parse(stdout);
