@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -40,8 +41,8 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	strict := fs.Bool("strict", false, "exit 2 when any query is unknown")
 	stdinMode := fs.Bool("stdin", false, `read queries as a JSON array of {"ecosystem","name","version"} from stdin`)
 	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json); implied by --stdin")
-	if err := fs.Parse(args); err != nil {
-		return fastvuln.ExitNoAnswer
+	if code, ok := parseFlags(fs, args); !ok {
+		return code
 	}
 
 	var queries []fastvuln.Query
@@ -51,7 +52,8 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "check: --stdin takes no arguments")
 			return fastvuln.ExitNoAnswer
 		}
-		if err := json.NewDecoder(stdin).Decode(&queries); err != nil {
+		var err error
+		if queries, err = readQueries(stdin); err != nil {
 			fmt.Fprintf(stderr, "check: read queries: %v\n", err)
 			return fastvuln.ExitNoAnswer
 		}
@@ -60,6 +62,9 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		queries = []fastvuln.Query{{Ecosystem: fs.Arg(0), Name: fs.Arg(1), Version: fs.Arg(2)}}
 	default:
 		fmt.Fprintln(stderr, "usage: fastvuln check [flags] <ecosystem> <package> <version> | fastvuln check --stdin")
+		if flagAfterArgs(fs) {
+			fmt.Fprintln(stderr, "check: flags go before the arguments")
+		}
 		return fastvuln.ExitNoAnswer
 	}
 
@@ -116,4 +121,50 @@ func writeCheckText(w io.Writer, results []fastvuln.Result) {
 			fmt.Fprintln(w, line)
 		}
 	}
+}
+
+// parseFlags parses args; ok false means return code now (0 for -h).
+func parseFlags(fs *flag.FlagSet, args []string) (code int, ok bool) {
+	err := fs.Parse(args)
+	if errors.Is(err, flag.ErrHelp) {
+		return fastvuln.ExitClean, false
+	}
+	if err != nil {
+		return fastvuln.ExitNoAnswer, false
+	}
+	return 0, true
+}
+
+// flagAfterArgs reports a "-x" among the positional arguments: Go flags stop
+// at the first argument, so it was taken as one.
+func flagAfterArgs(fs *flag.FlagSet) bool {
+	for _, a := range fs.Args() {
+		if strings.HasPrefix(a, "-") && len(a) > 1 {
+			return true
+		}
+	}
+	return false
+}
+
+// readQueries reads one JSON array of queries: every field required, no
+// other field, nothing after it. A typo must not read as a clean answer.
+func readQueries(r io.Reader) ([]fastvuln.Query, error) {
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	var queries []fastvuln.Query
+	if err := dec.Decode(&queries); err != nil {
+		return nil, err
+	}
+	if queries == nil {
+		return nil, errors.New("want a JSON array of queries")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errors.New("data after the JSON array")
+	}
+	for i, q := range queries {
+		if q.Ecosystem == "" || q.Name == "" || q.Version == "" {
+			return nil, fmt.Errorf("query %d: ecosystem, name and version are required", i)
+		}
+	}
+	return queries, nil
 }

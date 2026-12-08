@@ -67,3 +67,39 @@ func TestCheckCommand(t *testing.T) {
 		t.Fatalf("bad stdin exit %d", code)
 	}
 }
+
+// A batch with a typo, a missing field or trailing data is refused (exit 2),
+// never answered as clean.
+func TestCheckStdinValidation(t *testing.T) {
+	root := cacheRoot(t, time.Now().Add(-time.Hour))
+	for _, in := range []string{
+		`[{"ecosystem":"npm"}]`,
+		`[{"package":"lodash","ecosystem":"npm","name":"lodash","version":"4.17.21"}]`,
+		`null`,
+		`[] garbage`,
+		`{"ecosystem":"npm","name":"lodash","version":"4.17.21"}`,
+	} {
+		var out, errOut bytes.Buffer
+		if code := check([]string{"--cache-dir", root, "--stdin"}, strings.NewReader(in), &out, &errOut); code != fastvuln.ExitNoAnswer || out.Len() != 0 {
+			t.Errorf("%s: exit %d stdout %q", in, code, out.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := check([]string{"--cache-dir", root, "--stdin"}, strings.NewReader(`[{"ecosystem":"npm","name":"lodash","version":"4.17.21"}]`+"\n"), &out, &errOut); code != fastvuln.ExitClean {
+		t.Fatalf("valid batch: exit %d %s", code, errOut.String())
+	}
+	if code := check([]string{"--cache-dir", root, "--stdin"}, strings.NewReader(`[]`), &out, &errOut); code != fastvuln.ExitClean {
+		t.Fatalf("empty batch: exit %d %s", code, errOut.String())
+	}
+}
+
+func TestCheckHelpAndFlagOrder(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := check([]string{"-h"}, nil, &out, &errOut); code != 0 {
+		t.Fatalf("-h exit %d", code)
+	}
+	errOut.Reset()
+	if code := check([]string{"npm", "lodash", "4.17.20", "--json"}, nil, &out, &errOut); code != fastvuln.ExitNoAnswer || !strings.Contains(errOut.String(), "flags go before the arguments") {
+		t.Fatalf("flag after args: exit %d %q", code, errOut.String())
+	}
+}

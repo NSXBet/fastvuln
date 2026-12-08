@@ -23,10 +23,16 @@ const usage = `usage: fastvuln <command> [flags]
 commands:
   sync      download or refresh the local database (at most once an hour)
   check     check package versions: <ecosystem> <package> <version>, or --stdin
-  scan      check every lockfile under a directory
+  scan      check every lockfile under a directory (or one lockfile)
   version   print the version
 
-exit codes of check and scan: 0 clean, 1 findings, 2 no answer
+exit codes of check and scan:
+  0  clean (an unknown verdict, e.g. an unsupported ecosystem, counts as clean
+     unless --strict)
+  1  a vulnerable or malicious package
+  2  no answer: no database, a stale one, an unreadable lockfile, or under
+     --strict an unknown verdict or a skipped entry
+flags go before the arguments.
 `
 
 func main() {
