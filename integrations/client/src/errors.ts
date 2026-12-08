@@ -44,6 +44,17 @@ export class CommandError extends FastvulnError {
   }
 }
 
+/** fastvuln ran longer than the client's timeoutMs and was killed. */
+export class TimeoutError extends FastvulnError {
+  override name = "TimeoutError";
+  constructor(
+    readonly args: string[],
+    readonly timeoutMs: number,
+  ) {
+    super(`fastvuln ${args[0] ?? ""} did not finish within ${timeoutMs}ms and was stopped`);
+  }
+}
+
 export function formatAge(seconds: number | undefined): string {
   if (seconds === undefined) return "an unknown time";
   if (seconds < 7200) return `${Math.round(seconds / 60)}m`;

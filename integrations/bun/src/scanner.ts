@@ -13,6 +13,9 @@ export interface Options extends ClientOptions {
   warn?: (message: string) => void;
 }
 
+/** A check reads the local database and takes milliseconds; past this the install should not wait. */
+export const DEFAULT_TIMEOUT_MS = 30_000;
+
 const rank: Record<Severity, number> = { unknown: 0, low: 1, medium: 2, high: 3, critical: 4 };
 
 /** Options from the environment, for the scanner Bun loads. */
@@ -20,6 +23,7 @@ export function optionsFromEnv(env: Record<string, string | undefined>): Options
   const fatal = env.FASTVULN_FATAL_SEVERITY;
   return {
     bin: env.FASTVULN_BIN || undefined,
+    timeoutMs: Number(env.FASTVULN_TIMEOUT_MS) > 0 ? Number(env.FASTVULN_TIMEOUT_MS) : undefined,
     maxAge: env.FASTVULN_MAX_AGE || undefined,
     fatalSeverity: fatal && (fatal === "none" || fatal in rank) ? (fatal as Severity | "none") : undefined,
     failOnStale: env.FASTVULN_FAIL_ON_STALE === "1" || env.FASTVULN_FAIL_ON_STALE === "true",
@@ -45,7 +49,7 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
     queries.push({ ecosystem: "npm", name: p.name, version: p.version });
   }
 
-  const report = await new Client(opts).check(queries, { maxAge: opts.maxAge });
+  const report = await new Client({ ...opts, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS }).check(queries, { maxAge: opts.maxAge });
   if (!report) return [];
   requireDatabase(report, { failOnStale: opts.failOnStale });
   if (report.database.status === "stale") warn(new DatabaseStaleError(report.database.age_seconds).message);

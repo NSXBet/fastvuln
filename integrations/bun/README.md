@@ -38,6 +38,7 @@ package installs, and an empty cache stops the install with "run
 | Vulnerability at or above `FASTVULN_FATAL_SEVERITY` | `fatal` | install cancelled |
 | Any other vulnerability | `warn` | prompt in a terminal; **exits non-zero in CI** |
 | No local database | error | install stopped: run `fastvuln sync` |
+| `fastvuln` not installed, or a check past `FASTVULN_TIMEOUT_MS` | error | install stopped (the scanner fails closed) |
 | Database older than its max age | console warning | findings still reported; with `FASTVULN_FAIL_ON_STALE=1`, install stopped |
 
 Only registry versions are checked. Git, tarball, `file:` and `link:`
@@ -52,6 +53,7 @@ skipped. Advisories that alias each other are reported once, with every id.
 | `FASTVULN_CACHE_DIR` | user cache dir + `/fastvuln` | where `fastvuln sync` keeps the database |
 | `FASTVULN_MAX_AGE` | fastvuln's (48h) | `--max-age` for `check` |
 | `FASTVULN_FATAL_SEVERITY` | `none` | `critical`, `high`, `medium` or `low`: vulnerabilities at or above it are fatal |
+| `FASTVULN_TIMEOUT_MS` | `30000` | stop a `check` that runs longer (it reads a local file and takes milliseconds) |
 | `FASTVULN_FAIL_ON_STALE` | off | `1` stops the install when the database is stale |
 
 ## Development

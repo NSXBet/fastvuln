@@ -148,6 +148,8 @@ test("optionsFromEnv", () => {
     failOnStale: true,
   });
   expect(optionsFromEnv({ FASTVULN_FATAL_SEVERITY: "bogus" }).fatalSeverity).toBeUndefined();
+  expect(optionsFromEnv({ FASTVULN_TIMEOUT_MS: "5000" }).timeoutMs).toBe(5000);
+  expect(optionsFromEnv({ FASTVULN_TIMEOUT_MS: "nope" }).timeoutMs).toBeUndefined();
 });
 
 test("the exported scanner implements API version 1", () => {

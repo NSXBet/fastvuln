@@ -17,6 +17,7 @@ import {
   parseReport,
   requireDatabase,
   spawnRunner,
+  TimeoutError,
 } from "../src/index.ts";
 
 // The Go golden report: what `fastvuln check --json` prints for the
@@ -144,6 +145,17 @@ describe("spawnRunner", () => {
     expect(out.code).toBe(1);
     expect(out.stderr.trim()).toBe("note");
     expect(JSON.parse(out.stdout)).toEqual({ args: ["check", "--stdin"], q: [{ ecosystem: "npm", name: "x", version: "1.0.0" }] });
+  });
+
+  test("a run past timeoutMs is killed and is a TimeoutError", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fastvuln-client-"));
+    const bin = join(dir, "fastvuln");
+    writeFileSync(bin, `#!/usr/bin/env bun\nawait Bun.sleep(10_000);\n`);
+    chmodSync(bin, 0o755);
+    const start = performance.now();
+    const err = await spawnRunner(bin, { timeoutMs: 200 })(["check"], "[]").catch((e) => e);
+    expect(err).toBeInstanceOf(TimeoutError);
+    expect(performance.now() - start).toBeLessThan(5_000);
   });
 
   test("a missing binary is a BinaryNotFoundError that says how to fix it", async () => {
