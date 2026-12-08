@@ -302,7 +302,20 @@ func replaceFile(path string, b []byte) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("localdb: write %s: %w", path, err)
 	}
+	syncDir(filepath.Dir(path))
 	return nil
+}
+
+// syncDir makes the renames in dir durable, so a crash right after a swap
+// does not bring the previous CURRENT back. Best effort: Windows cannot
+// sync a directory, and the rename itself already happened.
+func syncDir(dir string) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return
+	}
+	_ = f.Sync()
+	_ = f.Close()
 }
 
 // cleanup removes data directories and temporaries other than the live one,
