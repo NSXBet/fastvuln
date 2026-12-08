@@ -6,7 +6,7 @@ PKGS      ?= ./...
 
 # Run everything CI runs.
 .PHONY: ci
-ci: lint test
+ci: lint test test-ts
 
 .PHONY: bootstrap
 bootstrap:
@@ -26,6 +26,14 @@ fmt:
 .PHONY: test
 test:
 	$(GO) test -race -count=1 $(PKGS)
+
+# The TypeScript workspace (fastvuln-client, the Bun scanner). Bun comes
+# from integrations/mise.toml, so these run from that directory.
+.PHONY: test-ts
+test-ts:
+	cd integrations && mise exec -- bun install --frozen-lockfile
+	cd integrations && mise exec -- bun test
+	cd integrations && mise exec -- bun run typecheck
 
 .PHONY: test-property
 test-property:
@@ -158,4 +166,4 @@ release-snapshot: ## Build every release archive into dist/ without publishing (
 # ---------- Comparison with osv-scanner ----------
 .PHONY: compare
 compare: ## fastvuln scan vs osv-scanner --offline on bench/compare/corpus (downloads both databases)
-	bun bench/compare/run.ts
+	cd integrations && mise exec -- bun ../bench/compare/run.ts

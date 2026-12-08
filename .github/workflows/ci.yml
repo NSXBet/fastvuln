@@ -28,6 +28,22 @@ jobs:
       - run: make bootstrap
       - run: make test
 
+  # The TypeScript workspace: fastvuln-client and the Bun scanner, against
+  # a fake runner (no fastvuln binary needed).
+  integrations:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations
+    steps:
+      - uses: actions/checkout@v4
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+        with:
+          working_directory: integrations
+      - run: bun install --frozen-lockfile
+      - run: bun test
+      - run: bun run typecheck
+
   # Both bundle stores and the publish → fetch → delta → verified pipeline
   # against real servers: LocalStack's S3 emulation (the conditional-request
   # error codes and 304 handling are the SDK's, not a fake's; MinIO passes the
