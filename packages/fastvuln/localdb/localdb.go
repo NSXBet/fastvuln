@@ -179,7 +179,9 @@ func (d *DB) Install(bundle []byte, st State, sha256 string) error {
 	if !isHex(sha256) {
 		return fmt.Errorf("localdb: bundle sha256 %q is not hex", sha256)
 	}
-	if err := os.MkdirAll(d.Dir, 0o755); err != nil {
+	// Owner only: which packages a machine checks, and the database it
+	// trusts, are nobody else's business or to replace.
+	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
 		return fmt.Errorf("localdb: %w", err)
 	}
 	tmp, err := os.MkdirTemp(d.Dir, ".tmp-")
@@ -254,19 +256,42 @@ func (d *DB) Update(fn func(*State)) (*State, error) {
 // Engine opens the live database for lookups (memory-mapped, no refresh).
 // ecosystems empty maps every ecosystem. Close the engine when done.
 func (d *DB) Engine(ecosystems []string, logger *slog.Logger) (*vulndb.Engine, *State, error) {
-	dir, err := d.current()
+	snap, err := d.Snapshot()
 	if err != nil {
 		return nil, nil, err
+	}
+	e, err := snap.Engine(ecosystems, logger)
+	if err != nil {
+		return nil, nil, err
+	}
+	return e, snap.State, nil
+}
+
+// Snapshot is one installed database: its state and the files it describes,
+// read from the same directory. A Sync meanwhile swaps CURRENT but leaves
+// this directory for cleanupGrace.
+type Snapshot struct {
+	State *State
+	dir   string
+}
+
+// Snapshot resolves the live database once, or returns ErrMissing.
+func (d *DB) Snapshot() (*Snapshot, error) {
+	dir, err := d.current()
+	if err != nil {
+		return nil, err
 	}
 	st, err := readState(dir)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	e, err := vulndb.OpenDir(dir, vulndb.DirOptions{Ecosystems: ecosystems, Logger: logger})
-	if err != nil {
-		return nil, nil, err
-	}
-	return e, st, nil
+	return &Snapshot{State: st, dir: dir}, nil
+}
+
+// Engine opens this snapshot's files for lookups (memory-mapped).
+// ecosystems empty maps every ecosystem. Close the engine when done.
+func (s *Snapshot) Engine(ecosystems []string, logger *slog.Logger) (*vulndb.Engine, error) {
+	return vulndb.OpenDir(s.dir, vulndb.DirOptions{Ecosystems: ecosystems, Logger: logger})
 }
 
 // Verify checks every file of the live database against its manifest.

@@ -195,7 +195,14 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 		engine *vulndb.Engine
 		loaded = map[string]bool{}
 	)
-	st, err := db.local.State()
+	// State and files from one directory: a Sync between reading the state
+	// and opening the files must not pair one bundle's freshness with
+	// another's data.
+	snap, err := db.local.Snapshot()
+	var st *localdb.State
+	if snap != nil {
+		st = snap.State
+	}
 	switch {
 	case errors.Is(err, localdb.ErrMissing):
 	case err != nil:
@@ -220,7 +227,7 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 				ecosystems = append(ecosystems, s)
 			}
 			sort.Strings(ecosystems)
-			if engine, _, err = db.local.Engine(ecosystems, db.logger); err != nil {
+			if engine, err = snap.Engine(ecosystems, db.logger); err != nil {
 				return nil, err
 			}
 			defer engine.Close()

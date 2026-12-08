@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -232,5 +235,73 @@ func TestSyncCanceled(t *testing.T) {
 	}
 	if cur, err := db.State(); err != nil || !cur.FailedAt.IsZero() {
 		t.Fatalf("canceled sync recorded as a failure: %+v %v", cur, err)
+	}
+}
+
+// A registry serving an older pointer (a fault, or a replay) does not roll
+// the local database back; Force does.
+func TestSyncRefusesRollback(t *testing.T) {
+	ctx := context.Background()
+	mem := &memStream{}
+	now := s0.Add(2 * time.Hour)
+	clock := func() time.Time { return now }
+	st := &stream.Store{Backend: mem, Now: clock}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir(), Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Publish(ctx, fixture.MalwareBundle("old", s0), stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	oldPointer := mem.pointer
+	p2, err := st.Publish(ctx, fixture.MalwareBundle("new", s0.Add(time.Hour)), stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := fastvuln.SyncOptions{Store: st, MinInterval: -1}
+	if _, err := db.Sync(ctx, opts); err != nil {
+		t.Fatal(err)
+	}
+
+	mem.pointer = oldPointer
+	mem.version++
+	now = now.Add(10 * time.Minute)
+	if _, err := db.Sync(ctx, opts); !errors.Is(err, fastvuln.ErrRollback) {
+		t.Fatalf("older pointer: %v, want ErrRollback", err)
+	}
+	if s, _ := db.State(); s.BundleSha256 != p2.Sha256 {
+		t.Fatalf("database rolled back to %s", s.BundleSha256)
+	}
+	res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, Force: true})
+	if err != nil || res.Outcome != fastvuln.SyncInstalled || res.State.BundleSha256 == p2.Sha256 {
+		t.Fatalf("forced: %+v %v", res, err)
+	}
+}
+
+func TestSyncCacheIsOwnerOnly(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no POSIX modes")
+	}
+	ctx := context.Background()
+	mem := &memStream{}
+	st := &stream.Store{Backend: mem, Now: func() time.Time { return s0 }}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir() + "/c", Now: func() time.Time { return s0 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Publish(ctx, fixture.MalwareBundle("one", s0), stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st}); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{db.Dir(), filepath.Dir(db.Dir())} {
+		fi, err := os.Stat(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o700 {
+			t.Errorf("%s: mode %v, want 0700", d, fi.Mode().Perm())
+		}
 	}
 }

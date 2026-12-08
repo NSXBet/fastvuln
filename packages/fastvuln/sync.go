@@ -26,6 +26,11 @@ const DefaultMinInterval = time.Hour
 // the stream and the next one that tries again (or MinInterval, if shorter).
 const SyncFailureBackoff = 5 * time.Minute
 
+// ErrRollback means the stream names a bundle built before the one
+// installed from it: a registry serving an old pointer, by fault or by an
+// attacker replaying it. The local database is kept; Force installs it.
+var ErrRollback = errors.New("stream names an older bundle than the installed one")
+
 // ErrSyncBackoff means the last Sync of this database failed less than
 // SyncFailureBackoff ago, so this one did not reach the network. The local
 // database is untouched; Force retries at once.
@@ -139,11 +144,17 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	if same && !opts.Force && p.Sha256 == cur.BundleSha256 {
 		next, err := db.local.Update(func(s *localdb.State) {
 			s.PointerVersion = newVersion
-			s.VerifiedAt = p.VerifiedAt
+			if p.VerifiedAt.After(s.VerifiedAt) { // an older pointer never moves the stamp back
+				s.VerifiedAt = p.VerifiedAt
+			}
 			s.CheckedAt = now
 			s.FailedAt, s.LastError = time.Time{}, ""
 		})
 		return &SyncResult{SyncVerified, next}, err
+	}
+	if same && !opts.Force && p.BuiltAt.Before(cur.BuiltAt) {
+		return nil, failed(fmt.Errorf("%w (stream %s, installed %s)", ErrRollback,
+			p.BuiltAt.Format(time.RFC3339), cur.BuiltAt.Format(time.RFC3339)))
 	}
 	b, err := st.Fetch(ctx, p)
 	if err != nil {
