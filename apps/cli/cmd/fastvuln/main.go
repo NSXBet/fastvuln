@@ -27,6 +27,7 @@ commands:
   status    the local database: data age (publisher) and last sync (this machine)
   stats     metrics of past syncs and checks (--since 24h, --json, --events)
   service   install, uninstall or print the background sync (systemd user timer, launchd agent)
+  hook      install, uninstall or print a package manager's native install hook (pnpm)
   version   print the version
 
 exit codes of check and scan:
@@ -57,6 +58,8 @@ func main() {
 		os.Exit(stats(os.Args[2:], os.Stdout, os.Stderr))
 	case "service":
 		os.Exit(service(os.Args[2:], os.Stdout, os.Stderr))
+	case "hook":
+		os.Exit(hook(os.Args[2:], os.Stdout, os.Stderr))
 	case "version", "--version":
 		fmt.Println("fastvuln", version)
 	case "help", "-h", "--help":
