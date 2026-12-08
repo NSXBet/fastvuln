@@ -24,6 +24,8 @@ commands:
   sync      download or refresh the local database (at most once an hour)
   check     check package versions: <ecosystem> <package> <version>, or --stdin
   scan      check every lockfile under a directory (or one lockfile)
+  status    the local database: data age (publisher) and last sync (this machine)
+  stats     metrics of past syncs and checks (--since 24h, --json, --events)
   version   print the version
 
 exit codes of check and scan:
@@ -48,6 +50,10 @@ func main() {
 		runCheck(os.Args[2:])
 	case "scan":
 		runScan(os.Args[2:])
+	case "status":
+		os.Exit(status(os.Args[2:], os.Stdout, os.Stderr))
+	case "stats":
+		os.Exit(stats(os.Args[2:], os.Stdout, os.Stderr))
 	case "version", "--version":
 		fmt.Println("fastvuln", version)
 	case "help", "-h", "--help":

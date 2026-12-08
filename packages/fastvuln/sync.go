@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/osvbuild"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
@@ -81,6 +82,8 @@ type SyncOptions struct {
 type SyncResult struct {
 	Outcome SyncOutcome
 	State   *localdb.State
+	// Bytes is the size of the bundle downloaded, zero when none was.
+	Bytes int64
 }
 
 // Sync brings the local database up to date with a bundle stream: one
@@ -114,6 +117,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		return nil, err
 	}
 	defer unlock()
+	_ = events.Rotate(db.local.Dir) // under the lock: one rotation at a time
 	now := db.now().UTC()
 	origin := st.Backend.String()
 	cur, err := db.local.State()
@@ -123,7 +127,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	}
 	same := cur != nil && cur.Origin == origin
 	if same && !opts.Force && now.Sub(cur.CheckedAt) < minInterval {
-		return &SyncResult{SyncSkipped, cur}, nil
+		return &SyncResult{Outcome: SyncSkipped, State: cur}, nil
 	}
 	if same && !opts.Force && !cur.FailedAt.IsZero() && now.Sub(cur.FailedAt) < min(minInterval, SyncFailureBackoff) {
 		return nil, fmt.Errorf("%w (%s ago: %s)", ErrSyncBackoff, now.Sub(cur.FailedAt).Round(time.Second), cur.LastError)
@@ -156,7 +160,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 			s.CheckedAt = now
 			s.FailedAt, s.LastError = time.Time{}, ""
 		})
-		return &SyncResult{SyncUnchanged, next}, err
+		return &SyncResult{Outcome: SyncUnchanged, State: next}, err
 	}
 	if same && !opts.Force && p.Sha256 == cur.BundleSha256 {
 		next, err := db.local.Update(func(s *localdb.State) {
@@ -167,7 +171,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 			s.CheckedAt = now
 			s.FailedAt, s.LastError = time.Time{}, ""
 		})
-		return &SyncResult{SyncVerified, next}, err
+		return &SyncResult{Outcome: SyncVerified, State: next}, err
 	}
 	if same && !opts.Force && p.BuiltAt.Before(cur.BuiltAt) {
 		return nil, failed(fmt.Errorf("%w (stream %s, installed %s)", ErrRollback,
@@ -184,7 +188,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		return nil, failed(err)
 	}
 	installed, err := db.local.State()
-	return &SyncResult{SyncInstalled, installed}, err
+	return &SyncResult{Outcome: SyncInstalled, State: installed, Bytes: int64(len(b))}, err
 }
 
 // RefreshOptions configures Refresh.
@@ -257,5 +261,5 @@ func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (*SyncResult, er
 		return nil, err
 	}
 	installed, err := db.local.State()
-	return &SyncResult{SyncInstalled, installed}, err
+	return &SyncResult{Outcome: SyncInstalled, State: installed, Bytes: int64(len(bundle))}, err
 }

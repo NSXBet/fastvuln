@@ -135,3 +135,37 @@ func TestCheckSyncFirst(t *testing.T) {
 		t.Fatalf("without --sync: exit %d, %s", code, out.String())
 	}
 }
+
+// Every check is recorded (counts and ids, no package names); stats sums
+// them per trigger and status shows the two clocks.
+func TestMetricsStatsStatus(t *testing.T) {
+	root := cacheRoot(t, time.Now().Add(-time.Hour))
+	var out, errOut bytes.Buffer
+	check([]string{"--cache-dir", root, "npm", "evil", "1.0.0"}, nil, &out, &errOut)
+	check([]string{"--cache-dir", root, "--trigger", "install:bun", "npm", "lodash", "4.17.21"}, nil, &out, &errOut)
+
+	log, err := os.ReadFile(root + "/" + fastvuln.DefaultName + "/events.jsonl")
+	if err != nil || strings.Contains(string(log), "lodash") || strings.Contains(string(log), "evil") {
+		t.Fatalf("log %v names a package:\n%s", err, log)
+	}
+
+	out.Reset()
+	if code := stats([]string{"--cache-dir", root, "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("stats exit %d: %s", code, errOut.String())
+	}
+	var sum Summary
+	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
+		t.Fatal(err)
+	}
+	if len(sum.Checks) != 2 || sum.Checks[0].Trigger != "cli" || sum.Checks[0].Exit[1] != 1 || sum.Checks[1].Trigger != "install:bun" || sum.Checks[1].Exit[0] != 1 || sum.Advisories["MAL-2026-1"] != 1 {
+		t.Fatalf("summary %+v", sum)
+	}
+
+	out.Reset()
+	if code := status([]string{"--cache-dir", root}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "verified by the publisher") || !strings.Contains(out.String(), "last reached the stream") {
+		t.Fatalf("status exit %d:\n%s", code, out.String())
+	}
+	if code := status([]string{"--cache-dir", t.TempDir()}, &out, &errOut); code != fastvuln.ExitNoAnswer {
+		t.Fatalf("status without a database: exit %d", code)
+	}
+}

@@ -23,6 +23,7 @@ func runSync(args []string) {
 	baseURL := fs.String("base-url", "", "with --from-osv: OSV base URL (empty = public)")
 	verify := fs.Bool("verify", false, "check every file of the local database against its manifest, then exit")
 	jsonOut := fs.Bool("json", false, "print the database state as JSON on stdout")
+	trigger := addTriggerFlag(fs)
 	of := addOCIFlags(fs)
 	_ = fs.Parse(args)
 
@@ -41,6 +42,7 @@ func runSync(args []string) {
 	}
 
 	var res *fastvuln.SyncResult
+	start := time.Now()
 	if *fromOSV {
 		res, err = db.SyncFromOSV(ctx, fastvuln.OSVOptions{Ecosystems: strings.Split(*ecosystems, ","), BaseURL: *baseURL})
 	} else {
@@ -53,6 +55,7 @@ func runSync(args []string) {
 		}
 		res, err = db.Sync(ctx, opts)
 	}
+	record(db, syncEvent(*trigger, start, res, err), os.Stderr)
 	if err != nil {
 		if st, stErr := db.State(); stErr == nil {
 			_, age := st.Freshness(time.Now(), 0)

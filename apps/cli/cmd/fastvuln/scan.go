@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
@@ -25,6 +26,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	strict := fs.Bool("strict", false, "exit 2 when any package is unknown")
 	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json)")
 	rf := addRefreshFlags(fs)
+	trigger := addTriggerFlag(fs)
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
@@ -56,7 +58,8 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
-	synced := rf.run(db, *maxAge, stderr)
+	start := time.Now()
+	synced := rf.run(db, *maxAge, *trigger, stderr)
 	rep, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
@@ -65,6 +68,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	rep.Sync = synced
 
 	rep.Skipped = found.Skipped
+	record(db, checkEvent(*trigger, start, rep), stderr)
 	if *jsonOut {
 		writeJSON(stdout, rep)
 	} else {
