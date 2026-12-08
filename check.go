@@ -57,8 +57,10 @@ type Report struct {
 	Database      Database `json:"database"`
 	Results       []Result `json:"results"`
 	Summary       Summary  `json:"summary"`
-
-	strict bool
+	// Strict is CheckOptions.Strict: an unknown verdict counts as no
+	// answer in ExitCode. It travels with the report, so a decoded report
+	// gives the same exit code.
+	Strict bool `json:"strict,omitempty"`
 }
 
 // Database describes the database a Report was answered from.
@@ -106,7 +108,7 @@ func (r *Report) ExitCode() int {
 		return ExitFindings
 	case r.Database.Status != localdb.Fresh:
 		return ExitNoAnswer
-	case r.strict && r.Summary.Unknown > 0:
+	case r.Strict && r.Summary.Unknown > 0:
 		return ExitNoAnswer
 	}
 	return ExitClean
@@ -128,7 +130,7 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 		SchemaVersion: SchemaVersion,
 		Database:      Database{Status: localdb.Missing, MaxAgeSeconds: int64(maxAge / time.Second)},
 		Results:       make([]Result, 0, len(queries)),
-		strict:        opts.Strict,
+		Strict:        opts.Strict,
 	}
 
 	var (

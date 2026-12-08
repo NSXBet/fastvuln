@@ -67,6 +67,8 @@ export interface Report {
   database: Database;
   results: Result[];
   summary: Summary;
+  /** The check ran with --strict: an unknown verdict means exit code 2. */
+  strict?: boolean;
 }
 
 const verdicts = new Set<string>(["vulnerable", "not_vulnerable", "unknown"]);
@@ -126,8 +128,8 @@ export function parseReport(value: unknown): Report {
   return value as unknown as Report;
 }
 
-/** The exit code fastvuln gives the report. */
-export function exitCode(report: Report, strict = false): number {
+/** The exit code fastvuln gives the report; strict defaults to how the check ran. */
+export function exitCode(report: Report, strict = report.strict ?? false): number {
   if (report.summary.vulnerable > 0) return ExitCode.Findings;
   if (report.database.status !== "fresh") return ExitCode.NoAnswer;
   if (strict && report.summary.unknown > 0) return ExitCode.NoAnswer;

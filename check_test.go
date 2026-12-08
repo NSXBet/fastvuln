@@ -155,3 +155,26 @@ func TestGroupFindings(t *testing.T) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }
+
+// A report decoded from JSON gives the exit code of the check that made it.
+func TestReportJSONRoundTrip(t *testing.T) {
+	fresh := c0.Add(-time.Hour)
+	queries := []fastvuln.Query{{Ecosystem: "npm", Name: "lodash", Version: "garbage"}}
+	for _, strict := range []bool{false, true} {
+		rep, err := checkDB(t, &fresh).Check(context.Background(), queries, fastvuln.CheckOptions{Strict: strict})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(rep)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var back fastvuln.Report
+		if err := json.Unmarshal(b, &back); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(&back, rep) || back.ExitCode() != rep.ExitCode() {
+			t.Fatalf("strict %v: decoded %+v exit %d, want %+v exit %d", strict, back, back.ExitCode(), rep, rep.ExitCode())
+		}
+	}
+}

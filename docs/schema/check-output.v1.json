@@ -53,6 +53,7 @@
         }
       }
     },
+    "strict": { "type": "boolean", "description": "true when the check ran with --strict: an unknown verdict makes the exit code 2" },
     "summary": {
       "type": "object",
       "required": ["queries", "vulnerable", "malware", "unknown"],

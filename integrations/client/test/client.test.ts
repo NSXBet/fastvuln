@@ -67,6 +67,8 @@ test("exitCode follows fastvuln: findings win, then freshness, then strict", () 
   const clean = { ...r, summary: { ...r.summary, vulnerable: 0 } };
   expect(exitCode(clean)).toBe(ExitCode.Clean);
   expect(exitCode({ ...clean, summary: { ...clean.summary, unknown: 1 } }, true)).toBe(ExitCode.NoAnswer);
+  expect(exitCode({ ...clean, strict: true, summary: { ...clean.summary, unknown: 1 } })).toBe(ExitCode.NoAnswer);
+  expect(exitCode({ ...clean, summary: { ...clean.summary, unknown: 1 } })).toBe(ExitCode.Clean);
   expect(exitCode({ ...clean, database: { ...clean.database, status: "stale" } })).toBe(ExitCode.NoAnswer);
   expect(exitCode({ ...r, database: { ...r.database, status: "stale" } })).toBe(ExitCode.Findings);
 });
