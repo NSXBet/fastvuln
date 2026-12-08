@@ -14,11 +14,14 @@ import (
 	"time"
 )
 
-// BundleFormatVersion 3: advisories.dict is sized by ShardMeta.AdvisoryDictSize.
-// v2 sized it by AdvisoryCount, which diverges from the dictionary after the
-// first compaction and corrupts advisory identity, so v2 bundles are refused
-// rather than read — rebuild them with build-full.
-const BundleFormatVersion = 3
+// BundleFormatVersion 4: each shard carries advisories.meta (kind, severity,
+// aliases per advisories.dict entry) and secondary rows carry their
+// advisory's metadata, so lookups can report what matched (ADR-0012).
+//
+// v3 had no metadata; v2 sized advisories.dict by AdvisoryCount, which
+// diverges from the dictionary after the first compaction. Older bundles are
+// refused rather than read — rebuild them with build-full.
+const BundleFormatVersion = 4
 
 // Manifest is the JSON sidecar that catalogs the bundle.
 type Manifest struct {
@@ -31,7 +34,10 @@ type Manifest struct {
 	// feed strictly after its own cursor. Per shard because OSV exports each
 	// ecosystem independently: a single cursor advanced by the busiest shard
 	// would skip rows a slower shard publishes later.
-	Cursors   map[string]time.Time `json:"cursors"`
+	Cursors map[string]time.Time `json:"cursors"`
+	// Source names the advisory database the bundle was built from ("osv").
+	// One bundle stream holds one source.
+	Source    string               `json:"source,omitempty"`
 	Shards    []string             `json:"shards"`
 	ShardMeta map[string]ShardMeta `json:"shard_meta"`
 }
@@ -57,6 +63,7 @@ type ShardMeta struct {
 	// secondary.bin decodes fine and silently changes which versions match.
 	VersionsDictSha256   string `json:"versions_dict_sha256"`
 	AdvisoriesDictSha256 string `json:"advisories_dict_sha256"`
+	AdvisoriesMetaSha256 string `json:"advisories_meta_sha256"`
 	SecondarySha256      string `json:"secondary_sha256"`
 	SecondaryDirtyPkgs   int    `json:"secondary_dirty_pkgs"`
 }
@@ -68,10 +75,12 @@ type shardData struct {
 	rangesBlob     []byte
 	versionsDict   []byte
 	advisoriesDict []byte
+	advisoriesMeta []byte
 	secondaryBin   []byte
 	meta           ShardMeta
 	verDict        *FrontCodedDict
 	advDict        *FrontCodedDict
+	advMeta        *metaTable
 }
 
 // PackBundle writes a tarball with manifest.json + per-shard files.
@@ -96,6 +105,7 @@ func PackBundle(w io.Writer, manifest *Manifest, shards map[string]*shardData) e
 		s.meta.RangesBlobSizeBytes = len(s.rangesBlob)
 		s.meta.VersionsDictSha256 = sha256Hex(s.versionsDict)
 		s.meta.AdvisoriesDictSha256 = sha256Hex(s.advisoriesDict)
+		s.meta.AdvisoriesMetaSha256 = sha256Hex(s.advisoriesMeta)
 		s.meta.SecondarySha256 = sha256Hex(s.secondaryBin)
 		manifest.ShardMeta[name] = s.meta
 	}
@@ -120,6 +130,9 @@ func PackBundle(w io.Writer, manifest *Manifest, shards map[string]*shardData) e
 			return err
 		}
 		if err := writeTarFile(tw, name+"/advisories.dict", s.advisoriesDict); err != nil {
+			return err
+		}
+		if err := writeTarFile(tw, name+"/advisories.meta", s.advisoriesMeta); err != nil {
 			return err
 		}
 		if len(s.secondaryBin) > 0 {
@@ -167,53 +180,90 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 
 	shards := make(map[string]*shardData, len(manifest.Shards))
 	for _, name := range manifest.Shards {
-		fstBytes, ok := files[name+"/fst.bin"]
-		if !ok {
+		if _, ok := files[name+"/fst.bin"]; !ok {
 			return nil, nil, fmt.Errorf("bundle: shard %q: fst.bin missing", name)
 		}
-		meta, ok := manifest.ShardMeta[name]
-		if !ok {
-			return nil, nil, fmt.Errorf("bundle: shard %q has no shard_meta", name)
-		}
-		// A missing file checks as empty, so a dropped ranges.bin or dictionary
-		// fails here instead of loading as a shard that matches nothing.
-		for _, c := range []struct{ file, want string }{
-			{"fst.bin", meta.FSTSha256},
-			{"ranges.bin", meta.RangesBlobSha256},
-			{"versions.dict", meta.VersionsDictSha256},
-			{"advisories.dict", meta.AdvisoriesDictSha256},
-			{"secondary.bin", meta.SecondarySha256},
-		} {
-			if got := sha256Hex(files[name+"/"+c.file]); got != c.want {
-				return nil, nil, fmt.Errorf("bundle: shard %q: %s sha256 mismatch (got %s want %s)", name, c.file, got, c.want)
-			}
-		}
-		rangesBlob := files[name+"/ranges.bin"]
-
-		sd := &shardData{
-			name:           name,
-			fstBytes:       fstBytes,
-			rangesBlob:     rangesBlob,
-			versionsDict:   files[name+"/versions.dict"],
-			advisoriesDict: files[name+"/advisories.dict"],
-			secondaryBin:   files[name+"/secondary.bin"],
-			meta:           meta,
-		}
-
-		vd, err := decodeFrontCodedBinary(sd.versionsDict, meta.UniqueVersions, 8)
+		sd, err := decodeShard(&manifest, name, func(file string) []byte { return files[name+"/"+file] }, true)
 		if err != nil {
-			return nil, nil, fmt.Errorf("bundle: shard %q: versions dict: %w", name, err)
+			return nil, nil, err
 		}
-		sd.verDict = vd
-		ad, err := decodeFrontCodedBinary(sd.advisoriesDict, meta.AdvisoryDictSize, 8)
-		if err != nil {
-			return nil, nil, fmt.Errorf("bundle: shard %q: advisories dict: %w", name, err)
-		}
-		sd.advDict = ad
-
 		shards[name] = sd
 	}
 	return &manifest, shards, nil
+}
+
+// shardFiles are the files of a shard, in bundle and directory order. A shard
+// without a delta layer has an empty secondary.bin.
+var shardFiles = []string{"fst.bin", "ranges.bin", "versions.dict", "advisories.dict", "advisories.meta", "secondary.bin"}
+
+// expected returns the sha256 and, when the manifest records it, the size of
+// one shard file.
+func (m ShardMeta) expected(file string) (sha string, size int) {
+	switch file {
+	case "fst.bin":
+		return m.FSTSha256, m.FSTSizeBytes
+	case "ranges.bin":
+		return m.RangesBlobSha256, m.RangesBlobSizeBytes
+	case "versions.dict":
+		return m.VersionsDictSha256, -1
+	case "advisories.dict":
+		return m.AdvisoriesDictSha256, -1
+	case "advisories.meta":
+		return m.AdvisoriesMetaSha256, -1
+	case "secondary.bin":
+		return m.SecondarySha256, -1
+	}
+	return "", -1
+}
+
+// decodeShard builds a shard from its files. With verify, every file is
+// checked against the manifest's sha256; without it (a local database that
+// was verified when written) only the recorded sizes are, so a truncated file
+// still fails instead of loading as a shard that matches less.
+func decodeShard(manifest *Manifest, name string, file func(string) []byte, verify bool) (*shardData, error) {
+	meta, ok := manifest.ShardMeta[name]
+	if !ok {
+		return nil, fmt.Errorf("bundle: shard %q has no shard_meta", name)
+	}
+	// A missing file checks as empty, so a dropped ranges.bin or dictionary
+	// fails here instead of loading as a shard that matches nothing.
+	for _, f := range shardFiles {
+		want, size := meta.expected(f)
+		b := file(f)
+		if verify {
+			if got := sha256Hex(b); got != want {
+				return nil, fmt.Errorf("bundle: shard %q: %s sha256 mismatch (got %s want %s)", name, f, got, want)
+			}
+		} else if size >= 0 && len(b) != size {
+			return nil, fmt.Errorf("bundle: shard %q: %s is %d bytes, manifest says %d", name, f, len(b), size)
+		}
+	}
+	sd := &shardData{
+		name:           name,
+		fstBytes:       file("fst.bin"),
+		rangesBlob:     file("ranges.bin"),
+		versionsDict:   file("versions.dict"),
+		advisoriesDict: file("advisories.dict"),
+		advisoriesMeta: file("advisories.meta"),
+		secondaryBin:   file("secondary.bin"),
+		meta:           meta,
+	}
+	vd, err := decodeFrontCodedBinary(sd.versionsDict, meta.UniqueVersions, 8)
+	if err != nil {
+		return nil, fmt.Errorf("bundle: shard %q: versions dict: %w", name, err)
+	}
+	sd.verDict = vd
+	ad, err := decodeFrontCodedBinary(sd.advisoriesDict, meta.AdvisoryDictSize, 8)
+	if err != nil {
+		return nil, fmt.Errorf("bundle: shard %q: advisories dict: %w", name, err)
+	}
+	sd.advDict = ad
+	am, err := decodeMetaTable(sd.advisoriesMeta, meta.AdvisoryDictSize)
+	if err != nil {
+		return nil, fmt.Errorf("bundle: shard %q: %w", name, err)
+	}
+	sd.advMeta = am
+	return sd, nil
 }
 
 func writeTarFile(tw *tar.Writer, name string, body []byte) error {

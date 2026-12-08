@@ -23,7 +23,15 @@ type OSVRecord struct {
 	// stays in OSV's dumps with its ranges intact, so it must be skipped
 	// explicitly or it keeps flagging versions nobody considers vulnerable.
 	Withdrawn string `json:"withdrawn,omitempty"`
-	Affected  []struct {
+	// Aliases, Severity and DatabaseSpecific feed AdvisoryMeta (MetaFromRecord).
+	Aliases  []string `json:"aliases,omitempty"`
+	Severity []struct {
+		Type  string `json:"type"`
+		Score string `json:"score"`
+	} `json:"severity,omitempty"`
+	// DatabaseSpecific is free-form per database; only a severity label is read.
+	DatabaseSpecific json.RawMessage `json:"database_specific,omitempty"`
+	Affected         []struct {
 		Package struct {
 			Name      string `json:"name"`
 			Ecosystem string `json:"ecosystem"`
@@ -53,6 +61,17 @@ type ExtractedRange struct {
 	Fixed string
 	Kind  uint8
 	Adv   string
+	// Meta describes Adv; every range of one advisory points at the same
+	// value. nil means "known only by its id" (defaultMeta).
+	Meta *AdvisoryMeta
+}
+
+// MetaOf returns r's advisory metadata, or what its id alone implies.
+func (r ExtractedRange) MetaOf() AdvisoryMeta {
+	if r.Meta != nil {
+		return *r.Meta
+	}
+	return defaultMeta(r.Adv)
 }
 
 // BuildShardResult holds everything PackBundle needs for one shard.
@@ -193,7 +212,11 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 	versionSet := make(map[string]struct{})
 	advSet := make(map[string]struct{})
 	pkgSet := make(map[string]struct{})
+	advMeta := make(map[string]AdvisoryMeta)
 	for _, r := range ranges {
+		if _, ok := advMeta[r.Adv]; !ok || r.Meta != nil {
+			advMeta[r.Adv] = r.MetaOf()
+		}
 		// "0" means "no lower bound" only as an interval's introduced event;
 		// as an enumerated version it is a real one (e.g. malware published
 		// as 0) and must be indexed, or that version reads as clean.
@@ -296,6 +319,11 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 
 	versionsDict := encodeFrontCodedBinary(verBody, verAnchors)
 	advisoriesDict := encodeFrontCodedBinary(advBody, advAnchors)
+	advisoriesMeta := encodeMetaTable(advs, func(id string) AdvisoryMeta { return advMeta[id] })
+	metaTbl, err := decodeMetaTable(advisoriesMeta, len(advs))
+	if err != nil {
+		return nil, err
+	}
 
 	return &shardData{
 		name:           shard,
@@ -303,8 +331,10 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 		rangesBlob:     blob.Bytes(),
 		versionsDict:   versionsDict,
 		advisoriesDict: advisoriesDict,
+		advisoriesMeta: advisoriesMeta,
 		verDict:        newFrontCodedDict(verBody, verAnchors, len(versions), 8),
 		advDict:        newFrontCodedDict(advBody, advAnchors, len(advs), 8),
+		advMeta:        metaTbl,
 		meta: ShardMeta{
 			RangeCount:     len(ranges),
 			PkgCount:       len(pkgs),
@@ -422,7 +452,13 @@ func extractRangesFromRecord(r *OSVRecord, shard string) []ExtractedRange {
 			if v == "" {
 				continue
 			}
-			out = append(out, ExtractedRange{pkg, v, v, 2, r.ID})
+			out = append(out, ExtractedRange{Pkg: pkg, Intro: v, Fixed: v, Kind: KindPoint, Adv: r.ID})
+		}
+	}
+	if len(out) > 0 {
+		meta := MetaFromRecord(r)
+		for i := range out {
+			out[i].Meta = &meta
 		}
 	}
 	return out
@@ -546,20 +582,20 @@ func appendRangeIntervals(out []ExtractedRange, shard, pkg, adv string, events [
 			}
 		case evLastAffected:
 			if open {
-				out = append(out, ExtractedRange{pkg, intro, ev.version, KindLastAffected, adv})
+				out = append(out, ExtractedRange{Pkg: pkg, Intro: intro, Fixed: ev.version, Kind: KindLastAffected, Adv: adv})
 				open = false
 			} else {
-				out = append(out, ExtractedRange{pkg, ev.version, ev.version, KindPoint, adv})
+				out = append(out, ExtractedRange{Pkg: pkg, Intro: ev.version, Fixed: ev.version, Kind: KindPoint, Adv: adv})
 			}
 		case evFixed, evLimit:
 			if open {
-				out = append(out, ExtractedRange{pkg, intro, ev.version, KindFixedExclusive, adv})
+				out = append(out, ExtractedRange{Pkg: pkg, Intro: intro, Fixed: ev.version, Kind: KindFixedExclusive, Adv: adv})
 				open = false
 			}
 		}
 	}
 	if open {
-		out = append(out, ExtractedRange{pkg, intro, "", KindFixedExclusive, adv})
+		out = append(out, ExtractedRange{Pkg: pkg, Intro: intro, Fixed: "", Kind: KindFixedExclusive, Adv: adv})
 	}
 	return out
 }

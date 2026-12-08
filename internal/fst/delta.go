@@ -167,6 +167,20 @@ func decodeAllBaseRanges(sd *shardData) ([]ExtractedRange, error) {
 		return nil, err
 	}
 	var result []ExtractedRange
+	// One AdvisoryMeta per advisory, shared by its ranges, so compaction
+	// carries it into the rebuilt base.
+	metas := map[uint32]*AdvisoryMeta{}
+	metaFor := func(advID uint32) (*AdvisoryMeta, error) {
+		if m, ok := metas[advID]; ok {
+			return m, nil
+		}
+		m, ok := sd.advMeta.get(int(advID))
+		if !ok {
+			return nil, fmt.Errorf("fst: shard %q: advisory id %d has no readable metadata", sd.name, advID)
+		}
+		metas[advID] = &m
+		return &m, nil
+	}
 	iter, err := f.Iterator(nil, nil)
 	for err == nil {
 		pkgBytes, val := iter.Current()
@@ -192,12 +206,17 @@ func decodeAllBaseRanges(sd *shardData) ([]ExtractedRange, error) {
 			if adv == "" {
 				return nil, fmt.Errorf("fst: pkg %q: advisory id %d not in dictionary", pkg, r.AdvID)
 			}
+			meta, err := metaFor(r.AdvID)
+			if err != nil {
+				return nil, err
+			}
 			result = append(result, ExtractedRange{
 				Pkg:   pkg,
 				Intro: intro,
 				Fixed: fixed,
 				Kind:  r.Kind,
 				Adv:   adv,
+				Meta:  meta,
 			})
 		}
 		err = iter.Next()

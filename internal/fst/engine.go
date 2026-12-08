@@ -27,6 +27,7 @@ type Engine struct {
 	refreshDone     chan struct{}
 	refreshInterval time.Duration
 	logger          *slog.Logger
+	closers         []func() error // unmaps the files of an OpenDir engine
 }
 
 type engineState struct {
@@ -50,6 +51,7 @@ type shardState struct {
 	blob      []byte
 	verDict   *FrontCodedDict
 	advDict   *FrontCodedDict
+	advMeta   *metaTable
 	secondary map[string][]parsedRange // pkg → ranges of the delta layer, bounds pre-parsed
 	shard     string
 }
@@ -175,6 +177,10 @@ func (e *Engine) IsKnownVulnerable(shard, pkg, version string) bool {
 // VerdictVulnerable even when another range of the package can't be evaluated.
 // Otherwise one unevaluable range makes the verdict VerdictUnknown, because
 // that range might be the one covering the version.
+//
+// Check has its own walk, separate from Lookup's: it is the hot path of
+// every gate, and sharing Lookup's (match collection, metadata) cost it
+// ~10% on large rows. TestLookupAgreesWithCheck keeps the two verdicts equal.
 func (e *Engine) Check(shard, pkg, version string) Verdict {
 	st := e.state.Load()
 	if st == nil {
@@ -184,12 +190,10 @@ func (e *Engine) Check(shard, pkg, version string) Verdict {
 	if !ok {
 		return VerdictUnknown
 	}
-
 	qv, ok := ParseVersion(shard, version)
 	if !ok {
 		return VerdictUnknown
 	}
-
 	pkg = NormalizePkg(shard, pkg)
 
 	// Secondary (delta layer) takes precedence and is evaluated first.
@@ -226,10 +230,11 @@ func (e *Engine) Check(shard, pkg, version string) Verdict {
 	if int(offset)+int(length) > len(s.blob) {
 		return VerdictUnknown
 	}
-	return e.walkRow(s, qv, s.blob[offset:offset+length])
+	return checkRow(s, qv, s.blob[offset:offset+length])
 }
 
-func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) Verdict {
+// checkRow is Check's walk of a base row: stop at the first covering range.
+func checkRow(s *shardState, qv CanonicalVersion, row []byte) Verdict {
 	count, n := binary.Uvarint(row)
 	if n <= 0 {
 		return VerdictUnknown
@@ -252,19 +257,16 @@ func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) Verdict
 		}
 		kind := b[0]
 		b = b[1:]
-		_, n3 := binary.Uvarint(b) // advID — not used for lookup result
+		_, n3 := binary.Uvarint(b) // the advisory: Lookup's business
 		if n3 <= 0 {
 			return VerdictUnknown
 		}
 		b = b[n3:]
-
-		// ID 0 = unbounded; IDs are 1-based for versions.
 		intro, ok1 := s.bound(introID)
 		fixed, ok2 := s.bound(fixID)
 		if !ok1 || !ok2 {
 			return VerdictUnknown
 		}
-
 		contains, evaluable := evalRange(qv, intro, fixed, kind)
 		if contains {
 			return VerdictVulnerable
@@ -276,10 +278,153 @@ func (e *Engine) walkRow(s *shardState, qv CanonicalVersion, row []byte) Verdict
 	return v
 }
 
+// Match is one advisory covering a queried version.
+type Match struct {
+	ID       string       `json:"id"`
+	Kind     AdvisoryKind `json:"kind"`
+	Severity Severity     `json:"severity"`
+	Aliases  []string     `json:"aliases,omitempty"`
+}
+
+// Lookup is Check that also reports every advisory covering the version, each
+// once, in the order the index holds them. The verdict follows Check's rules;
+// matches is non-empty exactly when the verdict is VerdictVulnerable. It walks
+// all of the package's ranges, so it costs more than Check on a hit.
+func (e *Engine) Lookup(shard, pkg, version string) (Verdict, []Match) {
+	st := e.state.Load()
+	if st == nil {
+		return VerdictUnknown, nil
+	}
+	s, ok := st.shards[shard]
+	if !ok {
+		return VerdictUnknown, nil
+	}
+
+	qv, ok := ParseVersion(shard, version)
+	if !ok {
+		return VerdictUnknown, nil
+	}
+
+	pkg = NormalizePkg(shard, pkg)
+
+	// Secondary (delta layer) takes precedence and is evaluated first.
+	if s.secondary != nil {
+		if ranges, ok := s.secondary[pkg]; ok {
+			// Secondary has a row for this pkg: it is the authoritative full
+			// range list (rebuilt per advisory on delta apply), so skip the base layer.
+			v := VerdictNotVulnerable
+			var matches []Match
+			for _, r := range ranges {
+				contains, evaluable := evalRange(qv, r.intro, r.fixed, r.kind)
+				if contains {
+					matches = addMatch(matches, r.adv, r.meta)
+				} else if !evaluable {
+					v = VerdictUnknown
+				}
+			}
+			if len(matches) > 0 {
+				return VerdictVulnerable, matches
+			}
+			return v, nil
+		}
+	}
+
+	if s.fst == nil {
+		return VerdictUnknown, nil
+	}
+	val, found, err := s.fst.Get(PkgKey(pkg))
+	if err != nil {
+		return VerdictUnknown, nil
+	}
+	if !found {
+		return VerdictNotVulnerable, nil
+	}
+	offset := val >> 24
+	length := val & 0xFFFFFF
+	if int(offset)+int(length) > len(s.blob) {
+		return VerdictUnknown, nil
+	}
+	return lookupRow(s, qv, s.blob[offset:offset+length])
+}
+
+// addMatch appends adv unless it is already there (an advisory can cover a
+// version through several of its ranges).
+func addMatch(ms []Match, adv string, meta AdvisoryMeta) []Match {
+	for _, m := range ms {
+		if m.ID == adv {
+			return ms
+		}
+	}
+	return append(ms, Match{ID: adv, Kind: meta.Kind, Severity: meta.Severity, Aliases: meta.Aliases})
+}
+
+// lookupRow is Lookup's walk of a base row: every covering advisory.
+func lookupRow(s *shardState, qv CanonicalVersion, row []byte) (Verdict, []Match) {
+	count, n := binary.Uvarint(row)
+	if n <= 0 {
+		return VerdictUnknown, nil
+	}
+	b := row[n:]
+	v := VerdictNotVulnerable
+	var matches []Match
+	for i := uint64(0); i < count; i++ {
+		introID, n1 := binary.Uvarint(b)
+		if n1 <= 0 {
+			return VerdictUnknown, nil
+		}
+		b = b[n1:]
+		fixID, n2 := binary.Uvarint(b)
+		if n2 <= 0 {
+			return VerdictUnknown, nil
+		}
+		b = b[n2:]
+		if len(b) == 0 {
+			return VerdictUnknown, nil
+		}
+		kind := b[0]
+		b = b[1:]
+		advID, n3 := binary.Uvarint(b)
+		if n3 <= 0 {
+			return VerdictUnknown, nil
+		}
+		b = b[n3:]
+
+		// ID 0 = unbounded; IDs are 1-based for versions.
+		intro, ok1 := s.bound(introID)
+		fixed, ok2 := s.bound(fixID)
+		if !ok1 || !ok2 {
+			return VerdictUnknown, nil
+		}
+
+		contains, evaluable := evalRange(qv, intro, fixed, kind)
+		if contains {
+			id := s.advDict.Lookup(int(advID))
+			meta, ok := s.advMeta.get(int(advID))
+			if id == "" || !ok {
+				// A covering range whose advisory can't be named still means
+				// vulnerable; report it rather than drop the hit.
+				meta = AdvisoryMeta{Kind: KindVuln}
+				if id == "" {
+					id = fmt.Sprintf("unknown-advisory-%d", advID)
+				}
+			}
+			matches = addMatch(matches, id, meta)
+		} else if !evaluable {
+			v = VerdictUnknown
+		}
+	}
+	if len(matches) > 0 {
+		return VerdictVulnerable, matches
+	}
+	return v, nil
+}
+
 // parsedRange is a secondary-layer range with its bounds already parsed.
 type parsedRange struct {
 	intro, fixed bound
 	kind         uint8
+	adv          string
+	meta         AdvisoryMeta
 }
 
 // parsedVersion is one cache slot; v is nil when the comparator rejected it.
@@ -332,6 +477,8 @@ func newShardState(name string, sd *shardData) (*shardState, error) {
 					intro: parseBound(name, r.Intro, r.Kind != KindPoint),
 					fixed: parseBound(name, r.Fixed, false),
 					kind:  r.Kind,
+					adv:   r.Adv,
+					meta:  r.MetaOf(),
 				})
 			}
 			secondary[pkg] = parsed
@@ -344,6 +491,7 @@ func newShardState(name string, sd *shardData) (*shardState, error) {
 		blob:      sd.rangesBlob,
 		verDict:   sd.verDict,
 		advDict:   sd.advDict,
+		advMeta:   sd.advMeta,
 		secondary: secondary,
 		shard:     name,
 	}, nil
@@ -410,7 +558,9 @@ func (e *Engine) Close() error {
 		<-e.refreshDone
 	}
 	e.state.Store(nil)
-	return nil
+	closers := e.closers
+	e.closers = nil
+	return errClosers(closers)
 }
 
 // Refresh fetches and, if it changed, swaps in the bundle now, outside the

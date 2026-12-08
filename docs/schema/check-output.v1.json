@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/NSXBet/fastvuln/docs/schema/check-output.v1.json",
+  "title": "fastvuln check --json output, schema version 1",
+  "type": "object",
+  "required": ["schema_version", "database", "results", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 1 },
+    "database": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["fresh", "stale", "missing"] },
+        "source": { "type": "string", "description": "advisory database, e.g. osv" },
+        "built_at": { "type": "string", "format": "date-time" },
+        "verified_at": { "type": "string", "format": "date-time", "description": "last time the publisher confirmed the database current" },
+        "age_seconds": { "type": "integer", "minimum": 0, "description": "now - verified_at" },
+        "max_age_seconds": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ecosystem", "name", "version", "verdict"],
+        "additionalProperties": false,
+        "properties": {
+          "ecosystem": { "type": "string" },
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "verdict": { "enum": ["vulnerable", "not_vulnerable", "unknown"] },
+          "reason": {
+            "enum": ["unsupported_ecosystem", "unparseable_version", "unevaluable_range", "no_database"],
+            "description": "only with verdict unknown"
+          },
+          "findings": {
+            "type": "array",
+            "description": "only with verdict vulnerable; one per group of advisories that alias each other",
+            "items": {
+              "type": "object",
+              "required": ["ids", "kind", "severity"],
+              "additionalProperties": false,
+              "properties": {
+                "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "every advisory id of the group, the first one the primary" },
+                "kind": { "enum": ["malware", "vuln"], "description": "the worst kind in the group" },
+                "severity": { "enum": ["critical", "high", "medium", "low", "unknown"], "description": "the worst severity in the group" },
+                "aliases": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["queries", "vulnerable", "malware", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "queries": { "type": "integer", "minimum": 0 },
+        "vulnerable": { "type": "integer", "minimum": 0, "description": "results with verdict vulnerable" },
+        "malware": { "type": "integer", "minimum": 0, "description": "results with at least one malware finding" },
+        "unknown": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

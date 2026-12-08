@@ -22,6 +22,10 @@
 //  7. parity with api.osv.dev — a port of the API's own matching code
 //     (osvport.go), run on the raw record events, must never say "affected"
 //     where the engine says clean.
+//  8. lookup completeness — Lookup names exactly the advisories whose ranges
+//     cover the version (by the naive oracle), each with the kind, severity
+//     and aliases derived from its record, on the full build and after the
+//     delta round trip (secondary and compacted).
 //  6. delta equivalence — a base built without a random slice of advisories,
 //     with that slice re-added through ApplyDelta (kept in the secondary layer,
 //     and compacted), returns the same Check verdict as the full build. This is
@@ -45,6 +49,7 @@ import (
 	"io"
 	"math/rand"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -233,6 +238,75 @@ func main() {
 		}
 	}
 
+	// ---- CHECK 8: Lookup names exactly the covering advisories ----
+	// The oracle scans every range of the package. Enumerated versions
+	// (points) dominate PyPI, so they are compared by equality on a memoized
+	// parse; intervals go through RangeContains. Answers are memoized per
+	// query: the same queries run against three engines.
+	parsed := map[string]fst.CanonicalVersion{}
+	parse := func(s string) fst.CanonicalVersion {
+		v, ok := parsed[s]
+		if !ok {
+			v, _ = fst.ParseVersion(*eco, s)
+			parsed[s] = v
+		}
+		return v
+	}
+	oracle := map[pkgVer]map[string]fst.Match{}
+	naiveMatches := func(pkg, v string) map[string]fst.Match {
+		if out, ok := oracle[pkgVer{pkg, v}]; ok {
+			return out
+		}
+		qv := parse(v)
+		if qv == nil {
+			return nil
+		}
+		out := map[string]fst.Match{}
+		defer func() { oracle[pkgVer{pkg, v}] = out }()
+		for _, r := range byPkg[pkg] {
+			var contains bool
+			if r.Kind == fst.KindPoint {
+				pv := parse(r.Intro)
+				contains = pv != nil && pv.Equal(qv)
+			} else {
+				contains = fst.RangeContains(*eco, qv, r.Intro, r.Fixed, r.Kind)
+			}
+			if contains {
+				m := r.MetaOf()
+				out[r.Adv] = fst.Match{ID: r.Adv, Kind: m.Kind, Severity: m.Severity, Aliases: m.Aliases}
+			}
+		}
+		return out
+	}
+	lookupQueries := append([]pkgVer(nil), diffQueries...)
+	lookupQueries = append(lookupQueries, enumerated[:min(len(enumerated), 50_000)]...)
+	checkLookup := func(label string, e *fst.Engine) {
+		for _, q := range lookupQueries {
+			verdict, got := e.Lookup(*eco, q.pkg, q.ver)
+			if verdict == fst.VerdictUnknown {
+				continue
+			}
+			rep.LookupTotal++
+			want := naiveMatches(q.pkg, q.ver)
+			ok := len(got) == len(want) && (verdict == fst.VerdictVulnerable) == (len(want) > 0)
+			for _, m := range got {
+				if w, found := want[m.ID]; !found || !reflect.DeepEqual(w, m) {
+					ok = false
+				}
+			}
+			if !ok {
+				rep.LookupMismatches++
+				rep.sample(&rep.LookupSamples, fmt.Sprintf("%s %s@%s got=%d want=%d", label, q.pkg, q.ver, len(got), len(want)))
+			}
+		}
+	}
+	checkLookup("full", engine)
+	for _, rs := range byAdv {
+		if len(rs) > 0 && rs[0].MetaOf().Kind == fst.KindMalware {
+			rep.MalwareAdvisories++
+		}
+	}
+
 	// ---- CHECK 6: delta equivalence ----
 	// The shipped bundle is a full build plus a chain of deltas, so the delta
 	// path must answer exactly like a full build. Hold a random slice of real
@@ -285,6 +359,7 @@ func main() {
 				rep.sample(&rep.DeltaSamples, fmt.Sprintf("%s %s@%s delta=%v full=%v", mode.name, q.pkg, q.ver, got, want))
 			}
 		}
+		checkLookup(mode.name, deltaEngine)
 		closeDelta()
 	}
 
@@ -496,6 +571,11 @@ type report struct {
 
 	DeterminismChecked    int
 	DeterminismMismatches int
+
+	LookupTotal       int
+	LookupMismatches  int
+	LookupSamples     []string
+	MalwareAdvisories int
 }
 
 func (r *report) sample(dst *[]string, s string) {
@@ -512,6 +592,7 @@ func (r *report) allPass() bool {
 		r.FalsePositives == 0 &&
 		r.DeterminismMismatches == 0 &&
 		r.DeltaMismatches == 0 &&
+		r.LookupMismatches == 0 &&
 		r.ParityFN == 0
 }
 
@@ -542,6 +623,8 @@ func (r *report) markdown() string {
 		pass(r.DeterminismMismatches == 0), r.DeterminismMismatches, r.DeterminismChecked)
 	fmt.Fprintf(&b, "| delta ≡ full build (secondary + compacted) | %s | %d / %d verdicts disagreed; %d advisories re-added as a delta, %d of their packages also keep base advisories |\n",
 		pass(r.DeltaMismatches == 0), r.DeltaMismatches, r.DeltaTotal, r.DeltaAdvisories, r.DeltaSharedPkgs)
+	fmt.Fprintf(&b, "| lookup names exactly the covering advisories, with kind / severity / aliases (full, secondary, compacted) | %s | %d / %d lookups disagreed with the oracle; %d malware advisories |\n",
+		pass(r.LookupMismatches == 0), r.LookupMismatches, r.LookupTotal, r.MalwareAdvisories)
 	fmt.Fprintf(&b, "| parity with api.osv.dev's matching (ported) | %s | %d / %d answered clean where OSV says affected; %d the other way (blocking side) |\n",
 		pass(r.ParityFN == 0), r.ParityFN, r.ParityTotal, r.ParityFP)
 	fmt.Fprintf(&b, "| no unknown verdicts (every stored bound evaluable) | %s | %d / %d differential queries answered `unknown` — `IsKnownVulnerable` would report them clean, and the OSV-parity check can't cover them |\n",
@@ -554,6 +637,7 @@ func (r *report) markdown() string {
 		"differential":   r.DiffSamples,
 		"false-positive": r.FPSamples,
 		"delta":          r.DeltaSamples,
+		"lookup":         r.LookupSamples,
 		"osv-parity-FN":  r.ParityFNSamples,
 		"osv-parity-FP":  r.ParityFPSamples,
 	} {

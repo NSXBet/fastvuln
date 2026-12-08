@@ -128,20 +128,27 @@ func readBundle(path string) (*fst.Manifest, map[string]*fst.BuildShardResult, e
 }
 
 // advisoryRanges renders each advisory's effective ranges as a sorted list of
-// "pkg intro fixed kind" lines, so two bundles compare as plain strings.
+// "pkg intro fixed kind" lines plus its metadata, so two bundles compare as
+// plain strings: a chain that lost an advisory's malware kind, severity or
+// aliases drifts as surely as one that lost a range.
 func advisoryRanges(r *fst.BuildShardResult) (map[string]string, error) {
 	rs, err := fst.EffectiveRanges(r)
 	if err != nil {
 		return nil, fmt.Errorf("decode %s: %w", r.Shard, err)
 	}
 	lines := map[string][]string{}
+	meta := map[string]string{}
 	for _, x := range rs {
 		lines[x.Adv] = append(lines[x.Adv], fmt.Sprintf("%s %q %q %d", x.Pkg, x.Intro, x.Fixed, x.Kind))
+		if _, ok := meta[x.Adv]; !ok {
+			m := x.MetaOf()
+			meta[x.Adv] = fmt.Sprintf("meta %s %s %v", m.Kind, m.Severity, m.Aliases)
+		}
 	}
 	out := make(map[string]string, len(lines))
 	for adv, ls := range lines {
 		sort.Strings(ls)
-		out[adv] = strings.Join(ls, "\n")
+		out[adv] = strings.Join(append(ls, meta[adv]), "\n")
 	}
 	return out, nil
 }
