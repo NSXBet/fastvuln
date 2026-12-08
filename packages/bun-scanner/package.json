@@ -2,7 +2,7 @@
   "name": "fastvuln-bun-scanner",
   "version": "0.0.0",
   "description": "Bun install security scanner backed by the fastvuln offline vulnerability and malware database",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": "./src/index.ts",

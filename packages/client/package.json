@@ -2,7 +2,7 @@
   "name": "fastvuln-client",
   "version": "0.0.0",
   "description": "Typed client for the fastvuln CLI: offline vulnerability and malware checks for package versions and lockfiles",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": "./src/index.ts",
