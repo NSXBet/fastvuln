@@ -27,7 +27,7 @@ commands:
   status    the local database: data age (publisher) and last sync (this machine)
   stats     metrics of past syncs and checks (--since 24h, --json, --events)
   service   install, uninstall or print the background sync (systemd user timer, launchd agent)
-  hook      install, uninstall or print a package manager's native install hook (pnpm)
+  hook      install, uninstall or print a package manager's native install hook (pnpm, poetry)
   version   print the version
 
 exit codes of check and scan:
