@@ -1,10 +1,10 @@
-// Package ocistore is the OCI-registry bundlestore.Backend: a bundle stream is
+// Package oci is the OCI-registry stream.Backend: a bundle stream is
 // one repository tag (GHCR: ghcr.io/<owner>/<name>:current), so a public
 // stream needs no infrastructure and no credentials to read.
 //
 // The tag names an OCI image manifest whose
 //
-//	config   is the bundlestore.Pointer (media type PointerMediaType)
+//	config   is the stream.Pointer (media type PointerMediaType)
 //	layer    is the bundle (media type BundleMediaType), its digest the
 //	         bundle's sha256
 //
@@ -19,7 +19,7 @@
 // keeps two publishers out of it. The registry protocol subset used here is
 // small (blob HEAD/GET/upload, manifest HEAD/GET/PUT, token auth), so it is
 // spoken directly rather than through a client library.
-package ocistore
+package oci
 
 import (
 	"bytes"
@@ -38,7 +38,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
+	"github.com/NSXBet/fastvuln/stream"
 )
 
 // Media types of the stream's manifest.
@@ -68,11 +68,11 @@ type Backend struct {
 	Client *http.Client
 
 	mu    sync.Mutex
-	auth  string                                       // Authorization header value from the last challenge
+	auth  string                                           // Authorization header value from the last challenge
 	sleep func(ctx context.Context, d time.Duration) error // throttle backoff; nil = real timer (tests replace it)
 }
 
-var _ bundlestore.Backend = (*Backend)(nil)
+var _ stream.Backend = (*Backend)(nil)
 
 // Parse reads a reference like "ghcr.io/nsxbet/fastvuln-bundle:current". A
 // registry without a scheme is https; "http://127.0.0.1:5000/x/y:t" is plain
@@ -81,26 +81,26 @@ func Parse(ref string) (*Backend, error) {
 	scheme := "https"
 	if s, rest, ok := strings.Cut(ref, "://"); ok {
 		if s != "http" && s != "https" {
-			return nil, fmt.Errorf("ocistore: %q: scheme must be http or https", ref)
+			return nil, fmt.Errorf("oci: %q: scheme must be http or https", ref)
 		}
 		scheme, ref = s, rest
 	}
 	host, path, ok := strings.Cut(ref, "/")
 	if !ok || host == "" || path == "" {
-		return nil, fmt.Errorf("ocistore: %q: want registry/repository[:tag]", ref)
+		return nil, fmt.Errorf("oci: %q: want registry/repository[:tag]", ref)
 	}
 	tag := "current"
 	if i := strings.LastIndex(path, ":"); i >= 0 {
 		path, tag = path[:i], path[i+1:]
 	}
 	if path == "" || tag == "" || strings.Contains(path, "@") || path != strings.ToLower(path) {
-		return nil, fmt.Errorf("ocistore: %q: want a lowercase repository and a tag", ref)
+		return nil, fmt.Errorf("oci: %q: want a lowercase repository and a tag", ref)
 	}
 	return &Backend{Registry: scheme + "://" + host, Repository: path, Tag: tag}, nil
 }
 
 // New returns a store over one registry stream.
-func New(b *Backend) *bundlestore.Store { return &bundlestore.Store{Backend: b} }
+func New(b *Backend) *stream.Store { return &stream.Store{Backend: b} }
 
 func (b *Backend) String() string {
 	return strings.TrimPrefix(strings.TrimPrefix(b.Registry, "https://"), "http://") + "/" + b.Repository + ":" + b.Tag
@@ -110,19 +110,19 @@ func (b *Backend) url(kind, ref string) string {
 	return b.Registry + "/v2/" + b.Repository + "/" + kind + "/" + ref
 }
 
-// ---- bundlestore.Backend ----
+// ---- stream.Backend ----
 
-// GetPointer implements bundlestore.Backend; the version is the manifest digest.
+// GetPointer implements stream.Backend; the version is the manifest digest.
 func (b *Backend) GetPointer(ctx context.Context, ifNoneMatch string) ([]byte, string, error) {
 	digest, err := b.tagDigest(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	if digest == "" {
-		return nil, "", bundlestore.ErrNoPointer
+		return nil, "", stream.ErrNoPointer
 	}
 	if digest == ifNoneMatch {
-		return nil, "", bundlestore.ErrNotModified
+		return nil, "", stream.ErrNotModified
 	}
 	// By digest, not by tag: the tag may move between the HEAD and this GET,
 	// and the version returned must describe the bytes returned.
@@ -131,7 +131,7 @@ func (b *Backend) GetPointer(ctx context.Context, ifNoneMatch string) ([]byte, s
 		return nil, "", err
 	}
 	if m.Config.MediaType != PointerMediaType {
-		return nil, "", fmt.Errorf("ocistore: %s: config is %q, not a fastvuln pointer", b, m.Config.MediaType)
+		return nil, "", fmt.Errorf("oci: %s: config is %q, not a fastvuln pointer", b, m.Config.MediaType)
 	}
 	body, err := b.getBlob(ctx, m.Config.Digest, 1<<20)
 	if err != nil {
@@ -140,8 +140,8 @@ func (b *Backend) GetPointer(ctx context.Context, ifNoneMatch string) ([]byte, s
 	return body, digest, nil
 }
 
-// PutPointer implements bundlestore.Backend.
-func (b *Backend) PutPointer(ctx context.Context, body []byte, p *bundlestore.Pointer, version string) error {
+// PutPointer implements stream.Backend.
+func (b *Backend) PutPointer(ctx context.Context, body []byte, p *stream.Pointer, version string) error {
 	cfg := descriptor{MediaType: PointerMediaType, Digest: digestOf(body), Size: int64(len(body))}
 	if err := b.pushBlob(ctx, cfg.Digest, body); err != nil {
 		return err
@@ -171,7 +171,7 @@ func (b *Backend) PutPointer(ctx context.Context, body []byte, p *bundlestore.Po
 		return err
 	}
 	if cur != version {
-		return bundlestore.ErrConcurrentPublish
+		return stream.ErrConcurrentPublish
 	}
 	resp, err := b.do(ctx, http.MethodPut, b.url("manifests", b.Tag), http.Header{"Content-Type": {ManifestMediaType}}, mb)
 	if err != nil {
@@ -181,7 +181,7 @@ func (b *Backend) PutPointer(ctx context.Context, body []byte, p *bundlestore.Po
 	return b.expect(resp, "put manifest", http.StatusCreated, http.StatusOK)
 }
 
-// PutBundle implements bundlestore.Backend; the key is the blob digest.
+// PutBundle implements stream.Backend; the key is the blob digest.
 func (b *Backend) PutBundle(ctx context.Context, sha string, bundle []byte) (string, error) {
 	digest := "sha256:" + sha
 	if err := b.pushBlob(ctx, digest, bundle); err != nil {
@@ -190,8 +190,8 @@ func (b *Backend) PutBundle(ctx context.Context, sha string, bundle []byte) (str
 	return digest, nil
 }
 
-// GetBundle implements bundlestore.Backend.
-func (b *Backend) GetBundle(ctx context.Context, p *bundlestore.Pointer) (io.ReadCloser, error) {
+// GetBundle implements stream.Backend.
+func (b *Backend) GetBundle(ctx context.Context, p *stream.Pointer) (io.ReadCloser, error) {
 	resp, err := b.do(ctx, http.MethodGet, b.url("blobs", "sha256:"+p.Sha256), nil, nil)
 	if err != nil {
 		return nil, err
@@ -286,11 +286,11 @@ func (b *Backend) getManifest(ctx context.Context, digest string) (*manifest, er
 		return nil, err
 	}
 	if digestOf(body) != digest {
-		return nil, fmt.Errorf("ocistore: %s: manifest does not match its digest %s", b, digest)
+		return nil, fmt.Errorf("oci: %s: manifest does not match its digest %s", b, digest)
 	}
 	var m manifest
 	if err := json.Unmarshal(body, &m); err != nil {
-		return nil, fmt.Errorf("ocistore: %s: decode manifest: %w", b, err)
+		return nil, fmt.Errorf("oci: %s: decode manifest: %w", b, err)
 	}
 	return &m, nil
 }
@@ -309,7 +309,7 @@ func (b *Backend) getBlob(ctx context.Context, digest string, limit int64) ([]by
 		return nil, err
 	}
 	if digestOf(body) != digest {
-		return nil, fmt.Errorf("ocistore: %s: blob does not match its digest %s", b, digest)
+		return nil, fmt.Errorf("oci: %s: blob does not match its digest %s", b, digest)
 	}
 	return body, nil
 }
@@ -335,7 +335,7 @@ func (b *Backend) pushBlob(ctx context.Context, digest string, body []byte) erro
 	}
 	loc, err := resp.Request.URL.Parse(resp.Header.Get("Location"))
 	if err != nil || resp.Header.Get("Location") == "" {
-		return fmt.Errorf("ocistore: %s: upload session without a usable Location", b)
+		return fmt.Errorf("oci: %s: upload session without a usable Location", b)
 	}
 	q := loc.Query()
 	q.Set("digest", digest)
@@ -430,7 +430,7 @@ func (b *Backend) doAuth(ctx context.Context, method, u string, hdr http.Header,
 		b.mu.Unlock()
 		resp, err := b.client().Do(req)
 		if err != nil {
-			return nil, fmt.Errorf("ocistore: %s %s: %w", method, u, err)
+			return nil, fmt.Errorf("oci: %s %s: %w", method, u, err)
 		}
 		if resp.StatusCode != http.StatusUnauthorized || attempt > 0 {
 			return resp, nil
@@ -452,17 +452,17 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 	switch strings.ToLower(scheme) {
 	case "basic":
 		if b.Username == "" && b.Password == "" {
-			return fmt.Errorf("ocistore: %s: registry wants credentials (set the username and password)", b)
+			return fmt.Errorf("oci: %s: registry wants credentials (set the username and password)", b)
 		}
 		b.setAuth("Basic " + basic(b.Username, b.Password))
 		return nil
 	case "bearer":
 	default:
-		return fmt.Errorf("ocistore: %s: unsupported auth challenge %q", b, challenge)
+		return fmt.Errorf("oci: %s: unsupported auth challenge %q", b, challenge)
 	}
 	realm, err := url.Parse(params["realm"])
 	if err != nil || params["realm"] == "" {
-		return fmt.Errorf("ocistore: %s: bearer challenge without a realm: %q", b, challenge)
+		return fmt.Errorf("oci: %s: bearer challenge without a realm: %q", b, challenge)
 	}
 	q := realm.Query()
 	if s := params["service"]; s != "" {
@@ -481,7 +481,7 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 	}
 	resp, err := b.client().Do(req)
 	if err != nil {
-		return fmt.Errorf("ocistore: token: %w", err)
+		return fmt.Errorf("oci: token: %w", err)
 	}
 	defer drain(resp)
 	if resp.StatusCode != http.StatusOK {
@@ -492,14 +492,14 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 		AccessToken string `json:"access_token"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&tok); err != nil {
-		return fmt.Errorf("ocistore: token: %w", err)
+		return fmt.Errorf("oci: token: %w", err)
 	}
 	t := tok.Token
 	if t == "" {
 		t = tok.AccessToken
 	}
 	if t == "" {
-		return errors.New("ocistore: token response without a token")
+		return errors.New("oci: token response without a token")
 	}
 	b.setAuth("Bearer " + t)
 	return nil
@@ -546,7 +546,7 @@ func parseChallenge(h string) (string, map[string]string) {
 
 func (b *Backend) statusErr(op string, resp *http.Response) error {
 	msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-	return fmt.Errorf("ocistore: %s: %s: %s %s", b, op, resp.Status, strings.TrimSpace(string(msg)))
+	return fmt.Errorf("oci: %s: %s: %s %s", b, op, resp.Status, strings.TrimSpace(string(msg)))
 }
 
 // expect errors, with the registry's message, unless resp's status is one of

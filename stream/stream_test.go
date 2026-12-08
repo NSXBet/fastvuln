@@ -1,4 +1,4 @@
-package bundlestore_test
+package stream_test
 
 import (
 	"bytes"
@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
-	"github.com/NSXBet/fastvuln/internal/bundlestore/backendtest"
 	"github.com/NSXBet/fastvuln/internal/fst"
+	"github.com/NSXBet/fastvuln/stream"
+	"github.com/NSXBet/fastvuln/stream/streamtest"
 )
 
 // memBackend is an in-memory stream with exact conditional semantics.
@@ -36,16 +36,16 @@ func (m *memBackend) GetPointer(_ context.Context, ifNoneMatch string) ([]byte, 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.pointer == nil {
-		return nil, "", bundlestore.ErrNoPointer
+		return nil, "", stream.ErrNoPointer
 	}
 	v := strconv.Itoa(m.version)
 	if ifNoneMatch == v {
-		return nil, "", bundlestore.ErrNotModified
+		return nil, "", stream.ErrNotModified
 	}
 	return append([]byte(nil), m.pointer...), v, nil
 }
 
-func (m *memBackend) PutPointer(_ context.Context, body []byte, _ *bundlestore.Pointer, version string) error {
+func (m *memBackend) PutPointer(_ context.Context, body []byte, _ *stream.Pointer, version string) error {
 	if hook := m.beforePut; hook != nil {
 		m.beforePut = nil
 		hook()
@@ -57,7 +57,7 @@ func (m *memBackend) PutPointer(_ context.Context, body []byte, _ *bundlestore.P
 		cur = strconv.Itoa(m.version)
 	}
 	if cur != version {
-		return bundlestore.ErrConcurrentPublish
+		return stream.ErrConcurrentPublish
 	}
 	m.pointer = append([]byte(nil), body...)
 	m.version++
@@ -73,7 +73,7 @@ func (m *memBackend) PutBundle(_ context.Context, sha string, b []byte) (string,
 	return "bundles/" + sha, nil
 }
 
-func (m *memBackend) GetBundle(_ context.Context, p *bundlestore.Pointer) (io.ReadCloser, error) {
+func (m *memBackend) GetBundle(_ context.Context, p *stream.Pointer) (io.ReadCloser, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	b, ok := m.bundles[p.Sha256]
@@ -91,23 +91,23 @@ func (m *memBackend) setPointerBytes(b []byte) {
 }
 
 func TestConformance(t *testing.T) {
-	backendtest.Run(t, func(*testing.T) bundlestore.Backend { return newMem() })
+	streamtest.Run(t, func(*testing.T) stream.Backend { return newMem() })
 }
 
-var t0 = backendtest.T0
+var t0 = streamtest.T0
 
 func bundle(t *testing.T, pkg string, cursor time.Time) []byte {
-	return backendtest.Bundle(t, pkg, cursor)
+	return streamtest.Bundle(t, pkg, cursor)
 }
 
-func newStore() (*bundlestore.Store, *memBackend) {
+func newStore() (*stream.Store, *memBackend) {
 	m := newMem()
-	return &bundlestore.Store{Backend: m, Now: func() time.Time { return t0.Add(time.Hour) }}, m
+	return &stream.Store{Backend: m, Now: func() time.Time { return t0.Add(time.Hour) }}, m
 }
 
 func TestPublishRefusesInvalidBundle(t *testing.T) {
 	st, m := newStore()
-	if _, err := st.Publish(context.Background(), []byte("not a tar"), bundlestore.PublishOptions{}); err == nil {
+	if _, err := st.Publish(context.Background(), []byte("not a tar"), stream.PublishOptions{}); err == nil {
 		t.Fatal("published garbage")
 	}
 	if len(m.bundles) != 0 || m.pointer != nil {
@@ -118,7 +118,7 @@ func TestPublishRefusesInvalidBundle(t *testing.T) {
 func TestPublishRefusesDroppedShard(t *testing.T) {
 	ctx := context.Background()
 	st, _ := newStore()
-	if _, err := st.Publish(ctx, bundle(t, "a", t0), bundlestore.PublishOptions{}); err != nil {
+	if _, err := st.Publish(ctx, bundle(t, "a", t0), stream.PublishOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	// Pretend the live bundle also carries PyPI.
@@ -127,7 +127,7 @@ func TestPublishRefusesDroppedShard(t *testing.T) {
 	if err := st.PutPointer(ctx, p, version); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.Publish(ctx, bundle(t, "b", t0.Add(time.Hour)), bundlestore.PublishOptions{}); !errors.Is(err, bundlestore.ErrRegression) {
+	if _, err := st.Publish(ctx, bundle(t, "b", t0.Add(time.Hour)), stream.PublishOptions{}); !errors.Is(err, stream.ErrRegression) {
 		t.Fatalf("dropped shard: err = %v, want ErrRegression", err)
 	}
 }
@@ -135,17 +135,17 @@ func TestPublishRefusesDroppedShard(t *testing.T) {
 func TestPublishLosesRaceCleanly(t *testing.T) {
 	ctx := context.Background()
 	st, m := newStore()
-	if _, err := st.Publish(ctx, bundle(t, "a", t0), bundlestore.PublishOptions{}); err != nil {
+	if _, err := st.Publish(ctx, bundle(t, "a", t0), stream.PublishOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	// Another publisher lands between our read of the pointer and our write.
 	other := bundle(t, "other", t0.Add(2*time.Minute))
 	m.beforePut = func() {
-		if _, err := (&bundlestore.Store{Backend: m}).Publish(ctx, other, bundlestore.PublishOptions{}); err != nil {
+		if _, err := (&stream.Store{Backend: m}).Publish(ctx, other, stream.PublishOptions{}); err != nil {
 			t.Errorf("concurrent publish: %v", err)
 		}
 	}
-	if _, err := st.Publish(ctx, bundle(t, "mine", t0.Add(time.Minute)), bundlestore.PublishOptions{}); !errors.Is(err, bundlestore.ErrConcurrentPublish) {
+	if _, err := st.Publish(ctx, bundle(t, "mine", t0.Add(time.Minute)), stream.PublishOptions{}); !errors.Is(err, stream.ErrConcurrentPublish) {
 		t.Fatalf("err = %v, want ErrConcurrentPublish", err)
 	}
 	p, _, _ := st.Current(ctx)
@@ -157,19 +157,19 @@ func TestPublishLosesRaceCleanly(t *testing.T) {
 func TestDownloadDetectsTamperedBundle(t *testing.T) {
 	ctx := context.Background()
 	st, m := newStore()
-	p, err := st.Publish(ctx, bundle(t, "a", t0), bundlestore.PublishOptions{})
+	p, err := st.Publish(ctx, bundle(t, "a", t0), stream.PublishOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	b := append([]byte(nil), m.bundles[p.Sha256]...)
 	b[100] ^= 0xFF
 	m.bundles[p.Sha256] = b
-	if _, _, err := st.Download(ctx); !errors.Is(err, bundlestore.ErrIntegrity) {
+	if _, _, err := st.Download(ctx); !errors.Is(err, stream.ErrIntegrity) {
 		t.Fatalf("err = %v, want ErrIntegrity", err)
 	}
 }
 
-func openEngine(t *testing.T, src *bundlestore.Source) *fst.Engine {
+func openEngine(t *testing.T, src *stream.Source) *fst.Engine {
 	t.Helper()
 	e, err := fst.Open(context.Background(), fst.Config{Shards: []string{"npm"}, RefreshInterval: time.Hour}, src)
 	if err != nil {
@@ -185,13 +185,13 @@ func openEngine(t *testing.T, src *bundlestore.Source) *fst.Engine {
 func TestSourceKeepsServingThroughACorruptBundle(t *testing.T) {
 	ctx := context.Background()
 	st, m := newStore()
-	if _, err := st.Publish(ctx, bundle(t, "second", t0), bundlestore.PublishOptions{}); err != nil {
+	if _, err := st.Publish(ctx, bundle(t, "second", t0), stream.PublishOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	e := openEngine(t, &bundlestore.Source{Store: st})
+	e := openEngine(t, &stream.Source{Store: st})
 	before, _ := e.Snapshot()
 	st.Now = func() time.Time { return t0.Add(9 * time.Hour) }
-	third, err := st.Publish(ctx, bundle(t, "third", t0.Add(2*time.Minute)), bundlestore.PublishOptions{})
+	third, err := st.Publish(ctx, bundle(t, "third", t0.Add(2*time.Minute)), stream.PublishOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,10 +210,10 @@ func TestSourceKeepsServingThroughACorruptBundle(t *testing.T) {
 func TestSourceRetriesABundleThatFailedToLoad(t *testing.T) {
 	ctx := context.Background()
 	st, m := newStore()
-	if _, err := st.Publish(ctx, bundle(t, "first", t0), bundlestore.PublishOptions{}); err != nil {
+	if _, err := st.Publish(ctx, bundle(t, "first", t0), stream.PublishOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	e := openEngine(t, &bundlestore.Source{Store: st})
+	e := openEngine(t, &stream.Source{Store: st})
 
 	// Point at bytes that pass the sha256 check but aren't a bundle (as an
 	// older consumer would see a newer format).
@@ -235,7 +235,7 @@ func TestSourceRetriesABundleThatFailedToLoad(t *testing.T) {
 func TestPointerFormatCompatibility(t *testing.T) {
 	ctx := context.Background()
 	st, m := newStore()
-	if _, err := st.Publish(ctx, bundle(t, "a", t0), bundlestore.PublishOptions{}); err != nil {
+	if _, err := st.Publish(ctx, bundle(t, "a", t0), stream.PublishOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	orig := append([]byte(nil), m.pointer...)

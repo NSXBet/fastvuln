@@ -1,4 +1,4 @@
-package s3store
+package s3
 
 import (
 	"context"
@@ -10,10 +10,10 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
-	"github.com/NSXBet/fastvuln/internal/bundlestore/backendtest"
+	"github.com/NSXBet/fastvuln/stream"
+	"github.com/NSXBet/fastvuln/stream/streamtest"
 )
 
 // The conformance suite against a real S3 API (LocalStack in CI, or AWS): the
@@ -26,7 +26,7 @@ func TestIntegrationRealS3(t *testing.T) {
 		t.Skip("FASTVULN_S3_ENDPOINT not set")
 	}
 	ctx := context.Background()
-	client := s3.New(s3.Options{
+	client := awss3.New(awss3.Options{
 		BaseEndpoint: aws.String(endpoint),
 		Region:       "us-east-1",
 		UsePathStyle: true,
@@ -34,12 +34,12 @@ func TestIntegrationRealS3(t *testing.T) {
 			os.Getenv("FASTVULN_S3_ACCESS_KEY"), os.Getenv("FASTVULN_S3_SECRET_KEY"), ""),
 	})
 	bucket := os.Getenv("FASTVULN_S3_BUCKET")
-	if _, err := client.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &bucket}); err != nil {
+	if _, err := client.CreateBucket(ctx, &awss3.CreateBucketInput{Bucket: &bucket}); err != nil {
 		t.Logf("create bucket (may already exist): %v", err)
 	}
 	run := time.Now().Format("20060102T150405.000000000")
 	var n atomic.Int64
-	backendtest.Run(t, func(*testing.T) bundlestore.Backend {
+	streamtest.Run(t, func(*testing.T) stream.Backend {
 		return &Backend{API: client, Bucket: bucket, Prefix: "it/" + run + "/" + strconv.FormatInt(n.Add(1), 10)}
 	})
 }

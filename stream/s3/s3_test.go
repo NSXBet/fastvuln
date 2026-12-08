@@ -1,4 +1,4 @@
-package s3store
+package s3
 
 import (
 	"bytes"
@@ -11,11 +11,11 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
-	"github.com/NSXBet/fastvuln/internal/bundlestore/backendtest"
+	"github.com/NSXBet/fastvuln/stream"
+	"github.com/NSXBet/fastvuln/stream/streamtest"
 )
 
 // fakeS3 is an in-memory bucket with the conditional semantics the backend
@@ -34,7 +34,7 @@ func etagOf(b []byte) string {
 
 func apiErr(code string) error { return &smithy.GenericAPIError{Code: code, Message: code} }
 
-func (f *fakeS3) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*s3.Options)) (*s3.GetObjectOutput, error) {
+func (f *fakeS3) GetObject(_ context.Context, in *awss3.GetObjectInput, _ ...func(*awss3.Options)) (*awss3.GetObjectOutput, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	b, ok := f.objects[aws.ToString(in.Key)]
@@ -44,10 +44,10 @@ func (f *fakeS3) GetObject(_ context.Context, in *s3.GetObjectInput, _ ...func(*
 	if in.IfNoneMatch != nil && aws.ToString(in.IfNoneMatch) == etagOf(b) {
 		return nil, apiErr("NotModified")
 	}
-	return &s3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(b)), ETag: aws.String(etagOf(b))}, nil
+	return &awss3.GetObjectOutput{Body: io.NopCloser(bytes.NewReader(b)), ETag: aws.String(etagOf(b))}, nil
 }
 
-func (f *fakeS3) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*s3.Options)) (*s3.PutObjectOutput, error) {
+func (f *fakeS3) PutObject(_ context.Context, in *awss3.PutObjectInput, _ ...func(*awss3.Options)) (*awss3.PutObjectOutput, error) {
 	key := aws.ToString(in.Key)
 	body, _ := io.ReadAll(in.Body)
 	f.mu.Lock()
@@ -60,11 +60,11 @@ func (f *fakeS3) PutObject(_ context.Context, in *s3.PutObjectInput, _ ...func(*
 		return nil, apiErr("PreconditionFailed")
 	}
 	f.objects[key] = body
-	return &s3.PutObjectOutput{ETag: aws.String(etagOf(body))}, nil
+	return &awss3.PutObjectOutput{ETag: aws.String(etagOf(body))}, nil
 }
 
 func TestConformance(t *testing.T) {
-	backendtest.Run(t, func(*testing.T) bundlestore.Backend {
+	streamtest.Run(t, func(*testing.T) stream.Backend {
 		return &Backend{API: newFakeS3(), Bucket: "b", Prefix: "fastvuln/v3"}
 	})
 }
@@ -73,8 +73,8 @@ func TestConformance(t *testing.T) {
 func TestLayout(t *testing.T) {
 	f := newFakeS3()
 	st := New(f, "b", "fastvuln/v3")
-	st.Now = func() time.Time { return backendtest.T0 }
-	p, err := st.Publish(context.Background(), backendtest.Bundle(t, "lodash", backendtest.T0), bundlestore.PublishOptions{})
+	st.Now = func() time.Time { return streamtest.T0 }
+	p, err := st.Publish(context.Background(), streamtest.Bundle(t, "lodash", streamtest.T0), stream.PublishOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,11 +6,18 @@ sub-µs, no network on the hot path — built from the complete public
 
 ## What it does
 
-A Go library and CLI that answers:
+A Go SDK and CLI that answer, offline, whether a package version is
+vulnerable or malicious:
 
+```sh
+fastvuln sync                       # download the database (at most once an hour)
+fastvuln check npm lodash 4.17.20   # one version
+fastvuln scan .                     # every lockfile under a directory
 ```
-IsKnownVulnerable(shard, package, version) bool
-```
+
+The same in Go, for a tool that wants it built in (see [Quick start](#quick-start)),
+and as a [Bun install scanner](integrations/bun) that blocks malware and
+vulnerable versions before `bun install` writes them.
 
 - **Version-precise.** Evaluates the queried version against OSV's vulnerable
   *ranges* with a per-ecosystem semver comparator — not just "has this name ever
@@ -51,42 +58,56 @@ row only matters if you're scanning container images. See
 
 ## Quick start
 
+```sh
+go get github.com/NSXBet/fastvuln
+```
+
 ```go
 import (
     "context"
-    "time"
+    "os"
 
-    "github.com/NSXBet/fastvuln/internal/fst"
+    "github.com/NSXBet/fastvuln"
+    "github.com/NSXBet/fastvuln/lockfile"
 )
 
 func main() {
     ctx := context.Background()
-
-    engine, err := fst.Open(ctx, fst.Config{
-        Shards:          []string{"npm"},
-        RefreshInterval: 5 * time.Minute, // background re-fetch + atomic swap
-    }, &fst.FileBundleSource{Path: "/var/cache/fastvuln/bundle.tar.gz"})
+    db, err := fastvuln.Open(fastvuln.Options{}) // ~/.cache/fastvuln
     if err != nil {
         panic(err)
     }
-    defer engine.Close()
+    // One conditional request at most once an hour; the previous database
+    // keeps answering if it fails.
+    _, _ = db.Sync(ctx, fastvuln.SyncOptions{})
 
-    // Check separates "clean" from "can't tell" (VerdictUnknown) — gate on
-    // it, not on the bool IsKnownVulnerable. See docs/fst.md.
-    if engine.Check("npm", "lodash", "4.17.20") != fst.VerdictNotVulnerable {
-        // block the install / fail the check
+    found, err := lockfile.Extract(ctx, ".")
+    if err != nil {
+        panic(err)
     }
+    report, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{})
+    if err != nil {
+        panic(err)
+    }
+    os.Exit(report.ExitCode()) // 0 clean, 1 findings, 2 no answer
 }
 ```
 
-`Open` starts a background goroutine that re-fetches the bundle every
-`RefreshInterval` and atomically swaps the snapshot — readers never block.
-`BundleSource` is the swappable distribution piece: `FileBundleSource` reads a
-local file; the recommended path is to download the bundle out-of-band (CI job,
-sidecar, init container) and point the file source at it.
+The report is the CLI's `--json` output
+([schema](docs/schema/check-output.v1.json)): one result per query, advisories
+that alias each other grouped, malware never hidden behind a vulnerability,
+and how fresh the database is. A runnable version is
+[`examples/embed`](examples/embed/main.go).
 
-> The engine currently lives at `internal/fst/`; an external import surface at
-> `github.com/NSXBet/fastvuln/fst` will land before tagging v1.
+| Package | Use it for | Pulls in |
+|---|---|---|
+| [`fastvuln`](doc.go) | sync a local database, check batches, the report | vellum, mmap |
+| [`vulndb`](vulndb) | the engine alone: `Check`/`Lookup` on a bundle, memory-mapped or refreshed in the background for a long-running service | vellum, mmap |
+| [`lockfile`](lockfile) | lockfiles of a source tree as queries | osv-scalibr extractors |
+| [`localdb`](localdb) | the on-disk database `Sync` maintains | nothing more |
+| [`stream`](stream), [`stream/oci`](stream/oci), [`stream/s3`](stream/s3) | publish and fetch bundle streams | S3: the AWS SDK |
+
+The API is v0 until the first tagged release ([ADR-0014](docs/adr/0014-sdk-layout.md)).
 
 ## How we know it works
 

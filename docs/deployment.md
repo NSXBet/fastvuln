@@ -26,7 +26,7 @@ How bundles are built, published and consumed. The design is recorded in
                       │  conditional GET of current.json per refresh (304 = nothing);
                       │  bundle downloaded only when the pointer changes; sha256 checked
 ┌──────────────────────────────────────────────┐
-│ consumer: fst.Open(…, &bundlestore.Source{…}) │
+│ consumer: vulndb.Open(…, &stream.Source{…})  │
 │  Check() → vulnerable / not_vulnerable / unknown
 │  Snapshot() → Cursors, CheckedAt, VerifiedAt  │
 └──────────────────────────────────────────────┘
@@ -56,13 +56,16 @@ and the concurrency group keeps two publishers apart (ADR-0011).
 ## Consumer checklist
 
 ```go
-// S3 (ADR-0010)
-src := &bundlestore.Source{Store: s3store.New(s3.NewFromConfig(awsCfg), bucket, "fastvuln/v3")}
-// or a public OCI stream (ADR-0011), read anonymously
-be, err := ocistore.Parse("ghcr.io/nsxbet/fastvuln-bundle:current")
-src := &bundlestore.Source{Store: ocistore.New(be)}
+// A long-running service (package vulndb; stream, stream/oci, stream/s3).
+// A CLI or install hook uses fastvuln.DB.Sync and Check instead (README).
 
-engine, err := fst.Open(ctx, fst.Config{Shards: shards, RefreshInterval: time.Minute}, src)
+// S3 (ADR-0010)
+src := &stream.Source{Store: s3.New(awss3.NewFromConfig(awsCfg), bucket, "fastvuln/v3")}
+// or a public OCI stream (ADR-0011), read anonymously
+be, err := oci.Parse("ghcr.io/nsxbet/fastvuln-bundle:current")
+src := &stream.Source{Store: oci.New(be)}
+
+engine, err := vulndb.Open(ctx, vulndb.Config{Ecosystems: ecosystems, RefreshInterval: time.Minute}, src)
 ```
 
 - Gate on `Check`; treat `VerdictUnknown` as a lookup failure (fail closed or
@@ -70,7 +73,7 @@ engine, err := fst.Open(ctx, fst.Config{Shards: shards, RefreshInterval: time.Mi
 - Alert on `now - Snapshot().VerifiedAt` (the publisher's freshness; budget
   ≈ 30 min given the 10-minute cron and its drift) and on
   `now - Snapshot().CheckedAt` (this pod's ability to reach the store).
-- `fst.Open` fails when there is no bundle yet; don't make it block startup if
+- `vulndb.Open` fails when there is no bundle yet; don't make it block startup if
   the caller has another source to fall back to.
 
 ## Infrastructure (outside this repo)
@@ -113,7 +116,7 @@ export FASTVULN_S3_ENDPOINT=http://127.0.0.1:4566 FASTVULN_S3_BUCKET=fastvuln-it
 export FASTVULN_S3_ACCESS_KEY=test FASTVULN_S3_SECRET_KEY=test
 docker run -d -p 5000:5000 registry:3.0.0
 export FASTVULN_OCI_TEST_REGISTRY=http://127.0.0.1:5000
-go test -count=1 -run Integration -v ./internal/s3store/ ./internal/ocistore/ ./cmd/fastvuln/
+go test -count=1 -run Integration -v ./stream/s3/ ./stream/oci/ ./cmd/fastvuln/
 ```
 
 The same tests run in CI (`store-integration` job); the S3 ones pass against

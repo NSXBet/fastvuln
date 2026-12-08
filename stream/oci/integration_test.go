@@ -1,4 +1,4 @@
-package ocistore
+package oci
 
 import (
 	"fmt"
@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
-	"github.com/NSXBet/fastvuln/internal/bundlestore/backendtest"
+	"github.com/NSXBet/fastvuln/stream"
+	"github.com/NSXBet/fastvuln/stream/streamtest"
 )
 
 // The conformance suite against a real registry (registry:3 in CI): the
@@ -23,7 +23,7 @@ func TestIntegrationRealRegistry(t *testing.T) {
 	}
 	run := time.Now().Format("20060102t150405.000000000")
 	n := 0
-	backendtest.Run(t, func(t *testing.T) bundlestore.Backend {
+	streamtest.Run(t, func(t *testing.T) stream.Backend {
 		n++
 		b, err := Parse(fmt.Sprintf("%s/it/%s/s%d:current", strings.TrimSuffix(registry, "/"), run, n))
 		if err != nil {

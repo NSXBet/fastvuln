@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/internal/fst"
+	"github.com/NSXBet/fastvuln/internal/osvbuild"
 	"github.com/NSXBet/fastvuln/internal/pkg/osvhttp"
 	"github.com/NSXBet/fastvuln/osvfetch"
 )
@@ -173,11 +174,11 @@ func runBuildFull(args []string) {
 		writeSummary(summary, *summaryJSON, *summaryMD)
 	}()
 
-	manifest, results, err := buildFromOSV(ctx, *baseURL, shards)
+	manifest, results, err := osvbuild.Build(ctx, *baseURL, shards, nil)
 	if err != nil {
-		var se *shardError
+		var se *osvbuild.ShardError
 		if errors.As(err, &se) {
-			summary.Shards = append(summary.Shards, shardSummary{Name: se.shard, Status: "error", Error: se.err.Error()})
+			summary.Shards = append(summary.Shards, shardSummary{Name: se.Shard, Status: "error", Error: se.Err.Error()})
 		}
 		slog.Error("build failed", "err", err)
 		os.Exit(1)
@@ -217,52 +218,6 @@ func runBuildFull(args []string) {
 			"fst_size_bytes", meta.FSTSizeBytes,
 		)
 	}
-}
-
-// shardError names the shard a build step failed on.
-type shardError struct {
-	shard string
-	err   error
-}
-
-func (e *shardError) Error() string { return e.shard + ": " + e.err.Error() }
-func (e *shardError) Unwrap() error { return e.err }
-
-// buildFromOSV builds one shard per ecosystem from the public OSV dumps.
-func buildFromOSV(ctx context.Context, baseURL string, ecosystems []string) (*fst.Manifest, []*fst.BuildShardResult, error) {
-	fetcher := &osvfetch.HTTPFetcher{BaseURL: baseURL}
-	shards := make([]string, 0, len(ecosystems))
-	results := make([]*fst.BuildShardResult, 0, len(ecosystems))
-	for _, eco := range ecosystems {
-		eco = strings.TrimSpace(eco)
-		// A shard without a version comparator would load fine and answer
-		// "not vulnerable" to every query; refuse to build it.
-		if !fst.SupportedShard(eco) {
-			return nil, nil, &shardError{eco, errors.New("no version comparator for this ecosystem")}
-		}
-		slog.Info("fetching zip", "shard", eco)
-		zipBytes, err := fetcher.FetchAllZip(ctx, eco)
-		if err != nil {
-			return nil, nil, &shardError{eco, fmt.Errorf("fetch: %w", err)}
-		}
-		slog.Info("building shard", "shard", eco, "zip_bytes", len(zipBytes))
-		result, err := fst.BuildShardFromZip(eco, zipBytes)
-		if err != nil {
-			return nil, nil, &shardError{eco, fmt.Errorf("build: %w", err)}
-		}
-		shards = append(shards, eco)
-		results = append(results, result)
-		slog.Info("shard built", "shard", eco)
-	}
-	manifest := &fst.Manifest{BuiltAt: time.Now(), Source: "osv", Shards: shards}
-	// Resume the modified feed from the newest record actually in each dump,
-	// not from "now": anything OSV changed between exporting all.zip and this
-	// run finishing is newer than that, so the next delta picks it up instead
-	// of skipping it until the next full build.
-	for _, r := range results {
-		manifest.SetCursor(r.Shard, r.Cursor)
-	}
-	return manifest, results, nil
 }
 
 func runApplyDelta(args []string) {

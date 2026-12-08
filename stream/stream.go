@@ -1,4 +1,4 @@
-// Package bundlestore publishes fastvuln bundles and serves them to engines,
+// Package stream publishes fastvuln bundles and serves them to engines,
 // over any Backend that can hold two kinds of object:
 //
 //	bundles   immutable, content-addressed by sha256; never overwritten
@@ -14,9 +14,9 @@
 // silently overwrite each other: the loser gets ErrConcurrentPublish and its
 // run fails. How strong that guarantee is depends on the backend: S3 makes it
 // atomic (If-Match); an OCI registry has no conditional write, so it is
-// checked just before the write (see ocistore) and the workflows' shared
+// checked just before the write (see stream/oci) and the workflows' shared
 // concurrency group carries the rest.
-package bundlestore
+package stream
 
 import (
 	"bytes"
@@ -63,20 +63,20 @@ type Pointer struct {
 var (
 	// ErrNoPointer: nothing has been published to this stream yet. The message
 	// keeps "no current.json": the build-full workflow matches on it.
-	ErrNoPointer = errors.New("bundlestore: nothing published yet (no current.json)")
+	ErrNoPointer = errors.New("stream: nothing published yet (no current.json)")
 	// ErrNotModified: a backend's answer to GetPointer when the pointer is
 	// still the version the caller named.
-	ErrNotModified = errors.New("bundlestore: pointer not modified")
+	ErrNotModified = errors.New("stream: pointer not modified")
 	// ErrRegression: the bundle would move a shard's cursor backwards or drop
 	// a shard. Publishing it would un-learn advisories the live bundle has.
-	ErrRegression = errors.New("bundlestore: bundle is older than, or drops shards of, the live one")
+	ErrRegression = errors.New("stream: bundle is older than, or drops shards of, the live one")
 	// ErrConcurrentPublish: the pointer changed between read and write.
-	ErrConcurrentPublish = errors.New("bundlestore: current.json changed concurrently")
+	ErrConcurrentPublish = errors.New("stream: current.json changed concurrently")
 	// ErrIntegrity: the downloaded bundle doesn't match its pointer.
-	ErrIntegrity = errors.New("bundlestore: bundle does not match current.json")
+	ErrIntegrity = errors.New("stream: bundle does not match current.json")
 )
 
-// Backend holds one bundle stream. Implementations: s3store, ocistore.
+// Backend holds one bundle stream. Implementations: stream/oci (GHCR or any OCI registry) and stream/s3.
 type Backend interface {
 	// GetPointer returns the pointer's bytes and an opaque version. When
 	// ifNoneMatch is non-empty and still the current version it returns
@@ -190,7 +190,7 @@ type PublishOptions struct {
 func (s *Store) Publish(ctx context.Context, bundle []byte, opts PublishOptions) (*Pointer, error) {
 	manifest, _, err := fst.UnpackBundle(bytes.NewReader(bundle))
 	if err != nil {
-		return nil, fmt.Errorf("bundlestore: refusing to publish a bundle that does not unpack: %w", err)
+		return nil, fmt.Errorf("stream: refusing to publish a bundle that does not unpack: %w", err)
 	}
 	cur, version, err := s.Current(ctx)
 	if err != nil && !errors.Is(err, ErrNoPointer) {

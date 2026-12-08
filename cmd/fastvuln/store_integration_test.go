@@ -12,17 +12,17 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
+	"github.com/NSXBet/fastvuln"
 	"github.com/NSXBet/fastvuln/internal/fst"
-	"github.com/NSXBet/fastvuln/internal/localdb"
-	"github.com/NSXBet/fastvuln/internal/s3store"
+	"github.com/NSXBet/fastvuln/stream"
+	"github.com/NSXBet/fastvuln/stream/s3"
 )
 
 // The workflows' exact command sequence against a real S3 API (LocalStack in
 // CI): build-full → publish; fetch → apply-delta → publish; a no-op run →
-// verified; drift; and an engine reading it all through bundlestore.Source.
+// verified; drift; and an engine reading it all through stream.Source.
 // Runs only when FASTVULN_S3_ENDPOINT is set (credentials via the usual AWS_*
 // variables).
 func TestIntegrationS3Pipeline(t *testing.T) {
@@ -38,7 +38,7 @@ func TestIntegrationS3Pipeline(t *testing.T) {
 	empty := ""
 	sf := storeFlags{oci: &empty, ociSource: &empty, bucket: &bucket, prefix: &prefix, endpoint: &endpoint, region: aws.String("us-east-1")}
 	st := sf.store(ctx)
-	if _, err := st.Backend.(*s3store.Backend).API.(*s3.Client).CreateBucket(ctx, &s3.CreateBucketInput{Bucket: &bucket}); err != nil {
+	if _, err := st.Backend.(*s3.Backend).API.(*awss3.Client).CreateBucket(ctx, &awss3.CreateBucketInput{Bucket: &bucket}); err != nil {
 		t.Logf("create bucket (may exist): %v", err)
 	}
 	pipeline(t, st)
@@ -58,7 +58,7 @@ func TestIntegrationOCIPipeline(t *testing.T) {
 	pipeline(t, sf.store(context.Background()))
 }
 
-func pipeline(t *testing.T, st *bundlestore.Store) {
+func pipeline(t *testing.T, st *stream.Store) {
 	ctx := context.Background()
 
 	osv := &fakeOSV{
@@ -76,7 +76,7 @@ func pipeline(t *testing.T, st *bundlestore.Store) {
 	runPublish([]string{"--in=" + path("full.tar")})
 
 	// consumer comes up on the published bundle
-	src := &bundlestore.Source{Store: st}
+	src := &stream.Source{Store: st}
 	e, err := fst.Open(ctx, fst.Config{Shards: []string{"npm"}, RefreshInterval: time.Hour}, src)
 	if err != nil {
 		t.Fatal(err)
@@ -100,17 +100,17 @@ func pipeline(t *testing.T, st *bundlestore.Store) {
 	before, _ := e.Snapshot()
 
 	// A developer machine: sync into a local database and query it mapped.
-	db, err := localdb.Open(t.TempDir(), "osv")
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, _, err := syncStream(ctx, db, st, syncOptions{}); err != nil || out != syncInstalled {
-		t.Fatalf("sync: %v %v", out, err)
+	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, MinInterval: -1}); err != nil || res.Outcome != fastvuln.SyncInstalled {
+		t.Fatalf("sync: %+v %v", res, err)
 	}
-	if out, _, err := syncStream(ctx, db, st, syncOptions{}); err != nil || out != syncUnchanged {
-		t.Fatalf("second sync: %v %v (want a conditional read that finds no change)", out, err)
+	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, MinInterval: -1}); err != nil || res.Outcome != fastvuln.SyncUnchanged {
+		t.Fatalf("second sync: %+v %v (want a conditional read that finds no change)", res, err)
 	}
-	local, _, err := db.Engine(nil, nil)
+	local, err := db.Engine()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func pipeline(t *testing.T, st *bundlestore.Store) {
 
 	// an old artifact cannot be published over the live chain
 	b, _ := os.ReadFile(path("full.tar"))
-	if _, err := st.Publish(ctx, b, bundlestore.PublishOptions{}); err == nil || !strings.Contains(err.Error(), "older") {
+	if _, err := st.Publish(ctx, b, stream.PublishOptions{}); err == nil || !strings.Contains(err.Error(), "older") {
 		t.Fatalf("stale publish: err = %v, want a regression refusal", err)
 	}
 	// A bundle with a newer cursor that lost most of the live index (a full

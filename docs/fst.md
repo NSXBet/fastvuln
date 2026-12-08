@@ -1,7 +1,7 @@
 # fastvuln — the FST engine
 
 > fastvuln's engine answers the version-precise question
-> **`IsKnownVulnerable(shard, package, version)`** deterministically — zero
+> **`Check(ecosystem, package, version)`** deterministically — zero
 > false positives, zero false negatives within the snapshot cursor — from a
 > per-shard [vellum](https://github.com/blevesearch/vellum) FST that maps a
 > package name to its packed list of vulnerable version ranges. Why an FST and
@@ -22,41 +22,45 @@ import (
     "context"
     "time"
 
-    "github.com/NSXBet/fastvuln/internal/fst"
+    "github.com/NSXBet/fastvuln/vulndb"
 )
 
-engine, err := fst.Open(ctx, fst.Config{
-    Shards:          []string{"npm"},
+engine, err := vulndb.Open(ctx, vulndb.Config{
+    Ecosystems:      []string{"npm"},
     RefreshInterval: 5 * time.Minute,
-}, &fst.FileBundleSource{Path: "/var/cache/fastvuln/bundle.tar.gz"})
+}, &vulndb.FileSource{Path: "/var/cache/fastvuln/bundle.tar.gz"})
 if err != nil {
     panic(err)
 }
 defer engine.Close()
 
 switch engine.Check("npm", "lodash", "4.17.20") {
-case fst.VerdictVulnerable:
+case vulndb.VerdictVulnerable:
     // block
-case fst.VerdictNotVulnerable:
+case vulndb.VerdictNotVulnerable:
     // allow
-case fst.VerdictUnknown:
+case vulndb.VerdictUnknown:
     // the engine can't answer — fail closed or fall back to another source
 }
 ```
 
-**Gate on `Check`, not `IsKnownVulnerable`.** `IsKnownVulnerable` returns
-`false` both for "no advisory covers this version" and for "can't tell": no
-snapshot loaded, shard not loaded, a version string the ecosystem's comparator
-can't parse, or a stored range bound it can't evaluate. `Check` separates those
-as `VerdictUnknown`. `Snapshot()` reports each shard's cursor and when the
+**Treat `VerdictUnknown` as "can't tell", never as clean.** It covers no
+snapshot loaded, ecosystem not loaded, a version string the ecosystem's
+comparator can't parse, and a stored range bound it can't evaluate.
+`Lookup` returns the same verdict plus every advisory covering the version,
+with its kind (vulnerability or malware), severity and aliases. `Snapshot()` reports each shard's cursor and when the
 snapshot was last swapped in, so a caller can refuse verdicts older than its
 freshness budget.
 
 `Open` starts a background goroutine that re-fetches the bundle every
 `RefreshInterval` and atomically swaps the snapshot; readers never block. The
-`BundleSource` is the swappable distribution piece — `FileBundleSource` reads a
-local file today; the recommended path is to download the bundle out-of-band (a
-CI job, sidecar, or init container) and point the file source at it.
+`Source` is the swappable distribution piece: `FileSource` reads a local
+file, and `stream.Source` follows a published bundle stream (GHCR or S3, see
+[deployment.md](deployment.md)) with one conditional request per refresh. A
+CLI or an install hook wants the local database instead: `fastvuln.DB`
+(`Sync`, `Check`) or `vulndb.OpenDir`, memory-mapped.
+
+The engine itself lives in `internal/fst`; `vulndb` is its public surface.
 
 ## Build & ship
 

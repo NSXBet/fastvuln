@@ -13,12 +13,12 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
-	"github.com/aws/aws-sdk-go-v2/service/s3"
+	awss3 "github.com/aws/aws-sdk-go-v2/service/s3"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
 	"github.com/NSXBet/fastvuln/internal/fst"
-	"github.com/NSXBet/fastvuln/internal/ocistore"
-	"github.com/NSXBet/fastvuln/internal/s3store"
+	"github.com/NSXBet/fastvuln/stream"
+	"github.com/NSXBet/fastvuln/stream/oci"
+	"github.com/NSXBet/fastvuln/stream/s3"
 )
 
 // storeFlags are shared by publish / fetch / verified. The stream is an OCI
@@ -50,15 +50,15 @@ func envOr(k, def string) string {
 // $FASTVULN_OCI_USERNAME / $FASTVULN_OCI_PASSWORD, or anonymously. An S3
 // stream uses the default AWS credential chain: OIDC-assumed role in GitHub
 // Actions, IRSA in the cluster, env/profile locally.
-func (f storeFlags) store(ctx context.Context) *bundlestore.Store {
+func (f storeFlags) store(ctx context.Context) *stream.Store {
 	if *f.oci != "" {
-		b, err := ocistore.Parse(*f.oci)
+		b, err := oci.Parse(*f.oci)
 		if err != nil {
 			fail("%v", err)
 		}
 		b.Username, b.Password = os.Getenv("FASTVULN_OCI_USERNAME"), os.Getenv("FASTVULN_OCI_PASSWORD")
 		b.Source = *f.ociSource
-		return ocistore.New(b)
+		return oci.New(b)
 	}
 	if *f.bucket == "" {
 		fail("set --oci (or $FASTVULN_OCI_REPO) or --bucket (or $FASTVULN_S3_BUCKET)")
@@ -67,13 +67,13 @@ func (f storeFlags) store(ctx context.Context) *bundlestore.Store {
 	if err != nil {
 		fail("aws config: %v", err)
 	}
-	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
+	client := awss3.NewFromConfig(cfg, func(o *awss3.Options) {
 		if *f.endpoint != "" {
 			o.BaseEndpoint = aws.String(*f.endpoint)
 			o.UsePathStyle = true
 		}
 	})
-	return s3store.New(client, *f.bucket, *f.prefix)
+	return s3.New(client, *f.bucket, *f.prefix)
 }
 
 func fail(format string, args ...any) {
@@ -81,7 +81,7 @@ func fail(format string, args ...any) {
 	os.Exit(1)
 }
 
-func printPointer(p *bundlestore.Pointer) {
+func printPointer(p *stream.Pointer) {
 	b, _ := json.MarshalIndent(p, "", "  ")
 	fmt.Println(string(b))
 }
@@ -114,7 +114,7 @@ func runPublish(args []string) {
 			fail("publish: %v", err)
 		}
 	}
-	p, err := st.Publish(ctx, b, bundlestore.PublishOptions{Force: *force})
+	p, err := st.Publish(ctx, b, stream.PublishOptions{Force: *force})
 	if err != nil {
 		fail("publish: %v", err)
 	}
@@ -167,12 +167,12 @@ func runVerified(args []string) {
 // shard. No live bundle (first publish) or an unreadable one (older format)
 // passes: there is nothing trustworthy to compare with, and the cursor and
 // shard checks in Publish still apply.
-func checkShrinkAgainstLive(ctx context.Context, st *bundlestore.Store, candidate []byte, maxShrink float64) error {
+func checkShrinkAgainstLive(ctx context.Context, st *stream.Store, candidate []byte, maxShrink float64) error {
 	if maxShrink >= 1 {
 		return nil
 	}
 	_, live, err := st.Download(ctx)
-	if errors.Is(err, bundlestore.ErrNoPointer) {
+	if errors.Is(err, stream.ErrNoPointer) {
 		return nil
 	}
 	if err != nil {

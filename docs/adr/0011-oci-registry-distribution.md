@@ -31,12 +31,12 @@ tag current → OCI image manifest
                 layer   application/vnd.nsxbet.fastvuln.bundle.v1.tar     the bundle; digest = its sha256
 ```
 
-- **One store, two backends.** `internal/bundlestore` holds the pointer, the
+- **One store, two backends.** `stream` holds the pointer, the
   publish rules (bundle must unpack, no cursor regression, no dropped shard,
   shrink check in the CLI), `Verified`, `Download` and the engine's `Source`.
-  `internal/s3store` and `internal/ocistore` implement its `Backend`
+  `stream/s3` and `stream/oci` implement its `Backend`
   interface, and both pass the same conformance suite
-  (`internal/bundlestore/backendtest`) against fakes in `make test` and
+  (`stream/streamtest`) against fakes in `make test` and
   against LocalStack and a real `registry:3` in CI.
 - **Pointer version = manifest digest.** A consumer refresh is one `HEAD` of
   the tag (the registry's `Docker-Content-Digest`); equal digest means "not
@@ -53,7 +53,7 @@ tag current → OCI image manifest
   push authenticates with `GITHUB_TOKEN` (`packages: write`); a public
   package is read anonymously.
 - **No client library.** The registry API subset is small (blob
-  HEAD/GET/upload, manifest HEAD/GET/PUT, bearer-token auth), so `ocistore`
+  HEAD/GET/upload, manifest HEAD/GET/PUT, bearer-token auth), so `stream/oci`
   speaks it over `net/http`: no new module dependency in a binary that
   consumers run.
 
@@ -88,7 +88,7 @@ stream (tag or repository) instead.
 ## Consequences
 
 - A public consumer needs only the image reference:
-  `ocistore.Parse("ghcr.io/nsxbet/fastvuln-bundle:current")`.
+  `oci.Parse("ghcr.io/nsxbet/fastvuln-bundle:current")`.
 - GHCR creates the package private on first push. Make it public in the
   package settings once the repository is public; the manifest's
   `org.opencontainers.image.source` annotation links it to the repository.
@@ -107,7 +107,7 @@ stream (tag or repository) instead.
   (ADR-0013). Many pods behind one NAT polling every minute should
   authenticate, or use the S3 stream — which is why ADR-0010 stays the choice
   for an internal consumer with its own infrastructure. A second stream on
-  another registry or a public bucket, behind the same `bundlestore`, is the
+  another registry or a public bucket, behind the same `stream`, is the
   fallback if volume ever requires it.
 - Bundle authenticity rests on who can push the package (the repository's
   workflows). A signature checked by consumers (e.g. cosign on the manifest)

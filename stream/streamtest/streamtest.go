@@ -1,7 +1,7 @@
-// Package backendtest is the conformance suite every bundlestore.Backend must
+// Package streamtest is the conformance suite every stream.Backend must
 // pass: the conditional-read and conditional-write semantics the store relies
 // on, and the publish → refresh → verified cycle an engine sees through it.
-package backendtest
+package streamtest
 
 import (
 	"bytes"
@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
 	"github.com/NSXBet/fastvuln/internal/fst"
+	"github.com/NSXBet/fastvuln/stream"
 )
 
 // T0 is the base cursor of the bundles the suite publishes.
@@ -36,20 +36,20 @@ func Bundle(t testing.TB, pkg string, cursor time.Time) []byte {
 }
 
 // Run runs the suite. newBackend must return an empty stream each call.
-func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
-	clock := func(st *bundlestore.Store, at time.Time) { st.Now = func() time.Time { return at } }
-	newStore := func(t *testing.T) *bundlestore.Store {
-		st := &bundlestore.Store{Backend: newBackend(t)}
+func Run(t *testing.T, newBackend func(t *testing.T) stream.Backend) {
+	clock := func(st *stream.Store, at time.Time) { st.Now = func() time.Time { return at } }
+	newStore := func(t *testing.T) *stream.Store {
+		st := &stream.Store{Backend: newBackend(t)}
 		clock(st, T0.Add(time.Hour))
 		return st
 	}
 
 	t.Run("empty stream", func(t *testing.T) {
 		st := newStore(t)
-		if _, _, err := st.Current(context.Background()); !errors.Is(err, bundlestore.ErrNoPointer) {
+		if _, _, err := st.Current(context.Background()); !errors.Is(err, stream.ErrNoPointer) {
 			t.Fatalf("err = %v, want ErrNoPointer", err)
 		}
-		if _, _, err := st.Backend.GetPointer(context.Background(), "some-version"); !errors.Is(err, bundlestore.ErrNoPointer) {
+		if _, _, err := st.Backend.GetPointer(context.Background(), "some-version"); !errors.Is(err, stream.ErrNoPointer) {
 			t.Fatalf("conditional read of an empty stream: err = %v, want ErrNoPointer", err)
 		}
 	})
@@ -58,7 +58,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 		ctx := context.Background()
 		st := newStore(t)
 		b := Bundle(t, "lodash", T0)
-		p, err := st.Publish(ctx, b, bundlestore.PublishOptions{})
+		p, err := st.Publish(ctx, b, stream.PublishOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -70,7 +70,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 			t.Fatalf("Download = %+v, %d bytes, %v", got, len(body), err)
 		}
 		// Identical bytes again: the content-addressed write must be accepted.
-		if _, err := st.Publish(ctx, b, bundlestore.PublishOptions{}); err != nil {
+		if _, err := st.Publish(ctx, b, stream.PublishOptions{}); err != nil {
 			t.Fatalf("idempotent republish: %v", err)
 		}
 	})
@@ -78,14 +78,14 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 	t.Run("conditional read", func(t *testing.T) {
 		ctx := context.Background()
 		st := newStore(t)
-		if _, err := st.Publish(ctx, Bundle(t, "a", T0), bundlestore.PublishOptions{}); err != nil {
+		if _, err := st.Publish(ctx, Bundle(t, "a", T0), stream.PublishOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		_, version, err := st.Current(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.Backend.GetPointer(ctx, version); !errors.Is(err, bundlestore.ErrNotModified) {
+		if _, _, err := st.Backend.GetPointer(ctx, version); !errors.Is(err, stream.ErrNotModified) {
 			t.Fatalf("read with the current version: err = %v, want ErrNotModified", err)
 		}
 		if _, _, err := st.Backend.GetPointer(ctx, "stale-version"); err != nil {
@@ -96,21 +96,21 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 	t.Run("conditional write", func(t *testing.T) {
 		ctx := context.Background()
 		st := newStore(t)
-		if _, err := st.Publish(ctx, Bundle(t, "a", T0), bundlestore.PublishOptions{}); err != nil {
+		if _, err := st.Publish(ctx, Bundle(t, "a", T0), stream.PublishOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		cur, version, err := st.Current(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := st.PutPointer(ctx, cur, ""); !errors.Is(err, bundlestore.ErrConcurrentPublish) {
+		if err := st.PutPointer(ctx, cur, ""); !errors.Is(err, stream.ErrConcurrentPublish) {
 			t.Fatalf("create over an existing pointer: err = %v, want ErrConcurrentPublish", err)
 		}
 		clock(st, T0.Add(2*time.Hour))
 		if _, err := st.Verified(ctx, cur.Sha256); err != nil {
 			t.Fatal(err)
 		}
-		if err := st.PutPointer(ctx, cur, version); !errors.Is(err, bundlestore.ErrConcurrentPublish) {
+		if err := st.PutPointer(ctx, cur, version); !errors.Is(err, stream.ErrConcurrentPublish) {
 			t.Fatalf("write on a stale version: err = %v, want ErrConcurrentPublish", err)
 		}
 	})
@@ -118,13 +118,13 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 	t.Run("regression refused", func(t *testing.T) {
 		ctx := context.Background()
 		st := newStore(t)
-		if _, err := st.Publish(ctx, Bundle(t, "a", T0.Add(time.Minute)), bundlestore.PublishOptions{}); err != nil {
+		if _, err := st.Publish(ctx, Bundle(t, "a", T0.Add(time.Minute)), stream.PublishOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := st.Publish(ctx, Bundle(t, "b", T0), bundlestore.PublishOptions{}); !errors.Is(err, bundlestore.ErrRegression) {
+		if _, err := st.Publish(ctx, Bundle(t, "b", T0), stream.PublishOptions{}); !errors.Is(err, stream.ErrRegression) {
 			t.Fatalf("older cursor: err = %v, want ErrRegression", err)
 		}
-		if _, err := st.Publish(ctx, Bundle(t, "b", T0), bundlestore.PublishOptions{Force: true}); err != nil {
+		if _, err := st.Publish(ctx, Bundle(t, "b", T0), stream.PublishOptions{Force: true}); err != nil {
 			t.Fatalf("forced rollback: %v", err)
 		}
 	})
@@ -132,7 +132,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 	t.Run("verified moves only verified_at", func(t *testing.T) {
 		ctx := context.Background()
 		st := newStore(t)
-		p, err := st.Publish(ctx, Bundle(t, "a", T0), bundlestore.PublishOptions{})
+		p, err := st.Publish(ctx, Bundle(t, "a", T0), stream.PublishOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +148,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 		if got.Sha256 != p.Sha256 || got.Key != p.Key || !got.PublishedAt.Equal(p.PublishedAt) || !got.VerifiedAt.Equal(T0.Add(5*time.Hour)) || !v.VerifiedAt.Equal(got.VerifiedAt) {
 			t.Fatalf("after Verified: %+v", got)
 		}
-		if _, err := st.Verified(ctx, "some-other-sha"); !errors.Is(err, bundlestore.ErrConcurrentPublish) {
+		if _, err := st.Verified(ctx, "some-other-sha"); !errors.Is(err, stream.ErrConcurrentPublish) {
 			t.Fatalf("stale run vouching: err = %v, want ErrConcurrentPublish", err)
 		}
 	})
@@ -157,7 +157,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 		ctx := context.Background()
 		st := newStore(t)
 		st.VerifyEvery = time.Hour
-		p, err := st.Publish(ctx, Bundle(t, "a", T0), bundlestore.PublishOptions{})
+		p, err := st.Publish(ctx, Bundle(t, "a", T0), stream.PublishOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -178,7 +178,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 			t.Fatalf("renewed within VerifyEvery: version %s -> %s, verified_at %v", v0, v1, got.VerifiedAt)
 		}
 		// A run that started from another bundle is still refused.
-		if _, err := st.Verified(ctx, "some-other-sha"); !errors.Is(err, bundlestore.ErrConcurrentPublish) {
+		if _, err := st.Verified(ctx, "some-other-sha"); !errors.Is(err, stream.ErrConcurrentPublish) {
 			t.Fatalf("stale run vouching: err = %v", err)
 		}
 		clock(st, p.VerifiedAt.Add(61*time.Minute))
@@ -194,11 +194,11 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 	t.Run("engine refresh", func(t *testing.T) {
 		ctx := context.Background()
 		st := newStore(t)
-		p1, err := st.Publish(ctx, Bundle(t, "first", T0), bundlestore.PublishOptions{})
+		p1, err := st.Publish(ctx, Bundle(t, "first", T0), stream.PublishOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		e, err := fst.Open(ctx, fst.Config{Shards: []string{"npm"}, RefreshInterval: time.Hour}, &bundlestore.Source{Store: st})
+		e, err := fst.Open(ctx, fst.Config{Shards: []string{"npm"}, RefreshInterval: time.Hour}, &stream.Source{Store: st})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -227,7 +227,7 @@ func Run(t *testing.T, newBackend func(t *testing.T) bundlestore.Backend) {
 			t.Fatalf("no-op run: VerifiedAt %v (want %v), LoadedAt %v → %v (want same)", after.VerifiedAt, T0.Add(3*time.Hour), info.LoadedAt, after.LoadedAt)
 		}
 
-		if _, err := st.Publish(ctx, Bundle(t, "second", T0.Add(time.Minute)), bundlestore.PublishOptions{}); err != nil {
+		if _, err := st.Publish(ctx, Bundle(t, "second", T0.Add(time.Minute)), stream.PublishOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := e.Refresh(ctx); err != nil {

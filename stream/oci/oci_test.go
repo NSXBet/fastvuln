@@ -1,4 +1,4 @@
-package ocistore
+package oci
 
 import (
 	"context"
@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/NSXBet/fastvuln/internal/bundlestore"
-	"github.com/NSXBet/fastvuln/internal/bundlestore/backendtest"
+	"github.com/NSXBet/fastvuln/stream"
+	"github.com/NSXBet/fastvuln/stream/streamtest"
 )
 
 // fakeRegistry speaks the subset of the OCI distribution API the backend uses,
@@ -168,7 +168,7 @@ func (r *fakeRegistry) backend(repo string) *Backend {
 func TestConformance(t *testing.T) {
 	r := newFakeRegistry(t)
 	n := 0
-	backendtest.Run(t, func(*testing.T) bundlestore.Backend {
+	streamtest.Run(t, func(*testing.T) stream.Backend {
 		n++
 		return r.backend(fmt.Sprintf("nsxbet/stream%d", n))
 	})
@@ -178,7 +178,7 @@ func TestConformanceWithoutDigestOnHead(t *testing.T) {
 	r := newFakeRegistry(t)
 	r.noHeadDigest = true
 	n := 0
-	backendtest.Run(t, func(*testing.T) bundlestore.Backend {
+	streamtest.Run(t, func(*testing.T) stream.Backend {
 		n++
 		return r.backend(fmt.Sprintf("nsxbet/stream%d", n))
 	})
@@ -190,8 +190,8 @@ func TestAnonymousConsumer(t *testing.T) {
 	ctx := context.Background()
 	r := newFakeRegistry(t)
 	pub := New(r.backend("nsxbet/fastvuln-bundle"))
-	b := backendtest.Bundle(t, "lodash", backendtest.T0)
-	p, err := pub.Publish(ctx, b, bundlestore.PublishOptions{})
+	b := streamtest.Bundle(t, "lodash", streamtest.T0)
+	p, err := pub.Publish(ctx, b, stream.PublishOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestVerifiedDoesNotReuploadTheBundle(t *testing.T) {
 	ctx := context.Background()
 	r := newFakeRegistry(t)
 	st := New(r.backend("nsxbet/fastvuln-bundle"))
-	p, err := st.Publish(ctx, backendtest.Bundle(t, "lodash", backendtest.T0), bundlestore.PublishOptions{})
+	p, err := st.Publish(ctx, streamtest.Bundle(t, "lodash", streamtest.T0), stream.PublishOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestManifestShape(t *testing.T) {
 	r := newFakeRegistry(t)
 	be := r.backend("nsxbet/fastvuln-bundle")
 	be.Source = "https://github.com/NSXBet/fastvuln"
-	p, err := New(be).Publish(ctx, backendtest.Bundle(t, "lodash", backendtest.T0), bundlestore.PublishOptions{})
+	p, err := New(be).Publish(ctx, streamtest.Bundle(t, "lodash", streamtest.T0), stream.PublishOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,8 +263,8 @@ func TestPushWithoutCredentialsFails(t *testing.T) {
 	r := newFakeRegistry(t)
 	be := r.backend("nsxbet/fastvuln-bundle")
 	be.Username, be.Password = "", ""
-	_, err := New(be).Publish(context.Background(), backendtest.Bundle(t, "lodash", backendtest.T0), bundlestore.PublishOptions{})
-	if err == nil || errors.Is(err, bundlestore.ErrConcurrentPublish) {
+	_, err := New(be).Publish(context.Background(), streamtest.Bundle(t, "lodash", streamtest.T0), stream.PublishOptions{})
+	if err == nil || errors.Is(err, stream.ErrConcurrentPublish) {
 		t.Fatalf("err = %v, want an auth failure", err)
 	}
 }

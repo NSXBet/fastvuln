@@ -61,7 +61,7 @@ jobs:
           docker run -d --name registry -p 5000:5000 registry:3.0.0
           for _ in $(seq 1 30); do curl -sf http://127.0.0.1:5000/v2/ && exit 0; sleep 1; done
           docker logs registry; exit 1
-      - run: go test -count=1 -run Integration -v ./internal/s3store/ ./internal/ocistore/ ./cmd/fastvuln/
+      - run: go test -count=1 -run Integration -v ./stream/s3/ ./stream/oci/ ./cmd/fastvuln/
 
   bench:
     runs-on: self-hosted-amd64

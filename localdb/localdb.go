@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/internal/fst"
+	"github.com/NSXBet/fastvuln/vulndb"
 )
 
 // StateFormatVersion is bumped when State changes incompatibly.
@@ -230,8 +231,8 @@ func (d *DB) Update(fn func(*State)) (*State, error) {
 }
 
 // Engine opens the live database for lookups (memory-mapped, no refresh).
-// shards empty loads every shard. Close the engine when done.
-func (d *DB) Engine(shards []string, logger *slog.Logger) (*fst.Engine, *State, error) {
+// ecosystems empty maps every ecosystem. Close the engine when done.
+func (d *DB) Engine(ecosystems []string, logger *slog.Logger) (*vulndb.Engine, *State, error) {
 	dir, err := d.current()
 	if err != nil {
 		return nil, nil, err
@@ -240,7 +241,7 @@ func (d *DB) Engine(shards []string, logger *slog.Logger) (*fst.Engine, *State, 
 	if err != nil {
 		return nil, nil, err
 	}
-	e, err := fst.OpenDir(dir, shards, logger)
+	e, err := vulndb.OpenDir(dir, vulndb.DirOptions{Ecosystems: ecosystems, Logger: logger})
 	if err != nil {
 		return nil, nil, err
 	}

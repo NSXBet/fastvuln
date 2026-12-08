@@ -107,10 +107,10 @@ lsm-bench: ## Bench secondary LSM structure candidates; writes bench/LSM-SECONDA
 	@echo
 	@echo "Wrote bench/LSM-SECONDARY.md and bench/lsm-secondary.json"
 
-# ---------- FST consumer example ----------
-.PHONY: run-fst-consumer
-run-fst-consumer: ## Run the FST consumer example (needs GITHUB_TOKEN or BUNDLE_PATH)
-	GITHUB_TOKEN=$$(gh auth token 2>/dev/null || echo "") go run ./examples/fst-consumer
+# ---------- SDK example ----------
+.PHONY: run-embed
+run-embed: ## Run the embedding example on this repo (FASTVULN_FROM_OSV=1 builds the database from OSV)
+	go run ./examples/embed .
 
 # ---------- README bench-table embed ----------
 .PHONY: readme-bench-table
