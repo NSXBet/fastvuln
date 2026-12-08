@@ -7,18 +7,19 @@ order: 2
 
 # CI gate
 
-A gate is three lines: sync, scan with the strict flags, and let any non-zero exit fail the job.
+A gate is one line: scan with the strict flags, and let any non-zero exit fail the job.
 
 ```sh
-fastvuln sync
-fastvuln scan --strict --max-age 4h .
+fastvuln scan --strict --sync .
 ```
 
 | Flag | Why |
 |---|---|
 | `--strict` | an unknown verdict or a skipped entry (a range in `requirements.txt`, an ecosystem fastvuln does not support) exits `2` instead of `0` |
-| `--max-age 4h` | the default 48 hours suits laptops; a gate wants a database the publisher confirmed recently. `verified_at` moves every 10 to 25 minutes while the publisher is healthy, so leave a few hours of slack |
-| `--json` | keep the report as a build artifact; it follows the [JSON schema](reference.md#json-report) |
+| `--sync` | download the database first when the job has none, or bring it up to date; a sync that fails leaves the scan to answer from what is installed, and a stale database then exits `2` |
+| `--json` | keep the report as a build artifact; it follows the [JSON schema](reference.md#json-report) and says whether the scan synced |
+
+The default `--max-age` of 2 hours already suits a gate: the publisher confirms the database every 10 minutes while it is healthy. Do not raise it to make a stale database pass.
 
 ## GitHub Actions
 
@@ -41,12 +42,9 @@ jobs:
       - name: Install fastvuln
         run: go build -o "$RUNNER_TEMP/fastvuln" ./apps/cli/cmd/fastvuln
         working-directory: fastvuln-src
-      - name: Sync the database
-        run: |
-          "$RUNNER_TEMP/fastvuln" sync
       - name: Scan
         run: |
-          "$RUNNER_TEMP/fastvuln" scan --strict --max-age 4h --json . > fastvuln.json
+          "$RUNNER_TEMP/fastvuln" scan --strict --sync --json . > fastvuln.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -56,14 +54,14 @@ jobs:
 
 Run it on pull requests and on a schedule, and make the job a required status check: a gate nobody is required to pass protects nothing. Pin `ref` to a commit (or, after the first release, download a tagged binary and check it against `checksums.txt`).
 
-Caching the database directory (`FASTVULN_CACHE_DIR`) saves the download, but `sync` then skips the origin for an hour. Restore only caches this workflow wrote, run `fastvuln sync --verify` after the restore, and see the [security guide](security.md#6-pin-the-binary-the-hooks-run) for what that does and does not prove.
+Caching the database directory (`FASTVULN_CACHE_DIR`) saves the download; `--sync` still asks the stream when the cached copy is stale or its last poll is older than 10 minutes. Restore only caches this workflow wrote, run `fastvuln sync --verify` after the restore, and see the [security guide](security.md#6-pin-the-binary-the-hooks-run) for what that does and does not prove.
 
 ## Reading a failure
 
 | Exit | Typical cause | Fix |
 |---|---|---|
 | `1` | a dependency matches an advisory or a malware report | upgrade it; the report names the advisory ids and aliases, and `https://osv.dev/vulnerability/<id>` gives the fixed versions |
-| `2`, database `stale` | the sync failed, or the publisher stopped | read the sync step's error, or `database.last_error` in the report; do not raise `--max-age` to make it pass |
+| `2`, database `stale` | the sync failed, or the publisher stopped | read `sync.error` or `database.last_error` in the report; do not raise `--max-age` to make it pass |
 | `2`, reason `no_database` | the database has no shard for an ecosystem in your lockfiles | sync a stream that publishes it |
 | `2`, `skipped` entries | under `--strict`, a range instead of a pin, or a lockfile that did not parse | pin the dependency, fix the lockfile |
 

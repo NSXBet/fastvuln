@@ -30,6 +30,13 @@ fastvuln sync
 
 The first run downloads the bundle from the public stream (`ghcr.io/nsxbet/fastvuln-bundle:current`) into your user cache directory; `FASTVULN_CACHE_DIR` or `--cache-dir` moves it. Later runs ask the stream at most once an hour, and only download when the bundle changed. If a sync fails, the previous database keeps answering.
 
+A database the publisher has not confirmed for 2 hours is stale, and a stale database is no answer. To keep it current without thinking about it, sync in the background:
+
+```sh
+fastvuln service install   # a systemd user timer or a launchd agent, every 10 minutes
+fastvuln status            # how old the data is, and when this machine last synced
+```
+
 Without a stream, build the database yourself from the public OSV dumps (about 20 seconds for npm, PyPI and Go):
 
 ```sh
@@ -71,6 +78,18 @@ fastvuln scan bun.lock     # or one lockfile
 
 `scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock` and pinned lines of `requirements.txt`. A lockfile it cannot parse is reported and makes the exit code `2`; the rest of the tree is still read.
 
+## Protect installs
+
+Check every package before your package manager installs it:
+
+```sh
+fastvuln hook install pnpm               # pnpm: a global pnpmfile
+fastvuln hook install poetry             # Poetry: a plugin
+alias npm="fastvuln npm" pip="fastvuln pip" uv="fastvuln uv"
+```
+
+Bun has its own [scanner](bun.md). Each hook syncs first when the database is due, refuses malware and high or critical vulnerabilities, and refuses to install on a missing or stale database. See [Install hooks](install-hooks.md).
+
 ## Read the result as JSON
 
 ```sh
@@ -82,5 +101,6 @@ The report follows a [versioned schema](reference.md#json-report): one result pe
 ## Next
 
 - Turn it into a gate: [CI](ci.md).
-- Block installs: [Bun scanner](bun.md).
+- Block installs: [install hooks](install-hooks.md) and the [Bun scanner](bun.md).
+- Keep the database current and watch it: [Keep the database fresh](freshness.md).
 - Before you rely on it: the [security guide](security.md).

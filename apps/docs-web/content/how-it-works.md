@@ -23,7 +23,7 @@ fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package ve
 - **not_vulnerable**: the database holds the package's ecosystem, the version parsed, and no range matched. A package name with advisories against other versions is not a finding.
 - **unknown**: no honest answer. The ecosystem is missing from the database or unsupported, the version does not parse, or a range could not be evaluated. A missing ecosystem always fails a check (exit `2`); the other unknowns fail it only under `--strict`, so run gates with it. See the [exit codes](reference.md#exit-codes).
 
-Within the snapshot the answer is deterministic: the same database and query always give the same verdict. The snapshot itself trails OSV by the publisher's schedule (10 minutes for changes) plus your sync interval (an hour by default).
+Within the snapshot the answer is deterministic: the same database and query always give the same verdict. The snapshot itself trails OSV by the publisher's schedule (10 minutes for changes) plus how often your machine syncs: every 10 minutes with the background sync, and before an install whose last poll is older than that.
 
 ## Freshness
 
@@ -34,7 +34,7 @@ Two timestamps tell different stories:
 | `verified_at` | the publisher, when it confirms the live bundle is current (every run, at most every 5 minutes) | the publisher stopped |
 | `checked_at` | your machine, when it last reached the stream | your machine cannot reach the stream |
 
-`--max-age` compares against `verified_at`, so a laptop that synced yesterday from a healthy publisher is fresh, and a CI runner that synced a minute ago from a stalled one is not.
+`--max-age` (2 hours by default) compares against `verified_at`, so a laptop that synced an hour ago from a healthy publisher is fresh, and a CI runner that synced a minute ago from a publisher stalled since yesterday is not. How the database stays inside that window, at install and in the background, is in [Keep the database fresh](freshness.md).
 
 ## Size
 

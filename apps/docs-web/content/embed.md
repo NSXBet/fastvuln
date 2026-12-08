@@ -2,7 +2,7 @@
 title: Embed it
 description: The Go SDK, the TypeScript client, and a long-running service that refreshes itself.
 group: Guides
-order: 4
+order: 5
 ---
 
 # Embed it
@@ -40,7 +40,7 @@ func main() {
     if err != nil {
         panic(err)
     }
-    report, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{Strict: true, MaxAge: 4 * time.Hour})
+    report, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{Strict: true}) // MaxAge: 2h by default
     if err != nil {
         panic(err)
     }
@@ -92,8 +92,7 @@ engine, err := vulndb.Open(ctx, vulndb.Config{
 import { Client, exitCode, requireDatabase } from "fastvuln-client";
 
 const fastvuln = new Client({ bin: "/usr/local/bin/fastvuln", timeoutMs: 30_000 });
-await fastvuln.sync();
-const report = await fastvuln.scan(".", { strict: true, maxAge: "4h" });
+const report = await fastvuln.scan(".", { strict: true, sync: true }); // sync first when due
 requireDatabase(report, { failOnStale: true }); // throws when there is no answer to give
 if (exitCode(report) !== 0) process.exit(exitCode(report));
 ```

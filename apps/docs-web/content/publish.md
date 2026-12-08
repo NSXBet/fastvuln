@@ -2,7 +2,7 @@
 title: Run the publisher
 description: Build the database from OSV and publish it to a registry or bucket only your team can write.
 group: Operate
-order: 1
+order: 2
 ---
 
 # Run the publisher

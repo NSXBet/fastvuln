@@ -25,7 +25,7 @@ function node(x: number, y: number, w: number, title: string, sub: string, you =
 const map = `<div class="map" data-reveal-map>
 <svg viewBox="0 0 1110 370" role="img" aria-labelledby="map-title map-desc">
   <title id="map-title">The fastvuln data path</title>
-  <desc id="map-desc">OSV dumps feed the publisher, fastvuln-build, which writes bundles to a stream: an OCI registry tag or an S3 prefix. fastvuln sync downloads a changed bundle, checks its SHA-256 and size against the pointer and every file against the manifest, and swaps it into the local database. The CLI syncs from OCI; S3 streams are read through the Go SDK. The CI gate, the Bun install scanner and the Go SDK then answer from that local database, offline, and a gate refuses a database older than --max-age.</desc>
+  <desc id="map-desc">OSV dumps feed the publisher, fastvuln-build, which writes bundles to a stream: an OCI registry tag or an S3 prefix. fastvuln sync downloads a changed bundle, checks its SHA-256 and size against the pointer and every file against the manifest, and swaps it into the local database. The CLI syncs from OCI; S3 streams are read through the Go SDK. It runs in the background every 10 minutes and in front of an install when the database is due. The CI gate, the install hooks (Bun, pnpm, Poetry, npm, pip, uv) and the Go SDK then answer from that local database, and refuse one older than --max-age (2 hours).</desc>
   <rect class="boundary" x="200" y="30" width="430" height="180" rx="10"/>
   <text class="boundary-label" x="216" y="54">WHO CAN WRITE THE STREAM</text>
   <rect class="boundary" x="660" y="30" width="435" height="325" rx="10"/>
@@ -38,10 +38,10 @@ const map = `<div class="map" data-reveal-map>
   ${node(20, 92, 150, "OSV dumps", "osv.dev + change feed")}
   ${node(220, 92, 180, "fastvuln-build", "full daily, delta /10 min")}
   ${node(430, 92, 180, "Stream", "OCI tag or S3 prefix")}
-  ${node(680, 92, 150, "fastvuln sync", "≤ 1 request an hour")}
+  ${node(680, 92, 150, "fastvuln sync", "/10 min, at install")}
   ${node(860, 92, 220, "Local database", "memory-mapped, atomic swap", true)}
   ${node(680, 262, 130, "scan --strict", "the CI gate")}
-  ${node(822, 262, 130, "bun install", "the scanner")}
+  ${node(822, 262, 130, "installs", "bun, pnpm, uv…")}
   ${node(964, 262, 116, "Go SDK", "your tool")}
   <text class="check" x="690" y="176">✓ sha256 + size</text>
   <text class="check" x="690" y="192">✓ per-file hash</text>
@@ -61,23 +61,25 @@ const tabs: { id: string; label: string; lang: string; code: string; note: strin
     id: "ci",
     label: "CI gate",
     lang: "sh",
-    code: `fastvuln sync
-fastvuln scan --strict --max-age 4h .
+    code: `fastvuln scan --strict --sync .
 # 0 clean · 1 vulnerable or malicious · 2 no answer`,
     note: "Fail the job on any non-zero exit. <a href=\"ci.html\">The CI guide</a> has a full workflow.",
   },
   {
-    id: "bun",
-    label: "Bun install",
-    lang: "toml",
-    code: `# bunfig.toml
-[install.security]
-scanner = "fastvuln-bun-scanner"
+    id: "installs",
+    label: "Installs",
+    lang: "sh",
+    code: `# Bun: bunfig.toml
+#   [install.security]
+#   scanner = "fastvuln-bun-scanner"
 
-# environment
-FASTVULN_FATAL_SEVERITY=high
-FASTVULN_FAIL_ON_STALE=1`,
-    note: "Malware always cancels the install; set a severity so vulnerabilities do too. <a href=\"bun.html\">Bun scanner</a>.",
+# pnpm and Poetry
+fastvuln hook install pnpm
+fastvuln hook install poetry
+
+# npm, pip and uv
+alias npm="fastvuln npm" pip="fastvuln pip" uv="fastvuln uv"`,
+    note: "Malware and high or critical vulnerabilities are refused before anything is written, and the database syncs first when it is due. <a href=\"install-hooks.html\">Install hooks</a>.",
   },
   {
     id: "go",
@@ -87,7 +89,7 @@ FASTVULN_FAIL_ON_STALE=1`,
 _, _ = db.Sync(ctx, fastvuln.SyncOptions{})
 found, _ := lockfile.Extract(ctx, ".")
 report, _ := db.Check(ctx, found.Queries(),
-    fastvuln.CheckOptions{Strict: true, MaxAge: 4 * time.Hour})
+    fastvuln.CheckOptions{Strict: true})
 report.Skipped = found.Skipped
 os.Exit(report.ExitCode())`,
     note: "The same report and exit code as the CLI, in-process. <a href=\"embed.html\">Embed it</a>.",
@@ -97,8 +99,7 @@ os.Exit(report.ExitCode())`,
     label: "TypeScript",
     lang: "ts",
     code: `const fastvuln = new Client();
-await fastvuln.sync();
-const report = await fastvuln.scan(".", { strict: true, maxAge: "4h" });
+const report = await fastvuln.scan(".", { strict: true, sync: true });
 requireDatabase(report, { failOnStale: true });
 process.exit(exitCode(report));`,
     note: "Typed results over the CLI, for Bun tooling (bring a runner for Node). <a href=\"embed.html#typescript\">TypeScript client</a>.",
@@ -125,7 +126,7 @@ export const landing = `
 <section class="hero">
   <div class="wrap hero__grid">
     <div>
-      <span class="label">Go SDK · CLI · Bun install scanner</span>
+      <span class="label">CLI · install hooks · Go SDK</span>
       <h1>Check the version <span class="signal">before it installs.</span></h1>
       <p class="hero__lede">fastvuln answers, for an exact package version or a whole lockfile: vulnerable, malicious, or no answer. The database is built from OSV and lives on your disk, so the check needs no network and takes milliseconds.</p>
       <div class="hero__cta">
@@ -146,7 +147,7 @@ export const landing = `
     </div>
     ${map}
     <ol class="steps">
-      <li><span class="label">Sync</span><h3>Download once</h3><p>One conditional request an hour at most. A failed sync keeps the last good database.</p></li>
+      <li><span class="label">Sync</span><h3>Stay current</h3><p>A conditional request every 10 minutes in the background, and before an install when due. A failed sync keeps the last good database.</p></li>
       <li><span class="label">Verify</span><h3>Refuse a bad bundle</h3><p>Pointer digest, size and every file hash, before the swap.</p></li>
       <li><span class="label">Check</span><h3>Answer offline</h3><p>Exact version against every advisory range; aliases grouped, malware kept apart.</p></li>
       <li><span class="label">Decide</span><h3>Fail closed</h3><p>Stale, missing or partial data is exit 2, not a pass.</p></li>
@@ -159,7 +160,7 @@ export const landing = `
     <div class="section__head reveal">
       <span class="label">Up in a minute</span>
       <h2 id="ways">Four ways in, one answer.</h2>
-      <p>The CLI, the Go SDK and the TypeScript client share one report and one exit code, so a gate means the same thing everywhere. The Bun scanner maps the same report onto install warnings and cancellations.</p>
+      <p>The CLI, the Go SDK and the TypeScript client share one report and one exit code, so a gate means the same thing everywhere. The install hooks map the same report onto refusals and warnings, for every package manager.</p>
     </div>
     <div class="reveal">${ways}</div>
   </div>
@@ -175,7 +176,7 @@ export const landing = `
       <div class="fact reveal"><h3>The exact version, not the name</h3><p>lodash 4.18.0 is vulnerable and 4.18.1 is not. A package that once had an advisory is not a finding; the version you install has to fall in an affected range.</p></div>
       <div class="fact reveal"><span class="num">&lt;5 ms</span><h3>One package, one CLI run</h3><p>From process start to exit on one Linux x86-64 machine, against npm, PyPI and Go. 10,000 packages take about 58 ms.</p></div>
       <div class="fact reveal"><span class="num">0.4 ms</span><h3>To open npm, PyPI and Go</h3><p>About a million version ranges, memory-mapped from a 24 MB database, about 9 MiB resident.</p></div>
-      <div class="fact reveal"><h3>Malware is its own kind</h3><p>OpenSSF malicious-package reports are never folded into a vulnerability, and they cancel a Bun install at any severity setting.</p></div>
+      <div class="fact reveal"><h3>Malware is its own kind</h3><p>OpenSSF malicious-package reports are never folded into a vulnerability, and they refuse an install at any severity setting.</p></div>
     </div>
   </div>
 </section>
@@ -191,7 +192,7 @@ export const landing = `
     <ol class="rules">
       <li><span><strong>Fail on every non-zero exit.</strong> 2 means no answer, never clean.</span></li>
       <li><span><strong>Gate with <code>--strict</code>.</strong> Unknown versions and unpinned ranges then fail too.</span></li>
-      <li><span><strong>Sync in the same job, and set <code>--max-age 4h</code>.</strong> The default 48 hours is for laptops.</span></li>
+      <li><span><strong>Keep the database fresh.</strong> A 2-hour max age, synced at install and in the background.</span></li>
       <li><span><strong>Sync every ecosystem you install.</strong> A missing one is no answer.</span></li>
       <li><span><strong>Choose who may publish your database.</strong> Bundles are hashed, not signed yet.</span></li>
     </ol>

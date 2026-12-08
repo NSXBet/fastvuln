@@ -12,17 +12,18 @@ import { Client, ExitCode, exitCode, requireDatabase } from "fastvuln-client";
 const fastvuln = new Client(); // `fastvuln` on PATH; { bin, cacheDir, name } to change
 await fastvuln.sync(); // at most one network round trip an hour
 
-const report = await fastvuln.check([
-  { ecosystem: "npm", name: "lodash", version: "4.17.20" },
-  { ecosystem: "PyPI", name: "django", version: "4.2.0" },
-]);
-if (report) {
-  requireDatabase(report); // DatabaseMissingError: no database, or none for PyPI; { failOnStale: true } also DatabaseStaleError
-  for (const r of report.results) {
-    for (const f of r.findings ?? []) console.log(r.name, r.version, f.kind, f.severity, f.ids.join(", "));
-  }
-  process.exitCode = exitCode(report); // ExitCode.Clean, Findings or NoAnswer
+const report = await fastvuln.check(
+  [
+    { ecosystem: "npm", name: "lodash", version: "4.17.20" },
+    { ecosystem: "PyPI", name: "django", version: "4.2.0" },
+  ],
+  { sync: true }, // sync first when due: no database, a stale one (2h), or a last poll older than 10 minutes
+);
+requireDatabase(report); // DatabaseMissingError: no database, or none for PyPI; { failOnStale: true } also DatabaseStaleError
+for (const r of report.results) {
+  for (const f of r.findings ?? []) console.log(r.name, r.version, f.kind, f.severity, f.ids.join(", "));
 }
+process.exitCode = exitCode(report); // ExitCode.Clean, Findings or NoAnswer
 
 const tree = await fastvuln.scan("."); // every lockfile under a directory
 ```

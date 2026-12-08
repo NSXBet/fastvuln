@@ -12,7 +12,10 @@ vulnerable or malicious:
 ```sh
 fastvuln sync                       # download the database (at most once an hour)
 fastvuln check npm lodash 4.17.20   # one version
-fastvuln scan .                     # the lockfiles under a directory
+fastvuln scan --strict --sync .     # the lockfiles under a directory, syncing first when due
+fastvuln service install            # keep the database current: every 10 minutes, in the background
+fastvuln status                     # how old the data is (publisher) and the last sync (this machine)
+fastvuln stats                      # syncs and checks: durations, blocks, data age
 ```
 
 `scan` reads package-lock.json, bun.lock, pnpm-lock.yaml, yarn.lock, go.mod,
@@ -24,9 +27,23 @@ lockfile). An ecosystem fastvuln does not support or a range in
 requirements.txt is reported but clean unless `--strict`. `--json` follows
 [`docs/schema/check-output.v1.json`](docs/schema/check-output.v1.json).
 
+A database the publisher has not confirmed for 2 hours is stale, and stale
+is no answer (`--max-age`). The publisher confirms it every 10 minutes.
+
 The same in Go, for a tool that wants it built in (see [Quick start](#quick-start)),
-and as a [Bun install scanner](packages/bun-scanner) that blocks malware and
-vulnerable versions before `bun install` writes them.
+and in front of installs, where a malicious package does its damage. Every
+hook refuses malware, high and critical vulnerabilities, and a missing or
+stale database, and syncs first when the database is due:
+
+| Manager | Hook |
+|---|---|
+| Bun | [`fastvuln-bun-scanner`](packages/bun-scanner), Bun's security scanner API |
+| pnpm | `fastvuln hook install pnpm` (a global pnpmfile) |
+| Poetry | `fastvuln hook install poetry` (a plugin) |
+| npm, pip, uv | `fastvuln npm …`, `fastvuln pip …`, `fastvuln uv …`: check, then run the real tool (about 2 ms when nothing is installed) |
+
+`make e2e` runs each of them against a local registry, index and database:
+fresh, stale and missing, with a working and a failing sync.
 
 - **Version-precise.** Evaluates the queried version against OSV's vulnerable
   *ranges* with a per-ecosystem semver comparator — not just "has this name ever
@@ -132,6 +149,7 @@ TypeScript packages through Bun workspaces.
 | [`packages/bun-scanner`](packages/bun-scanner) | `fastvuln-bun-scanner`, a Bun install security scanner |
 | [`apps/cli`](apps/cli) | Go module: the `fastvuln` CLI |
 | [`apps/docs-web`](apps/docs-web) | the documentation site: landing page, security guide, reference (static, built with Bun) |
+| [`e2e`](e2e) | the end-to-end run: real package managers against a local registry, index and database |
 
 ```sh
 bun install --frozen-lockfile
@@ -226,3 +244,8 @@ make act-delta    # build-delta
 > Bootstrap order: dispatch `build-full` once first (manual `workflow_dispatch`):
 > the delta job needs a live bundle in the stream to apply against. After that
 > the schedule does the rest.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Advisory data comes from [OSV](https://osv.dev);
+each source keeps its own license.

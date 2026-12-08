@@ -16,7 +16,13 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln sync` | download or refresh the local database from a stream, or build it from OSV |
 | `fastvuln check <ecosystem> <package> <version>` | check one version |
 | `fastvuln check --stdin` | check a JSON array of `{"ecosystem","name","version"}` |
+| `fastvuln check --serve` | answer one JSON array of queries per input line with one report per output line, until end of input (what the pnpm hook runs) |
 | `fastvuln scan [dir or lockfile]` | check every lockfile under a directory, or one lockfile |
+| `fastvuln status` | the local database: status, data age by the publisher's clock, last sync by this machine's ([two clocks](freshness.md#two-clocks)) |
+| `fastvuln stats` | a summary of past syncs and checks from the [metrics log](freshness.md#metrics) |
+| `fastvuln service install\|uninstall\|print` | the [background sync](freshness.md#sync-in-the-background): a systemd user timer or a launchd agent |
+| `fastvuln hook install\|uninstall\|print pnpm\|poetry` | a package manager's [install hook](install-hooks.md) |
+| `fastvuln npm\|pip\|uv <args>` | run the package manager after [checking what it installs](install-hooks.md#npm-pip-and-uv) |
 | `fastvuln version` | print the version |
 
 ## Flags
@@ -25,28 +31,43 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 |---|---|---|---|
 | `--cache-dir` | all | `$FASTVULN_CACHE_DIR`, else the user cache dir + `/fastvuln` | local database root |
 | `--name` | all | `osv` | local database name; one name holds one stream |
-| `--max-age` | check, scan | `48h` | a database not confirmed current within this is stale: no finding exits `2` |
+| `--max-age` | check, scan, status | `2h` | a database not confirmed current within this is stale: no finding exits `2` |
 | `--strict` | check, scan | off | any unknown verdict or skipped entry exits `2` |
-| `--json` | all | off | print the report (or the database state) as JSON |
-| `--oci` | sync | `$FASTVULN_OCI_REPO`, else the public stream | the OCI stream to sync from |
+| `--json` | all | off | print the report (or the database state, or the summary) as JSON |
+| `--sync` | check, scan | `$FASTVULN_SYNC` | sync first when due: no database, a stale one (at most once a minute), or a last poll older than `--sync-after` |
+| `--sync-after` | check, scan | `10m` | with `--sync`: poll the stream when the last poll is older than this |
+| `--sync-timeout` | check, scan | `20s` | with `--sync`: give up the sync and answer from the installed database |
+| `--oci` | sync, check, scan, service | `$FASTVULN_OCI_REPO`, else the public stream | the OCI stream to sync from |
+| `--trigger` | sync, check, scan | `$FASTVULN_TRIGGER`, else `cli` | who runs the command, recorded in the metrics log |
 | `--min-interval` | sync | `1h` | skip the request when the last sync was more recent; `0` always asks |
 | `--force` | sync | off | download even if unchanged |
 | `--verify` | sync | off | rehash every local file against the manifest, then exit |
 | `--from-osv` | sync | off | build the database from the public OSV dumps instead of a stream |
 | `--ecosystems` | sync | `npm,PyPI,Go` | with `--from-osv`: the ecosystems to build |
+| `--since` | stats | `24h` | the window to summarise |
+| `--events` | stats | off | print the raw events (JSON lines) |
+| `--interval` | service | `10m` | how often the background sync runs |
+| `--force` | hook | off | pnpm: replace a global pnpmfile pnpm already loads |
 
 ## Environment
 
 | Variable | Used by | Meaning |
 |---|---|---|
-| `FASTVULN_CACHE_DIR` | CLI, client, scanner | local database root |
-| `FASTVULN_OCI_REPO` | `sync` | the OCI stream to read |
-| `FASTVULN_OCI_USERNAME`, `FASTVULN_OCI_PASSWORD` | `sync` | credentials for a private registry |
-| `FASTVULN_BIN` | scanner | the `fastvuln` binary to run (the client takes `new Client({ bin })`) |
-| `FASTVULN_MAX_AGE` | scanner | `--max-age` for its checks |
-| `FASTVULN_FATAL_SEVERITY` | scanner | `critical`, `high`, `medium` or `low`: vulnerabilities at or above it cancel the install |
-| `FASTVULN_FAIL_ON_STALE` | scanner | `1` stops the install on a stale database |
-| `FASTVULN_TIMEOUT_MS` | scanner | stop a check after this many milliseconds (30000) |
+| `FASTVULN_CACHE_DIR` | everything | local database root |
+| `FASTVULN_OCI_REPO` | sync, `--sync`, hooks | the OCI stream to read |
+| `FASTVULN_OCI_USERNAME`, `FASTVULN_OCI_PASSWORD` | sync | credentials for a private registry |
+| `FASTVULN_SYNC` | check, scan: `1` turns `--sync` on; hooks: `0` turns it off | sync in front of a check |
+| `FASTVULN_SYNC_TIMEOUT` | hooks | `--sync-timeout` (20s) |
+| `FASTVULN_MAX_AGE` | hooks | `--max-age` for their checks (2h) |
+| `FASTVULN_FATAL_SEVERITY` | hooks | `critical`, `high` (default), `medium`, `low` or `none`: vulnerabilities at or above it refuse the install |
+| `FASTVULN_ALLOW_STALE` | hooks | `1`: a stale database warns instead of refusing the install |
+| `FASTVULN_HOOK` | hooks | `0` skips the check for one command |
+| `FASTVULN_BIN` | Bun scanner, pnpm and Poetry hooks | the `fastvuln` binary to run (the client takes `new Client({ bin })`) |
+| `FASTVULN_TIMEOUT_MS` | Bun scanner | stop a check after this many milliseconds (30000) |
+| `FASTVULN_TRIGGER` | sync, check, scan | default for `--trigger` |
+| `FASTVULN_NO_EVENTS` | everything | `1`: write no metrics event |
+
+"Hooks" are the Bun scanner, the pnpm and Poetry hooks and the npm, pip and uv wrappers.
 
 ## Exit codes
 
@@ -83,8 +104,9 @@ Supported ecosystems: npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagis
   "database": {
     "status": "fresh", "source": "osv",
     "built_at": "2026-12-08T18:42:04Z", "verified_at": "2026-12-08T18:41:44Z",
-    "age_seconds": 111, "max_age_seconds": 14400
+    "age_seconds": 111, "checked_at": "2026-12-08T18:43:20Z", "max_age_seconds": 7200
   },
+  "sync": { "outcome": "unchanged", "duration_ms": 38 },
   "results": [
     {
       "ecosystem": "npm", "name": "flatmap-stream", "version": "0.1.1", "verdict": "vulnerable",
@@ -99,6 +121,8 @@ Supported ecosystems: npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagis
   "strict": true
 }
 ```
+
+`database.checked_at` is this machine's clock (the last sync that reached the stream); after a failed sync, `failed_at` and `last_error` say so. `sync` is there when the check synced first (`--sync`): its `outcome` (`skipped`, `unchanged`, `verified`, `installed`) or its `error`, and how long it took.
 
 `scan` adds `skipped`: what it found but could not check, such as `{ "source": "py/requirements.txt", "entry": "flask>=2.0", "reason": "not_pinned" }` or an `unreadable` lockfile with its error in `detail`.
 
