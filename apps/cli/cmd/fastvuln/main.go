@@ -28,6 +28,9 @@ commands:
   stats     metrics of past syncs and checks (--since 24h, --json, --events)
   service   install, uninstall or print the background sync (systemd user timer, launchd agent)
   hook      install, uninstall or print a package manager's native install hook (pnpm, poetry)
+  npm, pip, uv
+            run the package manager, checking what it installs first:
+            fastvuln npm install, fastvuln uv sync, fastvuln pip install -r …
   version   print the version
 
 exit codes of check and scan:
@@ -60,6 +63,8 @@ func main() {
 		os.Exit(service(os.Args[2:], os.Stdout, os.Stderr))
 	case "hook":
 		os.Exit(hook(os.Args[2:], os.Stdout, os.Stderr))
+	case "npm", "pip", "uv":
+		os.Exit(wrap(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "version", "--version":
 		fmt.Println("fastvuln", version)
 	case "help", "-h", "--help":
