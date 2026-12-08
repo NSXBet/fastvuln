@@ -26,13 +26,15 @@ registry on every install.
   open only the sizes are checked against the manifest (a truncated file
   fails); `sync --verify` re-hashes everything.
 - **Atomic swap.** A sync writes a complete new data directory
-  `db-<sha>-<n>/` next to the live one, then replaces the `CURRENT` file (the
+  `db-<sha>-<n>-<random>/` next to the live one, then replaces the `CURRENT` file (the
   live directory's name) with a rename. Readers resolve `CURRENT` once, so they
   see the old database or the new one, never a mix; a sync killed at any point
   leaves the old one live. A file rather than a symlink, because Windows
-  symlinks need a privilege. Replaced directories are removed after ten
-  minutes, so a process that resolved `CURRENT` just before the swap can still
-  open it; on POSIX a mapped file outlives its removal.
+  symlinks need a privilege. Replaced directories are removed ten minutes
+  after they were replaced (not after they were written), so a process that
+  resolved `CURRENT` just before the swap can still open it; on POSIX a mapped
+  file outlives its removal. Two syncs racing each write their own directory;
+  the last swap wins.
 - **State next to the data** (`state.json` in the data directory): origin,
   bundle sha256, pointer version, `built_at`, `verified_at` (copied from the
   stream pointer: the freshness every answer carries), and `checked_at` (the
@@ -75,3 +77,15 @@ registry on every install.
   its `Close` unmaps the files, so no lookup may run after it.
 - The cache directory needs a few times the bundle size while a sync swaps
   (old and new directory, briefly the download in memory).
+
+## Amendment: the consumer CLI syncs from OCI only
+
+The plan had `fastvuln sync` read the stream from OCI or S3. The consumer
+binary links no AWS SDK: it is the binary every developer machine and CI
+runner downloads, the public stream is GHCR, and the AWS SDK made it a
+third bigger (16.2 MB without it, 21.5 MB with it, unstripped). Reading an
+S3 stream stays possible from Go, through the SDK
+(`fastvuln.SyncOptions.Store` with `stream/s3`), and the publisher binary
+`fastvuln-build` keeps both backends. A team that keeps an internal S3
+stream and needs the CLI can build its own from the SDK, or put the bundle
+behind an OCI registry.
