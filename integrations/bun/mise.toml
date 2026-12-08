@@ -1,0 +1,11 @@
+[tools]
+bun = "1.4.5"
+
+[settings]
+minimum_release_age = "7d"
+
+[tasks.install]
+run = "bun install --frozen-lockfile"
+
+[tasks.test]
+run = "bun test"
