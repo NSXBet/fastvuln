@@ -49,3 +49,11 @@ fi
 
 printf 'version=%s\n' "$version" >>"${GITHUB_OUTPUT:?}"
 printf 'day=%s\n' "$(date -u +%Y-%m-%d)" >>"${GITHUB_OUTPUT:?}"
+
+# Hash the configured origin for the cache key, without exposing it in outputs.
+if command -v sha256sum >/dev/null 2>&1; then
+  origin=$(printf '%s' "${FASTVULN_OCI_REPO:-}" | sha256sum)
+else
+  origin=$(printf '%s' "${FASTVULN_OCI_REPO:-}" | shasum -a 256)
+fi
+printf 'origin=%s\n' "${origin%% *}" >>"${GITHUB_OUTPUT:?}"

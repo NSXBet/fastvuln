@@ -101,16 +101,14 @@ runs:
         VERSION: ${{ steps.resolve.outputs.version }}
         GH_TOKEN: ${{ github.token }}
 
-    # The key is scoped to this workflow, runner and release, and changes
-    # daily. Only a cache written under the same scope is restored.
+    # Pull requests can also see their base branch's caches. Skip caching
+    # when that branch is not the default branch.
     - id: cache
-      if: inputs.cache == 'true'
+      if: inputs.cache == 'true' && (github.base_ref == '' || github.base_ref == github.event.repository.default_branch)
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/fastvuln-db
-        key: fastvuln-db-v1-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.day }}
-        restore-keys: |
-          fastvuln-db-v1-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-
+        key: fastvuln-db-v2-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.origin }}-${{ steps.resolve.outputs.day }}
 
     - id: db
       shell: sh
@@ -118,7 +116,7 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         CACHE_DIR: ${{ runner.temp }}/fastvuln-db
-        RESTORED: ${{ steps.cache.outputs.cache-matched-key != '' }}
+        RESTORED: ${{ steps.cache.outputs.cache-hit }}
 
     - id: shims
       if: inputs.shims == 'true'
@@ -140,7 +138,7 @@ runs:
 
     # Runs after a failed gate too: a finding is an answer, not a broken
     # cache. Not after a failed sync, which may have left nothing to keep.
-    - if: always() && inputs.cache == 'true' && steps.db.outputs.synced == 'true' && steps.cache.outputs.cache-hit != 'true'
+    - if: always() && steps.cache.outputs.cache-primary-key != '' && steps.db.outputs.synced == 'true' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/fastvuln-db

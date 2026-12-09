@@ -82,6 +82,10 @@ type SyncOptions struct {
 	// Force ignores MinInterval and downloads the whole bundle, even when it
 	// is unchanged and even the files the local database already holds.
 	Force bool
+	// Revalidate always fetches the pointer and manifest, even for the same
+	// bundle. It checks for rollbacks and verifies any reused files against
+	// the origin manifest, so cached state cannot vouch for cached data.
+	Revalidate bool
 }
 
 // SyncResult says what a Sync did and what is installed after it.
@@ -140,10 +144,10 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		cur = nil
 	}
 	same := cur != nil && cur.Origin == origin
-	if same && !opts.Force && now.Sub(cur.CheckedAt) < minInterval {
+	if same && !opts.Force && !opts.Revalidate && now.Sub(cur.CheckedAt) < minInterval {
 		return &SyncResult{Outcome: SyncSkipped, State: cur}, nil
 	}
-	if same && !opts.Force && !cur.FailedAt.IsZero() && now.Sub(cur.FailedAt) < min(minInterval, SyncFailureBackoff) {
+	if same && !opts.Force && !opts.Revalidate && !cur.FailedAt.IsZero() && now.Sub(cur.FailedAt) < min(minInterval, SyncFailureBackoff) {
 		return nil, fmt.Errorf("%w (%s ago: %s)", ErrSyncBackoff, now.Sub(cur.FailedAt).Round(time.Second), cur.LastError)
 	}
 	// A failure is recorded on the live database of this origin, so the next
@@ -162,7 +166,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	}
 
 	version := ""
-	if same && !opts.Force {
+	if same && !opts.Force && !opts.Revalidate {
 		version = cur.PointerVersion
 	}
 	p, newVersion, notModified, err := st.Poll(ctx, version)
@@ -176,7 +180,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		})
 		return &SyncResult{Outcome: SyncUnchanged, State: next}, err
 	}
-	if same && !opts.Force && p.Sha256 == cur.BundleSha256 {
+	if same && !opts.Force && !opts.Revalidate && p.Sha256 == cur.BundleSha256 {
 		next, err := db.local.Update(func(s *localdb.State) {
 			s.PointerVersion = newVersion
 			if p.VerifiedAt.After(s.VerifiedAt) { // an older pointer never moves the stamp back

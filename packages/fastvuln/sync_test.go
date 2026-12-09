@@ -207,6 +207,51 @@ func TestSync(t *testing.T) {
 	}
 }
 
+func TestSyncRevalidatesCachedState(t *testing.T) {
+	ctx := context.Background()
+	mem := &memStream{}
+	clock := func() time.Time { return s0 }
+	st := &stream.Store{Backend: mem, Now: clock}
+	root := t.TempDir()
+	local, err := localdb.Open(root, fastvuln.DefaultName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: root, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.Publish(ctx, fixture.MalwareBundle("known", s0), stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st}); err != nil {
+		t.Fatal(err)
+	}
+	// Local hashes pass verification, but the restored state makes a false
+	// claim about what the origin confirmed.
+	if _, err := local.Update(func(s *localdb.State) {
+		s.VerifiedAt = s0.Add(24 * time.Hour)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, MinInterval: -1}); err != nil ||
+		res.Outcome != fastvuln.SyncUnchanged || !res.State.VerifiedAt.After(p.VerifiedAt) {
+		t.Fatalf("conditional sync: %+v %v", res, err)
+	}
+	downloads := len(mem.downloads)
+	res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, Revalidate: true})
+	if err != nil || res.Outcome != fastvuln.SyncInstalled || !res.State.VerifiedAt.Equal(p.VerifiedAt) {
+		t.Fatalf("revalidate: %+v %v", res, err)
+	}
+	if mem.notMod != 1 || len(mem.downloads) != downloads+1 || res.Reused == 0 {
+		t.Fatalf("revalidate must pull the manifest and reuse files: %+v", res)
+	}
+}
+
 // A database synced from another origin is replaced, not trusted: its pointer
 // version means nothing to this stream.
 func TestSyncOtherOrigin(t *testing.T) {
@@ -303,6 +348,11 @@ func TestSyncRefusesRollback(t *testing.T) {
 	if _, err := db.Sync(ctx, opts); !errors.Is(err, fastvuln.ErrRollback) {
 		t.Fatalf("older pointer: %v, want ErrRollback", err)
 	}
+	opts.Revalidate = true
+	if _, err := db.Sync(ctx, opts); !errors.Is(err, fastvuln.ErrRollback) {
+		t.Fatalf("revalidating older pointer: %v, want ErrRollback", err)
+	}
+
 	if s, _ := db.State(); s.BundleSha256 != p2.Sha256 {
 		t.Fatalf("database rolled back to %s", s.BundleSha256)
 	}

@@ -117,7 +117,9 @@ The step also writes a job summary: the counts, the findings by severity with th
 
 ### The database cache
 
-The database directory is kept in the Actions cache so a job does not download it every time. The key holds the workflow name, the runner, the release and the day, so a job restores only a cache that this workflow wrote for this release; GitHub itself keeps a cache written by a pull request out of reach of the other branches. After a restore the action runs `fastvuln sync --verify`, which rehashes every file against the manifest. A cache that fails is thrown away and the database is synced from the origin. Then it syncs with `--min-interval 0`, so a restored copy never stands in for a current one. See the [security guide](security.md#6-pin-the-binary-the-hooks-run) for what the check proves and what it does not. Set `cache: false` to sync from the origin every time.
+The cache key includes the workflow, runner, CLI version, stream origin and UTC day. The action uses only exact hits from its own ref or the default branch. It skips caching for pull requests targeting any other branch.
+
+Before a scan or shim setup, fastvuln fetches the pointer and manifest from the origin. It checks for rollback and reuses cached files only if they match that manifest. A failed sync stops the action without producing a verdict, even if the cached copy is still fresh. Set `cache: false` to start with an empty database directory each time.
 
 Do not run the gate under `pull_request_target`. It runs with the secrets and the write token of your repository, and a workflow that then checks out the pull request is running a stranger's code with them. The gate needs no secrets: use `pull_request` with `permissions: contents: read`.
 

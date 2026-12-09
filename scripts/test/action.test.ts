@@ -9,7 +9,7 @@
 // the Action's provenance policy against a digest outside the mirror.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -23,10 +23,9 @@ echo "$*" >> "$FAKE_LOG"
 case "$1" in
   version) echo "fastvuln 1.2.3" ;;
   sync)
-    case " $* " in
-      *" --verify "*) [ -z "\${FAKE_VERIFY_FAIL:-}" ] || exit 1 ;;
-      *) [ -z "\${FAKE_SYNC_FAIL:-}" ] || exit 1; mkdir -p "$FASTVULN_CACHE_DIR"; echo ok > "$FASTVULN_CACHE_DIR/manifest" ;;
-    esac ;;
+    [ -z "\${FAKE_SYNC_FAIL:-}" ] || exit 1
+    mkdir -p "$FASTVULN_CACHE_DIR"
+    echo ok > "$FASTVULN_CACHE_DIR/manifest" ;;
   scan) [ -z "\${FAKE_REPORT:-}" ] || cat "$FAKE_REPORT"; exit "\${FAKE_EXIT:-0}" ;;
   shims) mkdir -p "$4" ;;
 esac
@@ -120,6 +119,14 @@ function installRelease(releases: Record<string, string>, version = "v1.2.3"): R
 
 describe("resolve.sh", () => {
   const resolve = (env: Record<string, string>) => run("resolve.sh", env);
+
+  test("the cache key includes the OCI origin without writing it raw", () => {
+    const key = (origin: string) => outputs(resolve({ INPUT_VERSION: "1.2.3", FASTVULN_OCI_REPO: origin })).origin;
+    const first = key("registry.example/a:current");
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(first).not.toBe(key("registry.example/a:other"));
+    expect(first).not.toBe(key(""));
+  });
 
   test("an explicit release is required even for a tag-shaped ref", () => {
     const r = resolve({ ACTION_REF: "v1.2.3", INPUT_VERSION: "v1.2.3" });
@@ -215,25 +222,34 @@ describe("prepare-db.sh", () => {
   test("syncs from the origin, always asking, and shares the directory with later steps", () => {
     const r = run("prepare-db.sh", { CACHE_DIR: join(work, "db1") }, bin);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.files.log).toBe("sync --min-interval 0 --trigger ci\n");
+    expect(r.files.log).toBe("sync --revalidate --trigger ci\n");
     expect(outputs(r).synced).toBe("true");
     expect(r.files.env).toBe(`FASTVULN_CACHE_DIR=${join(work, "db1")}\n`);
   });
 
-  test("a restored cache is verified before the sync", () => {
+  test("a restored cache must revalidate its pointer and manifest at the origin", () => {
     const r = run("prepare-db.sh", env(work, { RESTORED: "true" }), bin);
-    expect(r.files.log).toBe("sync --verify\nsync --min-interval 0 --trigger ci\n");
+    expect(r.files.log).toBe("sync --revalidate --trigger ci\n");
     expect(outputs(r).synced).toBe("true");
   });
 
-  test("a restored cache that fails the verification is thrown away", () => {
-    const db = join(work, "db-bad");
+  test("a non-exact cache hit is discarded", () => {
+    const db = join(work, "db-prefix");
     mkdirSync(db, { recursive: true });
-    writeFileSync(join(db, "tampered"), "x");
-    const r = run("prepare-db.sh", { CACHE_DIR: db, RESTORED: "true", FAKE_VERIFY_FAIL: "1" }, bin);
+    writeFileSync(join(db, "unmatched"), "x");
+    const r = run("prepare-db.sh", { CACHE_DIR: db, RESTORED: "false" }, bin);
+    expect(r.code).toBe(0);
+    expect(existsSync(join(db, "unmatched"))).toBe(false);
+  });
+
+  test("a restored cache containing a symlink is discarded", () => {
+    const db = join(work, "db-symlink");
+    mkdirSync(db, { recursive: true });
+    symlinkSync(work, join(db, "linked"));
+    const r = run("prepare-db.sh", { CACHE_DIR: db, RESTORED: "true" }, bin);
     expect(r.code).toBe(0);
     expect(r.stdout).toContain("::warning");
-    expect(existsSync(join(db, "tampered"))).toBe(false);
+    expect(existsSync(join(db, "linked"))).toBe(false);
     expect(outputs(r).synced).toBe("true");
   });
 
@@ -381,6 +397,13 @@ describe("shims.sh", () => {
 
 describe("action.yml", () => {
   const text = readFileSync(join(root, "action.yml"), "utf8");
+
+  test("cache restore uses an origin-specific key and excludes other PR bases", () => {
+    expect(text).not.toContain("restore-keys:");
+    expect(text).toContain("github.base_ref == github.event.repository.default_branch");
+    expect(text).toMatch(/key: fastvuln-db-v2-.*steps\.resolve\.outputs\.origin/);
+    expect(text).toContain("RESTORED: ${{ steps.cache.outputs.cache-hit }}");
+  });
 
   test("Windows gets a native preflight before any POSIX script", () => {
     expect(text.indexOf("if: runner.os == 'Windows'")).toBeGreaterThan(0);

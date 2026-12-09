@@ -1,33 +1,26 @@
 #!/bin/sh
-# Brings the database directory up to date: after a cache restore it
-# rehashes every file against the manifest, then it syncs from the origin.
-#
 # Environment:
 #   CACHE_DIR     the database directory
-#   RESTORED      "true" when the directory came back from the cache
+#   RESTORED      "true" for an exact cache hit
 #   GITHUB_ENV    the later steps use the same directory
 #   GITHUB_OUTPUT synced=true when the database is current
 set -eu
 
 dir=${CACHE_DIR:?}
+if [ "${RESTORED:-}" != true ]; then
+  # The cache service can return a prefix match even without restore-keys.
+  rm -rf "$dir"
+elif ! unusual=$(find "$dir" ! -type f ! -type d -print) || [ -n "$unusual" ]; then
+  printf '::warning title=fastvuln::discarding database cache with non-regular entries\n'
+  rm -rf "$dir"
+fi
 mkdir -p "$dir"
 FASTVULN_CACHE_DIR=$dir
 export FASTVULN_CACHE_DIR
 
-if [ "${RESTORED:-}" = true ]; then
-  # A cache is only as trustworthy as the jobs that wrote it. A mismatch is
-  # corruption or a write by someone else: throw the directory away and take
-  # the database from the origin.
-  if ! fastvuln sync --verify; then
-    printf '::warning title=fastvuln::the cached database does not match its manifest; discarding it and syncing from the origin\n'
-    rm -rf "$dir"
-    mkdir -p "$dir"
-  fi
-fi
-
-# --min-interval 0: ask the origin even when the last sync was recent, so the
-# cache cannot stand in for a current database.
-if ! fastvuln sync --min-interval 0 --trigger ci; then
+# A restored state can claim that the origin's pointer is unchanged. Require
+# the origin manifest and rehash any reused files against it instead.
+if ! fastvuln sync --revalidate --trigger ci; then
   printf '::error title=fastvuln::database sync failed; no verdict was produced\n'
   printf 'synced=false\n' >>"${GITHUB_OUTPUT:?}"
   exit 1

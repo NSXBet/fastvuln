@@ -18,6 +18,7 @@ func runSync(args []string) {
 	fs := flag.NewFlagSet("sync", flag.ExitOnError)
 	dbf := addDBFlags(fs)
 	minInterval := fs.Duration("min-interval", fastvuln.DefaultMinInterval, "do not contact the origin if the last sync did less than this ago")
+	revalidate := fs.Bool("revalidate", false, "always fetch the pointer and manifest and verify reused files without allowing rollback")
 	force := fs.Bool("force", false, "ignore --min-interval and download the bundle even if unchanged")
 	from := fs.String("from", "", "build the database on this machine from these sources instead of downloading a bundle (comma-separated; known: osv)")
 	ecosystems := fs.String("ecosystems", "npm,PyPI,Go", "with --from: ecosystems to build")
@@ -52,7 +53,7 @@ func runSync(args []string) {
 	if len(sources) > 0 { // only osv today
 		res, err = db.SyncFromOSV(ctx, fastvuln.OSVOptions{Ecosystems: strings.Split(*ecosystems, ","), BaseURL: *baseURL})
 	} else {
-		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force}
+		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force, Revalidate: *revalidate}
 		if *minInterval == 0 {
 			opts.MinInterval = -1 // the flag's 0 means "always ask"; the SDK's zero means the default
 		}
