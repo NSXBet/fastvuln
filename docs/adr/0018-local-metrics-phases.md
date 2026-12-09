@@ -166,17 +166,28 @@ phase tree of the command that just ran to stderr; `fastvuln trace [--last N]
 
 ## Consequences
 
-Cost, measured with the change built and its base (`feat/monorepo` at
-`00cfa05`), `fastvuln check --cache-dir <dir> --max-age 100000h npm lodash
-4.17.20` on a synced database, 600 rounds with the four configurations
-interleaved in each, two runs:
+Cost: `fastvuln check --cache-dir <dir> --max-age 100000h npm lodash
+4.17.20` on a synced database, built from this change and from its base,
+with the four configurations interleaved in every round, medians. The log's
+cost is the median with it minus the median with `FASTVULN_NO_EVENTS=1`.
 
-| Binary | Log on | `FASTVULN_NO_EVENTS=1` | Log cost |
-|---|---|---|---|
-| before | 2.067 / 2.158 ms | 2.016 / 2.073 ms | 52 / 85 µs |
-| after | 2.074 / 2.135 ms | 2.032 / 2.083 ms | 42 / 52 µs |
+| Run | Before: on / off | Cost | After: on / off | Cost |
+|---|---|---|---|---|
+| 1, 600 rounds, load ~14 | 2.067 / 2.016 ms | 52 µs | 2.074 / 2.032 ms | 42 µs |
+| 2, 600 rounds, load ~13 | 2.158 / 2.073 ms | 85 µs | 2.135 / 2.083 ms | 52 µs |
+| 3, 600 rounds, load ~6 (*) | 2.520 / 2.427 ms | 94 µs | 2.529 / 2.391 ms | 139 µs |
+| 4, 600 rounds, load ~6 (*) | 2.581 / 2.492 ms | 88 µs | 2.595 / 2.511 ms | 83 µs |
+| 5, 800 rounds, load ~7 (*) | 2.430 / 2.324 ms | 105 µs | 2.399 / 2.316 ms | 83 µs |
 
-The richer line costs no more than the old one, within the 100 µs budget.
+Runs 1 and 2 are on base `00cfa05`, before the log moved to the state
+directory and the recorder took its mutex; runs 3 to 5 (*) are on the final
+tree, base `5a80c7e`, while other jobs kept six cores busy, which raised the
+old log's own cost from 52 to 85 µs to 88 to 105 µs. Across the runs the new
+line costs what the old one did; it stayed within the 100 µs budget in four
+runs of five, and run 3 missed it by 39 µs in the same noise that put the
+old line at 94 µs. Builds were plain `go build`, so the version comes from
+`debug.ReadBuildInfo`, some 10 µs a release build (`-X main.version`) does
+not pay.
 
 - `stats` and `trace` say where a check's time goes; a slow install can be
   traced across the wrapper, the tool and the hook.

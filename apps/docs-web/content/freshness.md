@@ -160,4 +160,4 @@ check 2026-12-09 00:45:11.331 by cli, exit 1: command 0.228 ms, ...
 
 `FASTVULN_TIMINGS=1` prints the same tree to stderr after any check, scan or sync.
 
-Writing the line costs about 50 µs of a 2 ms check: the phases are kept in memory while the command runs, and the line is written in one write once the answer is printed. A disk that does not take it within 10 ms loses the line, not the install's time.
+Writing the line costs about a tenth of a millisecond of a 2 ms check, as much as the log cost before it had phases: the phases are kept in memory while the command runs, and the line is written in one write once the answer is printed. A disk that does not take it within 10 ms loses the line, not the install's time.
