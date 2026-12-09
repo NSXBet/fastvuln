@@ -147,6 +147,12 @@ func PackBundle(w io.Writer, manifest *Manifest, shards map[string]*shardData) e
 
 // UnpackBundle reads a tarball produced by PackBundle.
 func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
+	manifest, shards, _, err := unpackBundle(r)
+	return manifest, shards, err
+}
+
+// unpackBundle is UnpackBundle that also returns the tarball's files by path.
+func unpackBundle(r io.Reader) (*Manifest, map[string]*shardData, map[string][]byte, error) {
 	tr := tar.NewReader(r)
 	files := map[string][]byte{}
 	for {
@@ -155,45 +161,144 @@ func UnpackBundle(r io.Reader) (*Manifest, map[string]*shardData, error) {
 			break
 		}
 		if err != nil {
-			return nil, nil, fmt.Errorf("bundle: tar next: %w", err)
+			return nil, nil, nil, fmt.Errorf("bundle: tar next: %w", err)
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			continue
 		}
 		buf, err := io.ReadAll(tr)
 		if err != nil {
-			return nil, nil, fmt.Errorf("bundle: read %q: %w", hdr.Name, err)
+			return nil, nil, nil, fmt.Errorf("bundle: read %q: %w", hdr.Name, err)
 		}
 		files[hdr.Name] = buf
 	}
 
-	manifestBytes, ok := files["manifest.json"]
+	manifestBytes, ok := files[ManifestPath]
 	if !ok {
-		return nil, nil, fmt.Errorf("bundle: manifest.json missing")
+		return nil, nil, nil, fmt.Errorf("bundle: manifest.json missing")
 	}
-	var manifest Manifest
-	if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
-		return nil, nil, fmt.Errorf("bundle: unmarshal manifest: %w", err)
-	}
-	if manifest.FormatVersion != BundleFormatVersion {
-		return nil, nil, fmt.Errorf("bundle: format version %d, want %d", manifest.FormatVersion, BundleFormatVersion)
-	}
-	if err := manifest.checkShardNames(); err != nil {
-		return nil, nil, fmt.Errorf("bundle: %w", err)
+	manifest, err := ParseManifest(manifestBytes)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	shards := make(map[string]*shardData, len(manifest.Shards))
 	for _, name := range manifest.Shards {
 		if _, ok := files[name+"/fst.bin"]; !ok {
-			return nil, nil, fmt.Errorf("bundle: shard %q: fst.bin missing", name)
+			return nil, nil, nil, fmt.Errorf("bundle: shard %q: fst.bin missing", name)
 		}
-		sd, err := decodeShard(&manifest, name, func(file string) []byte { return files[name+"/"+file] }, true)
+		sd, err := decodeShard(manifest, name, func(file string) []byte { return files[name+"/"+file] }, true)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 		shards[name] = sd
 	}
-	return &manifest, shards, nil
+	return manifest, shards, files, nil
+}
+
+// ManifestPath is the path of the manifest in a bundle.
+const ManifestPath = "manifest.json"
+
+// ParseManifest decodes a manifest.json and checks what must hold before
+// anything is read or written by it: the format version this build reads, and
+// shard names that are plain directory names.
+func ParseManifest(body []byte) (*Manifest, error) {
+	var m Manifest
+	if err := json.Unmarshal(body, &m); err != nil {
+		return nil, fmt.Errorf("bundle: unmarshal manifest: %w", err)
+	}
+	if m.FormatVersion != BundleFormatVersion {
+		return nil, fmt.Errorf("bundle: format version %d, want %d", m.FormatVersion, BundleFormatVersion)
+	}
+	if err := m.checkShardNames(); err != nil {
+		return nil, fmt.Errorf("bundle: %w", err)
+	}
+	return &m, nil
+}
+
+// File is one file of a bundle. Path is ManifestPath or "<shard>/<name>";
+// Sha256 is of Data. A bundle stream stores each file as its own blob, so a
+// file that did not change between two bundles is neither uploaded nor
+// downloaded again (ADR-0016).
+type File struct {
+	Path   string
+	Sha256 string
+	Data   []byte
+}
+
+// SplitBundle returns the files of a bundle tarball, the manifest first and
+// then every shard's files in manifest order, after the checks of
+// UnpackBundle. The sha256 of manifest.json identifies the bundle: the
+// manifest carries the sha256 of every other file.
+func SplitBundle(bundle []byte) (*Manifest, []File, error) {
+	manifest, _, raw, err := unpackBundle(bytes.NewReader(bundle))
+	if err != nil {
+		return nil, nil, err
+	}
+	refs := manifest.Files()
+	files := make([]File, 0, 1+len(refs))
+	files = append(files, File{Path: ManifestPath, Sha256: sha256Hex(raw[ManifestPath]), Data: raw[ManifestPath]})
+	for _, ref := range refs {
+		files = append(files, File{Path: ref.Path, Sha256: ref.Sha256, Data: raw[ref.Path]})
+	}
+	return manifest, files, nil
+}
+
+// JoinBundle writes files as a bundle tarball: the inverse of SplitBundle,
+// byte for byte. Nothing is checked here; UnpackBundle checks whatever reads
+// the result.
+func JoinBundle(w io.Writer, files []File) error {
+	tw := tar.NewWriter(w)
+	for _, f := range files {
+		// As PackBundle: an empty secondary.bin is left out.
+		if len(f.Data) == 0 && strings.HasSuffix(f.Path, "/secondary.bin") {
+			continue
+		}
+		if err := writeTarFile(tw, f.Path, f.Data); err != nil {
+			return err
+		}
+	}
+	return tw.Close()
+}
+
+// FileRef names one shard file of a bundle with the sha256 its manifest
+// records for it.
+type FileRef struct {
+	Path   string // "<shard>/<name>"
+	Sha256 string
+}
+
+// Files lists every shard file the manifest describes, in bundle order. The
+// manifest itself is not in the list.
+func (m *Manifest) Files() []FileRef {
+	refs := make([]FileRef, 0, len(m.Shards)*len(shardFiles))
+	for _, shard := range m.Shards {
+		meta := m.ShardMeta[shard]
+		for _, f := range shardFiles {
+			sha, _ := meta.expected(f)
+			refs = append(refs, FileRef{Path: shard + "/" + f, Sha256: sha})
+		}
+	}
+	return refs
+}
+
+// ValidFilePath reports whether path can name a file of a bundle: the
+// manifest, or one of the shard files under a valid shard name. A stream's
+// file list is checked with it before anything is downloaded.
+func ValidFilePath(path string) bool {
+	if path == ManifestPath {
+		return true
+	}
+	shard, name, ok := strings.Cut(path, "/")
+	if !ok || !validShardName(shard) {
+		return false
+	}
+	for _, f := range shardFiles {
+		if name == f {
+			return true
+		}
+	}
+	return false
 }
 
 // shardFiles are the files of a shard, in bundle and directory order. A shard
