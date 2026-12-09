@@ -103,7 +103,15 @@ type idleTransport struct{ p *Proxy }
 
 func (t idleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancelCause(r.Context())
+	request := idleRequest(r)
+	var start time.Time
+	if request.timing != nil {
+		start = time.Now()
+	}
 	resp, err := t.p.transport.RoundTrip(r.WithContext(ctx))
+	if request.timing != nil {
+		request.timing.upstream += time.Since(start)
+	}
 	if err != nil {
 		cancel(nil)
 		if errors.Is(context.Cause(r.Context()), errUpstreamIdle) {
@@ -111,7 +119,6 @@ func (t idleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	request := idleRequest(r)
 	if resp.StatusCode == http.StatusSwitchingProtocols {
 		stream, writable := resp.Body.(io.ReadWriteCloser)
 		flow, wrapped := r.Context().Value(clientFlowKey{}).(*clientFlow)
@@ -131,7 +138,7 @@ func (t idleTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return resp, nil
 	}
 	resp.Body = &idleResponseBody{body: resp.Body, cancel: cancel, ctx: ctx,
-		timeout: t.p.cfg.upstreamTimeout, onIdle: func() { t.p.idleFailure(request, "response body") }}
+		timeout: t.p.cfg.upstreamTimeout, onIdle: func() { t.p.idleFailure(request, "response body") }, timing: request.timing}
 	return resp, nil
 }
 
@@ -141,13 +148,22 @@ type idleResponseBody struct {
 	ctx     context.Context
 	timeout time.Duration
 	onIdle  func()
+	timing  *requestTiming
 }
 
 func (b *idleResponseBody) Read(p []byte) (int, error) {
 	// Cancel the HTTP request to unblock a read, including an HTTP/2
 	// stream. Starting a timer per read gives each chunk a fresh budget.
 	timer := time.AfterFunc(b.timeout, func() { b.cancel(errUpstreamIdle) })
+	var start time.Time
+	if b.timing != nil {
+		start = time.Now()
+	}
 	n, err := b.body.Read(p)
+	if b.timing != nil {
+		b.timing.upstream += time.Since(start)
+		b.timing.bytes += int64(n)
+	}
 	timer.Stop()
 	if errors.Is(context.Cause(b.ctx), errUpstreamIdle) {
 		b.onIdle()

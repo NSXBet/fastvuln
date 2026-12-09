@@ -142,7 +142,7 @@ func TestNothingIsDecidedAfterClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, class := range []Class{IsArtifact, Ambiguous} {
-		if reason, ok := p.judge(context.Background(), class, []Artifact{npm("evil", "1.0.0")}, "https://registry/evil"); ok || reason != "" {
+		if reason, ok := p.judge(context.Background(), class, []Artifact{npm("evil", "1.0.0")}, "https://registry/evil", nil); ok || reason != "" {
 			t.Errorf("judge after Close = %q, %v", reason, ok)
 		}
 	}

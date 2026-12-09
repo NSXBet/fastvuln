@@ -112,6 +112,7 @@ func startProxySession(tool, bin string, args []string, db *installDB, stderr io
 	}
 	s := &proxySession{db: db, notes: &notes{out: stderr, seen: map[string]bool{}}}
 	cfg := installproxy.Config{Hosts: append(installproxy.DefaultHosts(), extra...), Decide: s.decide, Upstream: upstream, Roots: roots}
+	cfg.Recorder = events.FromContext(db.ctx)
 	if on(os.Getenv("FASTVULN_PROXY_DEBUG")) {
 		cfg.Logf = func(format string, args ...any) {
 			fmt.Fprintf(stderr, "fastvuln proxy: "+format+"\n", args...)

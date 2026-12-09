@@ -23,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 )
 
 // Host is a registry host the proxy intercepts.
@@ -126,6 +128,8 @@ const proxyUser = "fastvuln"
 type Config struct {
 	Hosts  []Host
 	Decide Decider
+	// Recorder collects only counts and timings. Nil disables metrics.
+	Recorder *events.Recorder
 	// Upstream is the proxy to reach an authority through, nil for none
 	// (UpstreamProxy reads it from the environment).
 	Upstream func(scheme, authority string) *url.URL
@@ -175,6 +179,7 @@ type Config struct {
 // The tests named TestNotSeen* show each of these.
 type Proxy struct {
 	cfg       Config
+	metrics   *requestMetrics
 	authority *Authority
 	listener  net.Listener
 	outer     *http.Server // what clients connect to
@@ -255,6 +260,7 @@ func Start(cfg Config) (*Proxy, error) {
 		conns:       map[net.Conn]struct{}{},
 	}
 	p.ctx, p.cancel = context.WithCancel(context.Background())
+	p.metrics = newRequestMetrics(cfg.Recorder)
 	p.transport = &http.Transport{
 		Proxy: func(r *http.Request) (*url.URL, error) {
 			authority := r.URL.Host
@@ -366,6 +372,7 @@ func (p *Proxy) Close() error {
 }
 
 func (p *Proxy) shutdown() error {
+	defer p.metrics.finish()
 	p.mu.Lock()
 	p.closed = true
 	idle := make(chan struct{})
@@ -668,13 +675,20 @@ func (p *Proxy) intercepted(w http.ResponseWriter, r *http.Request, host *Host, 
 	shown := scheme + "://" + target.Host + target.EscapedPath()
 	class, candidates := Classify(host.Kind, r.URL.Path)
 	request := interceptedRequest{shown: shown, candidates: candidates, bypassAuthority: authority}
-	ctx := context.WithValue(r.Context(), interceptedKey{}, request)
 	if class == NotArtifact {
 		// Not a package file by its name: metadata, as far as the proxy can
 		// tell. It is forwarded without a decision (see Proxy).
 		p.logf("pass %s %s", r.Method, shown)
 	} else {
-		reason, ok := p.judge(ctx, class, candidates, shown)
+		var timing *requestTiming
+		if p.metrics != nil {
+			timing = &requestTiming{start: time.Now()}
+		}
+		reason, ok := p.judge(r.Context(), class, candidates, shown, timing)
+		if timing != nil && timing.sample {
+			defer p.metrics.record(timing)
+			request.timing = timing
+		}
 		if !ok {
 			closing(w)
 			return
@@ -686,6 +700,7 @@ func (p *Proxy) intercepted(w http.ResponseWriter, r *http.Request, host *Host, 
 		}
 		p.logf("allow %s %s (%s)", r.Method, shown, describe(candidates))
 	}
+	ctx := context.WithValue(r.Context(), interceptedKey{}, request)
 	out := r.WithContext(ctx)
 	out.URL, out.Host = &target, target.Host
 	p.forwardRequest(w, out)
@@ -695,7 +710,7 @@ func (p *Proxy) intercepted(w http.ResponseWriter, r *http.Request, host *Host, 
 // reason to refuse, "" to forward; ok is false when the proxy is closing,
 // and the request is then neither forwarded nor recorded. Close waits for
 // the whole of it, so a refusal is in Refusals before Close returns.
-func (p *Proxy) judge(ctx context.Context, class Class, candidates []Artifact, shown string) (reason string, ok bool) {
+func (p *Proxy) judge(ctx context.Context, class Class, candidates []Artifact, shown string, timing *requestTiming) (reason string, ok bool) {
 	if !p.begin() {
 		return "", false
 	}
@@ -715,6 +730,16 @@ func (p *Proxy) judge(ctx context.Context, class Class, candidates []Artifact, s
 			reason = fmt.Sprintf("fastvuln blocked the install:\n  cannot check %s: %v", describe(candidates), err)
 		}
 	}
+	if timing != nil {
+		timing.verdict = events.ValueAllowed
+		if noAnswer {
+			timing.verdict = events.ValueNoAnswer
+		} else if reason != "" {
+			timing.verdict = events.ValueRefused
+		}
+		timing.judge = time.Since(timing.start)
+		timing.sample = p.metrics.count(timing.verdict)
+	}
 	if reason == "" {
 		// Allowed, but Close gave up waiting meanwhile: what the decision
 		// read may be gone, and nobody is left to be told.
@@ -730,6 +755,7 @@ type interceptedRequest struct {
 	shown           string
 	candidates      []Artifact
 	bypassAuthority string
+	timing          *requestTiming
 }
 
 func (p *Proxy) recordRefusal(request interceptedRequest, reason string, noAnswer bool) {
