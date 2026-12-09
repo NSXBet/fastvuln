@@ -1,0 +1,66 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Two tags pushed together run one after the other, never interleaved.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write # GoReleaser creates the GitHub release
+  id-token: write # npm provenance
+
+env:
+  GORELEASER_VERSION: v2.20.5
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+
+      - name: GoReleaser
+        run: go run github.com/goreleaser/goreleaser/v2@"${GORELEASER_VERSION}" release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Build the npm packages
+        id: npm
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          bun packages/cli-npm/scripts/build.ts --version "${version}" --dist dist --out dist/npm | tee dist/npm-dirs.txt
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      # Platform packages first, the main package last (the order build.ts
+      # prints). A version that is already on the registry is skipped, so a
+      # failed run can be re-run.
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ steps.npm.outputs.version }}
+        run: |
+          case "${VERSION}" in
+            *-*) tag=next ;;
+            *) tag=latest ;;
+          esac
+          while IFS= read -r dir; do
+            name="$(node -p "require('${dir}/package.json').name")"
+            if [ -n "$(npm view "${name}@${VERSION}" version 2>/dev/null)" ]; then
+              echo "skip ${name}@${VERSION}: already published"
+              continue
+            fi
+            echo "publish ${name}@${VERSION} (tag ${tag})"
+            (cd "${dir}" && npm publish --access public --provenance --tag "${tag}")
+          done < dist/npm-dirs.txt

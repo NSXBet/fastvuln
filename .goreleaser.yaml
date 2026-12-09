@@ -58,6 +58,30 @@ changelog:
   filters:
     exclude: ["^docs:", "^test:", "^chore:"]
 
+# Not a draft: the Homebrew cask and the npm packages are built from these
+# assets, and a draft's download URLs answer 404 to everyone but the
+# maintainers. Prereleases (v1.2.3-rc.1) are flagged as such by "auto".
 release:
-  draft: true
+  draft: false
   prerelease: auto
+
+# brew install nsxbet/tap/fastvuln
+# Skipped for prereleases (skip_upload: auto). The binaries are not signed or
+# notarized yet, so the hook clears the quarantine attribute (see
+# docs/releasing.md).
+homebrew_casks:
+  - name: fastvuln
+    ids: [fastvuln]
+    homepage: https://github.com/NSXBet/fastvuln
+    description: Offline vulnerability and malware checks before a package installs
+    repository:
+      owner: NSXBet
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    skip_upload: auto
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/fastvuln"]
+          end
