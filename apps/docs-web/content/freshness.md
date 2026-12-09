@@ -177,4 +177,4 @@ check 2026-12-09 00:45:11.331 by cli, exit 1: command 0.228 ms, ...
 
 `FASTVULN_TIMINGS=1` prints the same tree to stderr after any check, scan or sync.
 
-After the answer is ready, fastvuln encodes the metrics line. Once the worker starts, it waits up to 100 ms for storage and cleanup. Optional timings output has a separate 10 ms budget. It cannot cancel a system call already in progress. A log failure does not alter the answer or exit code.
+After the answer is ready, fastvuln encodes the metrics line. It waits up to 100 ms for the storage worker, then up to 10 ms for the optional timings worker. These budgets start when each worker runs. They are not a total cap on time after the answer. A write already in progress may finish after the wait. A log failure does not alter the answer or exit code.

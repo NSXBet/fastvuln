@@ -84,6 +84,51 @@ func TestMetricsPreparationDoesNotUseIOBudget(t *testing.T) {
 	}
 }
 
+type blockedTimingsWriter struct {
+	started chan string
+	unblock chan struct{}
+}
+
+func (w blockedTimingsWriter) Write(p []byte) (int, error) {
+	w.started <- string(p)
+	<-w.unblock
+	return len(p), nil
+}
+
+func TestMetricsTimingsWithBlockedWriter(t *testing.T) {
+	logs := logEnv(t)
+	t.Setenv("FASTVULN_TIMINGS", "1")
+	t.Setenv("FASTVULN_SOURCES", "osv")
+	t.Setenv("FASTVULN_SYNC", "0")
+	root := cacheRoot(t, time.Now().Add(-time.Hour))
+	w := blockedTimingsWriter{started: make(chan string, 1), unblock: make(chan struct{})}
+	defer close(w.unblock)
+
+	returned := make(chan int, 1)
+	go func() {
+		returned <- check([]string{"--cache-dir", root, "npm", "lodash", "4.17.20"}, nil, io.Discard, w)
+	}()
+	select {
+	case output := <-w.started:
+		if !strings.Contains(output, "check.lookup") {
+			t.Fatalf("expected timings output, got %q", output)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timings never reached the writer")
+	}
+	select {
+	case code := <-returned:
+		if code != fastvuln.ExitFindings {
+			t.Fatalf("exit %d, want findings", code)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("command did not return while the timings writer was blocked")
+	}
+	if got := logLines(t, logs); len(got) != 1 {
+		t.Fatalf("blocked timings writer: got %d log records, want 1", len(got))
+	}
+}
+
 // The log of a check for a named package holds neither the package, nor
 // its version, nor the cache directory, nor the home directory.
 func TestLogPrivacy(t *testing.T) {
@@ -248,11 +293,18 @@ func TestTimingsStatsTrace(t *testing.T) {
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	t.Setenv("FASTVULN_TIMINGS", "1")
 	var out, errOut bytes.Buffer
-	if code := check([]string{"--cache-dir", root, "npm", "lodash", "4.17.21"}, nil, &out, &errOut); code != 0 {
-		t.Fatalf("exit %d: %s", code, errOut.String())
+	timings, err := os.CreateTemp(t.TempDir(), "timings")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(errOut.String(), "\n    check.lookup") || !strings.Contains(errOut.String(), "queries=1") {
-		t.Fatalf("timings:\n%s", errOut.String())
+	defer timings.Close()
+	code := check([]string{"--cache-dir", root, "npm", "lodash", "4.17.21"}, nil, &out, timings)
+	output, err := os.ReadFile(timings.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || !bytes.Contains(output, []byte("\n    check.lookup")) || !bytes.Contains(output, []byte("queries=1")) {
+		t.Fatalf("exit %d, timings:\n%s", code, output)
 	}
 	t.Setenv("FASTVULN_TIMINGS", "")
 	if code := check([]string{"--cache-dir", root, "--json", "npm", "lodash", "4.17.20"}, nil, &out, &errOut); code != 1 {

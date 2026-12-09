@@ -130,14 +130,16 @@ before replacement. A subsequent exec failure or the tool's eventual exit
 cannot be reflected in that record. On Windows the wrapper waits for the
 tool and records its returned exit.
 
-After the verdict, the CLI prepares and encodes the event before starting
-the worker. The worker has a 100 ms budget to open and write the log and
-run retention. An independent 10 ms budget covers optional timings on
-stderr. Each wait starts when its worker runs. Metadata, encoding and
-worker dispatch do not consume the storage budget.
-The worker checks the deadline before the append, retention mutations,
-and stderr output. It cannot interrupt a syscall already in flight, so a
-timed-out write may still complete. No fsync. Logging failures are silent
+After the verdict, the CLI prepares and encodes the event. It waits up to
+100 ms for the storage and retention worker, then up to 10 ms for the
+optional timings worker to render and write stderr. These are per-worker
+budgets, not a total post-verdict cap. Each starts when its worker runs.
+Metadata, encoding and worker dispatch are outside both budgets.
+Workers check their deadline before appending, changing retention state,
+or starting a timings write. A write already in progress cannot be
+canceled and may finish after the wait. In-process callers that supply a
+custom timings writer must allow for this before reusing it.
+There is no fsync. Logging failures are silent
 and do not change stdout or the verdict. A broken timings pipe is ignored.
 `FASTVULN_NO_EVENTS=1` disables all metrics I/O, including retention.
 

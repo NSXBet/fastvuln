@@ -157,7 +157,7 @@ func emit(dir string, ev *events.Event, stderr io.Writer) {
 	if eventsOff() {
 		return
 	}
-	defer func() { _ = recover() }() // an in-process timings writer may panic
+	defer func() { _ = recover() }() // preparation is best effort too
 	if dir == "" {
 		dir = logDir()
 	}
@@ -175,40 +175,35 @@ func emit(dir string, ev *events.Event, stderr io.Writer) {
 	prepared.ProcessUs = time.Since(processStart).Microseconds()
 	line, err := events.Marshal(&prepared)
 	if err == nil && dir != "" {
-		runMetricIO(metricsStorageWait, func(ctx context.Context) []byte {
+		runMetricIO(metricsStorageWait, func(ctx context.Context) {
 			_ = events.WriteCurrentLine(ctx, dir, line)
-			return nil
 		})
 	}
 	if !timings {
 		return
 	}
-	tree := runMetricIO(writeWait, func(ctx context.Context) []byte {
+	runMetricIO(writeWait, func(ctx context.Context) {
 		var tree bytes.Buffer
 		writeTree(&tree, prepared)
 		if ctx.Err() != nil {
-			return nil
+			return
 		}
 		if f, ok := stderr.(*os.File); ok {
 			writeTimings(f, tree.Bytes())
-			return nil
+			return
 		}
-		// In-process callers own their writer. They write the tree only if
-		// it was ready before the deadline, never from a timed-out worker.
-		return tree.Bytes()
+		// Like a file write, a custom writer's Write may outlive the wait.
+		_, _ = stderr.Write(tree.Bytes())
 	})
-	if len(tree) != 0 {
-		_, _ = stderr.Write(tree)
-	}
 }
 
-func runMetricIO(wait time.Duration, work func(context.Context) []byte) []byte {
+func runMetricIO(wait time.Duration, work func(context.Context)) {
 	type budget struct {
 		ctx    context.Context
 		cancel context.CancelFunc
 	}
 	started := make(chan budget, 1)
-	done := make(chan []byte, 1)
+	done := make(chan struct{})
 	go func() {
 		defer close(started)
 		defer close(done)
@@ -216,21 +211,17 @@ func runMetricIO(wait time.Duration, work func(context.Context) []byte) []byte {
 		// Scheduler delays before the worker runs are not stalled I/O.
 		ctx, cancel := context.WithTimeout(context.Background(), wait)
 		started <- budget{ctx, cancel}
-		done <- work(ctx)
+		work(ctx)
 	}()
 	b, ok := <-started
 	if !ok {
-		return nil
+		return
 	}
 	defer b.cancel()
 	select {
-	case tree := <-done:
-		if b.ctx.Err() == nil {
-			return tree
-		}
+	case <-done:
 	case <-b.ctx.Done():
 	}
-	return nil
 }
 
 // terminalText makes strings decoded from a local log safe to print.
