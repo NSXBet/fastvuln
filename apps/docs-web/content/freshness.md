@@ -76,7 +76,9 @@ fastvuln keeps a log of what it did on this machine, for you to read. Nothing is
 
 Every sync, check, scan, and package-manager wrapper records one best-effort line after it has an answer. The line shows when it started, its trigger, command and process durations, CPU time, peak memory, outcome, OSV finding counts, exit code, data age, and phases. The exit code reflects the full verdict, including optional feed findings. Early failures record an `error_code` from a fixed set.
 
-The log never records package names, versions, paths, URLs, advisory IDs, or error messages. Recognized triggers are `cli`, `ci`, `timer`, `install:bun`, `install:npm`, `install:pip`, `install:pnpm`, `install:poetry`, and `install:uv`. Unknown values become `other`. A Unix wrapper records its decision before handing off to the package manager. Its line does not report the package manager's exit code.
+The log never records package names, versions, paths, URLs, advisory IDs, or error messages. Recognized triggers are `cli`, `ci`, `timer`, `install:bun`, `install:npm`, `install:npx`, `install:pip`, `install:pnpm`, `install:poetry`, `install:uv`, and `install:uvx`. Unknown values become `other`.
+
+On Unix without the install proxy, a wrapper records its decision before handing off to the package manager and cannot report the tool's exit code. With the proxy on, `exit` records what the wrapper returned and `child_exit` records the tool's status when available. `proxy_verdict` is separate: `refused`, `no_answer`, or `no_refusal`. No refusal does not mean the proxy saw every download.
 
 An Aikido sync adds a source entry to the same line. It contains only the source name, outcome, counts, and a fixed error code on failure. An optional feed failure does not change the OSV sync outcome.
 

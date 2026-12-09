@@ -3,8 +3,16 @@ package main
 import (
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 )
+
+// forwardedSignals are passed on to a tool run as a child (runTool). A
+// console sends Ctrl-C to every process attached to it already.
+var forwardedSignals = []os.Signal{os.Interrupt}
+
+// exitStatus is the exit code of a child that failed.
+func exitStatus(exit *exec.ExitError) int { return exit.ExitCode() }
 
 // execTool runs the real tool and returns its exit code (Windows has no
 // exec).

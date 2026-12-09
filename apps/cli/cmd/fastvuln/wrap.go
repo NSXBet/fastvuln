@@ -9,10 +9,13 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
@@ -33,16 +36,21 @@ import (
 // malware, a vulnerability at or above FASTVULN_FATAL_SEVERITY (default
 // high), a missing database, one without the ecosystem, a stale one (unless
 // FASTVULN_ALLOW_STALE=1) and fastvuln failing refuse the install; lower
-// vulnerabilities warn. FASTVULN_HOOK=0 skips the check for one command.
+// vulnerabilities warn. FASTVULN_HOOK=0 skips the pre-install check.
+//
+// With FASTVULN_PROXY=1 every command of a wrapped tool, the resolution
+// step included, also runs behind the install proxy (proxy.go), as a child
+// process: the proxy has to outlive it.
 
 // installPlan is how one command's installs are found.
 type installPlan struct {
 	ecosystem string
 	// lockfile, when set, is current and is what the command installs from.
 	lockfile string
-	// resolve, when set, asks the tool what it would install. It may rewrite
-	// files (a lockfile, a manifest); restore puts them back.
-	resolve    func(ctx context.Context) ([]fastvuln.Query, error)
+	// resolve, when set, asks the tool what it would install, running it
+	// with env (nil: the default package manager environment). It may
+	// rewrite files (a lockfile, a manifest); restore puts them back.
+	resolve    func(ctx context.Context, env []string) ([]fastvuln.Query, error)
 	backup     []string // files resolve may rewrite, restored when refused
 	policyFile string
 }
@@ -72,26 +80,72 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 		return 127
 	}
-	var plan *installPlan
-	if !off(os.Getenv("FASTVULN_HOOK")) {
-		if plan, err = planInstall(tool, bin, args); err != nil {
-			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+	handoff := func() { l.finish(&code) }
+	precheck, useProxy := !off(os.Getenv("FASTVULN_HOOK")), proxyWanted()
+	if !precheck && !useProxy {
+		return execTool(bin, name, args, stdin, stdout, stderr, handoff)
+	}
+	var db *installDB
+	// With FASTVULN_PROXY=1 the resolution step and the real command both
+	// run behind the install proxy (proxy.go), which refuses the download
+	// of a package version the policy below refuses.
+	var session *proxySession
+	if useProxy {
+		db = newInstallDB(l, stderr)
+		db.policyFile = policyFile
+		defer db.close()
+		ctx, stop := signal.NotifyContext(db.ctx, forwardedSignals...)
+		defer stop()
+		db.ctx = ctx
+		stderr = sharedWriter(stderr)
+		db.stderr = stderr
+		if session, err = startProxySession(tool, bin, args, db, stderr); err != nil {
+			fmt.Fprintf(stderr, "fastvuln: install proxy: %v\n", err)
+			l.ev.Proxy = events.ProxyNoAnswer
+			return l.fail(err)
+		}
+		defer session.close()
+		if err := ctx.Err(); err != nil {
+			fmt.Fprintf(stderr, "fastvuln: install proxy: %v\n", err)
+			l.ev.Proxy = events.ProxyNoAnswer
 			return l.fail(err)
 		}
 	}
-	if plan != nil {
-		plan.policyFile = policyFile
-		if code := checkInstall(l, plan, stderr); code != 0 {
-			return code
+	if precheck {
+		plan, err := planInstall(tool, bin, args)
+		if err != nil {
+			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+			return l.fail(err)
+		}
+		if plan != nil {
+			plan.policyFile = policyFile
+			if code := checkInstallWithProxy(l, plan, db, session.environ(), session.through(stderr), session); code != 0 {
+				return session.finish(l, code, false, stderr)
+			}
 		}
 	}
-	return execTool(bin, name, args, stdin, stdout, stderr, func() { l.finish(&code) })
+	if session == nil {
+		return execTool(bin, name, args, stdin, stdout, stderr, handoff)
+	}
+	toolCode, childExit := runTool(db.ctx, bin, name, args, session.environ(), stdin, stdout, stderr)
+	code = session.finish(l, toolCode, true, stderr)
+	l.ev.ChildExit = childExit
+	return code
 }
 
 // checkInstall applies the install policy to what plan finds; 0 lets the
 // command run.
 func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
+	return checkInstallWithProxy(l, plan, nil, nil, stderr, nil)
+}
+
+// env is the environment of the resolution step (nil: the default package
+// manager environment). db is shared with the proxy when it is enabled.
+func checkInstallWithProxy(l *cmdLog, plan *installPlan, db *installDB, env []string, stderr io.Writer, session *proxySession) int {
 	ctx := context.Background()
+	if db != nil {
+		ctx = db.ctx
+	}
 	saved, err := saveFiles(plan.backup)
 	if err != nil {
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
@@ -117,18 +171,56 @@ func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
 		}
 		queries = found.Queries()
 	} else {
-		if queries, err = plan.resolve(ctx); err != nil {
+		queries, err = plan.resolve(ctx, env)
+		if ctx.Err() != nil {
+			fmt.Fprintf(stderr, "fastvuln: resolution interrupted: %v\n", ctx.Err())
+			return refuse(l.fail(ctx.Err()))
+		}
+		if session != nil && len(session.proxy.Refusals()) != 0 {
+			// Some resolvers tolerate a refused download and return success.
+			// finish still decides between a finding and an unknown.
+			return refuse(fastvuln.ExitFindings)
+		}
+		if err != nil {
 			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 			return refuse(l.fail(err))
 		}
 	}
-	rep, syncErr, err := installCheck(events.WithRecorder(ctx, l.rec), l, queries, plan.policyFile, stderr)
+	var rep *fastvuln.Report
+	if db == nil {
+		var syncErr error
+		rep, syncErr, err = installCheck(events.WithRecorder(ctx, l.rec), l, queries, plan.policyFile, stderr)
+		if err == nil {
+			l.answered(rep, syncErr)
+		}
+	} else {
+		rep, err = db.check(queries)
+		if err == nil {
+			err = ctx.Err()
+		}
+		if session != nil {
+			session.precheck = rep
+		}
+		if err == nil {
+			writeSuppressed(stderr, rep)
+			warnSources(stderr, rep)
+		}
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 		return refuse(l.fail(err))
 	}
-	l.answered(rep, syncErr)
-	if msg := judge(rep, plan.ecosystem, stderr); msg != "" {
+	var msg string
+	if session != nil {
+		msg, err = judgeProxy(rep, plan.ecosystem, stderr)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return refuse(l.fail(err))
+		}
+	} else {
+		msg = judge(rep, plan.ecosystem, stderr)
+	}
+	if msg != "" {
 		fmt.Fprintln(stderr, msg)
 		return refuse(fastvuln.ExitFindings)
 	}
@@ -139,7 +231,7 @@ func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
 	return 0
 }
 
-// installCheck is check --sync for an install: the hooks' environment
+// installCheck answers a non-proxy wrapper with the environment of the hooks
 // (FASTVULN_SYNC=0, FASTVULN_SYNC_TIMEOUT, FASTVULN_MAX_AGE,
 // FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO).
 func installCheck(ctx context.Context, l *cmdLog, queries []fastvuln.Query, policyFile string, stderr io.Writer) (*fastvuln.Report, error, error) {
@@ -158,9 +250,7 @@ func installCheck(ctx context.Context, l *cmdLog, queries []fastvuln.Query, poli
 	syncOn, after, ref := !off(os.Getenv("FASTVULN_SYNC")), fastvuln.DefaultPollAfter, os.Getenv("FASTVULN_OCI_REPO")
 	rf := refreshFlags{on: &syncOn, timeout: &timeout, pollAfter: &after, oci: ociFlags{ref: &ref}}
 	synced, syncErr := rf.sync(ctx, l, db, maxAge, stderr)
-	rep, err := db.Check(ctx, queries, db.options(fastvuln.CheckOptions{
-		MaxAge: maxAge, Strict: on(os.Getenv("FASTVULN_STRICT")), PolicyFile: policyFile,
-	}))
+	rep, err := db.Check(ctx, queries, installOptions(db, maxAge, policyFile))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -169,6 +259,148 @@ func installCheck(ctx context.Context, l *cmdLog, queries []fastvuln.Query, poli
 	warnSources(stderr, rep)
 	return rep, syncErr, nil
 }
+
+// installDB is opened and synced once. The proxy and its precheck share it.
+type installDB struct {
+	ctx        context.Context
+	stderr     io.Writer
+	policyFile string
+
+	once   sync.Once
+	err    error
+	db     *localSources
+	maxAge time.Duration
+	// A proxy decision may refresh from a goroutine and outlive shutdown.
+	// Publish its completed metrics without making the finalizer wait.
+	refresh atomic.Pointer[installRefresh]
+
+	// reading is held shared by every answer for as long as it reads the
+	// database, and exclusively by close: the database is never closed
+	// (its files unmapped) under a decision of the install proxy.
+	reading  sync.RWMutex
+	checker  *fastvuln.Checker
+	checkErr error
+	closed   bool
+}
+
+type installRefresh struct {
+	attempt bool
+	outcome string
+	err     error
+	sources []events.SourceSync
+}
+
+func installOptions(db *localSources, maxAge time.Duration, policyFile string) fastvuln.CheckOptions {
+	return db.options(fastvuln.CheckOptions{
+		MaxAge: maxAge, Strict: on(os.Getenv("FASTVULN_STRICT")), PolicyFile: policyFile,
+	})
+}
+
+func newInstallDB(l *cmdLog, stderr io.Writer) *installDB {
+	return &installDB{ctx: events.WithRecorder(context.Background(), l.rec), stderr: stderr}
+}
+
+// open opens the database and syncs it when due. A failed sync is reported
+// and not fatal: the checks answer from the installed database and its
+// freshness decides.
+func (d *installDB) open() error {
+	d.once.Do(func() {
+		if d.err = d.ctx.Err(); d.err != nil {
+			return
+		}
+		var timeout time.Duration
+		if d.maxAge, d.err = envDuration("FASTVULN_MAX_AGE", fastvuln.DefaultMaxAge); d.err != nil {
+			return
+		}
+		if timeout, d.err = envDuration("FASTVULN_SYNC_TIMEOUT", DefaultSyncTimeout); d.err != nil {
+			return
+		}
+		if d.db, d.err = openSources("", fastvuln.DefaultName); d.err != nil {
+			return
+		}
+		on, after, ref := !off(os.Getenv("FASTVULN_SYNC")), fastvuln.DefaultPollAfter, os.Getenv("FASTVULN_OCI_REPO")
+		rf := refreshFlags{on: &on, timeout: &timeout, pollAfter: &after, oci: ociFlags{ref: &ref}}
+		var refreshLog cmdLog
+		if rep, err := rf.sync(d.ctx, &refreshLog, d.db, d.maxAge, d.stderr); rep != nil {
+			d.refresh.Store(&installRefresh{
+				attempt: refreshLog.ev.SyncAttempt, outcome: refreshLog.ev.Outcome,
+				err: err, sources: refreshLog.ev.Sources,
+			})
+		}
+	})
+	return d.err
+}
+
+// check is check --sync for the pre-install check.
+func (d *installDB) check(queries []fastvuln.Query) (*fastvuln.Report, error) {
+	if err := d.open(); err != nil {
+		return nil, err
+	}
+	return d.db.Check(d.ctx, queries, installOptions(d.db, d.maxAge, d.policyFile))
+}
+
+// recordMetrics folds the precheck and proxy into the wrapper's one event.
+func (d *installDB) recordMetrics(l *cmdLog, rep *fastvuln.Report) {
+	commandErr := l.ev.ErrorCode
+	var syncErr error
+	if r := d.refresh.Load(); r != nil {
+		l.ev.SyncAttempt, l.ev.Outcome, l.ev.Sources, syncErr = r.attempt, r.outcome, r.sources, r.err
+	}
+	if rep != nil {
+		l.answered(rep, syncErr)
+	} else if syncErr != nil {
+		l.ev.ErrorCode = errorCode(syncErr)
+	}
+	if commandErr != "" {
+		l.ev.ErrorCode = commandErr
+	}
+}
+
+// answer checks queries against one snapshot of the database kept open for
+// the command: the install proxy asks once per download, from many
+// goroutines. The wrapper records one event with all the answers.
+func (d *installDB) answer(queries []fastvuln.Query) (*fastvuln.Report, error) {
+	if err := d.open(); err != nil {
+		return nil, err
+	}
+	d.reading.RLock()
+	if d.checker == nil && d.checkErr == nil && !d.closed {
+		// The first answer opens the snapshot, alone.
+		d.reading.RUnlock()
+		d.reading.Lock()
+		if d.checker == nil && d.checkErr == nil && !d.closed {
+			d.checker, d.checkErr = d.db.NewChecker(installOptions(d.db, d.maxAge, d.policyFile))
+		}
+		d.reading.Unlock()
+		d.reading.RLock()
+	}
+	defer d.reading.RUnlock()
+	switch {
+	case d.closed:
+		return nil, errInstallDBClosed
+	case d.checkErr != nil:
+		return nil, d.checkErr
+	}
+	return d.checker.CheckNpmAliases(queries)
+}
+
+var errInstallDBClosed = errors.New("the command is over")
+
+// close waits for the answers being read, then closes the snapshot. An
+// answer asked for later is an error, never a read of a closed database.
+func (d *installDB) close() {
+	d.reading.Lock()
+	defer d.reading.Unlock()
+	d.closed = true
+	if d.checker != nil {
+		_ = d.checker.Close()
+		d.checker = nil
+	}
+}
+
+// blockedHeader starts the message of an install refused for what it
+// installs.
+const blockedHeader = "fastvuln blocked the install:"
 
 // judge returns why the install is refused, or "" and prints the warnings.
 func judge(rep *fastvuln.Report, ecosystem string, stderr io.Writer) string {
@@ -214,7 +446,7 @@ func judge(rep *fastvuln.Report, ecosystem string, stderr io.Writer) string {
 		}
 	}
 	if len(blocked) > 0 {
-		msg := "fastvuln blocked the install:\n  " + strings.Join(blocked, "\n  ")
+		msg := blockedHeader + "\n  " + strings.Join(blocked, "\n  ")
 		if missingOSV != "" {
 			msg += "\n" + missingOSV
 		}
@@ -247,8 +479,12 @@ func planInstall(tool, bin string, args []string) (*installPlan, error) {
 		return planNpm(bin, args)
 	case "pip":
 		return planPip(bin, args)
-	default:
+	case "uv":
 		return planUv(bin, args)
+	default:
+		// npx and uvx: nothing says what they will fetch before they run.
+		// The install proxy alone checks them.
+		return nil, nil
 	}
 }
 
@@ -275,7 +511,7 @@ func planNpm(bin string, args []string) (*installPlan, error) {
 		if len(pkgs) == 0 {
 			return nil, nil // npm install -g alone installs nothing new
 		}
-		plan.resolve = func(ctx context.Context) ([]fastvuln.Query, error) {
+		plan.resolve = func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
 			dir, err := os.MkdirTemp("", "fastvuln-npm-")
 			if err != nil {
 				return nil, err
@@ -285,9 +521,9 @@ func planNpm(bin string, args []string) (*installPlan, error) {
 				return nil, err
 			}
 			flags := slices.DeleteFunc(slices.Clone(rest), func(a string) bool { return a == "-g" || a == "--global" || a == "--location=global" })
-			cmd := exec.CommandContext(ctx, bin, append([]string{"install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"}, flags...)...)
+			cmd := resolutionCommand(ctx, bin, append([]string{"install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"}, flags...)...)
 			cmd.Dir = dir
-			if err := runQuiet(cmd); err != nil {
+			if err := runQuiet(cmd, env); err != nil {
 				return nil, err
 			}
 			return lockQueries(ctx, filepath.Join(dir, "package-lock.json"))
@@ -311,9 +547,9 @@ func planNpm(bin string, args []string) (*installPlan, error) {
 		return plan, nil
 	}
 	plan.backup = []string{filepath.Join(root, "package.json"), lock}
-	plan.resolve = func(ctx context.Context) ([]fastvuln.Query, error) {
-		cmd := exec.CommandContext(ctx, bin, append(append([]string{sub}, rest...), "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error")...)
-		if err := runQuiet(cmd); err != nil {
+	plan.resolve = func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
+		cmd := resolutionCommand(ctx, bin, append(append([]string{sub}, rest...), "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error")...)
+		if err := runQuiet(cmd, env); err != nil {
 			return nil, err
 		}
 		return lockQueries(ctx, lock)
@@ -328,7 +564,7 @@ func planPip(bin string, args []string) (*installPlan, error) {
 	if sub != "install" || slices.Contains(rest, "--dry-run") {
 		return nil, nil
 	}
-	return &installPlan{ecosystem: "PyPI", resolve: func(ctx context.Context) ([]fastvuln.Query, error) {
+	return &installPlan{ecosystem: "PyPI", resolve: func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
 		report, err := os.CreateTemp("", "fastvuln-pip-*.json")
 		if err != nil {
 			return nil, err
@@ -336,8 +572,8 @@ func planPip(bin string, args []string) (*installPlan, error) {
 		_ = report.Close()
 		defer os.Remove(report.Name())
 		pre := args[:len(args)-len(rest)-1] // global options before "install"
-		cmd := exec.CommandContext(ctx, bin, append(append(slices.Clone(pre), "install", "--dry-run", "--quiet", "--report", report.Name()), rest...)...)
-		if err := runQuiet(cmd); err != nil {
+		cmd := resolutionCommand(ctx, bin, append(append(slices.Clone(pre), "install", "--dry-run", "--quiet", "--report", report.Name()), rest...)...)
+		if err := runQuiet(cmd, env); err != nil {
 			return nil, err
 		}
 		data, err := os.ReadFile(report.Name())
@@ -399,11 +635,10 @@ func planUv(bin string, args []string) (*installPlan, error) {
 			return nil, nil
 		}
 		pre := args[:len(args)-len(prest)-1]
-		return &installPlan{ecosystem: "PyPI", resolve: func(ctx context.Context) ([]fastvuln.Query, error) {
-			cmd := exec.CommandContext(ctx, bin, append(append(slices.Clone(pre), psub, "--dry-run"), prest...)...)
+		return &installPlan{ecosystem: "PyPI", resolve: func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
+			cmd := resolutionCommand(ctx, bin, append(append(slices.Clone(pre), psub, "--dry-run"), prest...)...)
 			var out bytes.Buffer
-			cmd.Env = append(packageManagerEnv(), "FASTVULN_HOOK=0")
-			cmd.Stdout, cmd.Stderr = &out, &out
+			cmd.Stdout, cmd.Stderr, cmd.Env = &out, &out, resolutionEnv(env)
 			if err := cmd.Run(); err != nil {
 				return nil, fmt.Errorf("%s: %w\n%s", strings.Join(cmd.Args, " "), err, out.String())
 			}
@@ -443,14 +678,14 @@ func planUv(bin string, args []string) (*installPlan, error) {
 		return plan, nil
 	}
 	plan.backup = []string{filepath.Join(root, "pyproject.toml"), lock}
-	plan.resolve = func(ctx context.Context) ([]fastvuln.Query, error) {
+	plan.resolve = func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
 		resolve := []string{"lock", "--quiet"}
 		if sub == "add" {
 			resolve = append([]string{"add", "--no-sync", "--quiet"}, rest...)
 		}
-		cmd := exec.CommandContext(ctx, bin, resolve...)
+		cmd := resolutionCommand(ctx, bin, resolve...)
 		cmd.Dir = root
-		if err := runQuiet(cmd); err != nil {
+		if err := runQuiet(cmd, env); err != nil {
 			return nil, err
 		}
 		return lockQueries(ctx, lock)
@@ -542,15 +777,34 @@ func lockQueries(ctx context.Context, path string) ([]fastvuln.Query, error) {
 	return found.Queries(), nil
 }
 
+func resolutionCommand(ctx context.Context, bin string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, bin, args...)
+	// Descendants can hold the resolver's output pipes open after a signal.
+	// Do not let that prevent cleanup for a command using the proxy.
+	if ctx.Done() != nil {
+		cmd.WaitDelay = time.Second
+	}
+	return cmd
+}
+
 // runQuiet runs a resolution step; its output is shown only when it fails.
-func runQuiet(cmd *exec.Cmd) error {
+func runQuiet(cmd *exec.Cmd, env []string) error {
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	cmd.Env = append(packageManagerEnv(), "FASTVULN_HOOK=0")
+	cmd.Env = resolutionEnv(env)
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s: %w\n%s", strings.Join(cmd.Args, " "), err, strings.TrimSpace(out.String()))
 	}
 	return nil
+}
+
+func resolutionEnv(env []string) []string {
+	if env == nil {
+		env = packageManagerEnv()
+	} else {
+		env = slices.Clone(env)
+	}
+	return append(env, "FASTVULN_HOOK=0")
 }
 
 // realTool finds tool on PATH, skipping this binary: a symlink named npm

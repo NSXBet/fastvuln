@@ -19,7 +19,7 @@ import (
 func TestWrapStrictUnknown(t *testing.T) {
 	wrapEnv(t, cacheRoot(t, time.Now().Add(-time.Hour)))
 	t.Chdir(t.TempDir())
-	plan := &installPlan{ecosystem: "npm", resolve: func(context.Context) ([]fastvuln.Query, error) {
+	plan := &installPlan{ecosystem: "npm", resolve: func(context.Context, []string) ([]fastvuln.Query, error) {
 		return []fastvuln.Query{{Ecosystem: "npm", Name: "lodash", Version: "unparseable"}}, nil
 	}}
 	var stderr bytes.Buffer
@@ -83,7 +83,8 @@ func TestWrapNpmRefusesAndRestores(t *testing.T) {
 		t.Fatalf("plan %+v, %v: want a resolution", plan, err)
 	}
 	var stderr bytes.Buffer
-	if code := checkInstall(&cmdLog{}, plan, &stderr); code != fastvuln.ExitFindings {
+	l := &cmdLog{}
+	if code := checkInstall(l, plan, &stderr); code != fastvuln.ExitFindings {
 		t.Fatalf("exit %d, stderr %s", code, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "fastvuln blocked the install") || !strings.Contains(stderr.String(), "lodash@4.17.20") {
@@ -117,7 +118,8 @@ func TestWrapNpmLockfileFastPath(t *testing.T) {
 			t.Fatalf("%v: plan %+v, %v: want the lockfile", args, plan, err)
 		}
 		var stderr bytes.Buffer
-		if code := checkInstall(&cmdLog{}, plan, &stderr); code != 0 {
+		l := &cmdLog{}
+		if code := checkInstall(l, plan, &stderr); code != 0 {
 			t.Fatalf("%v: exit %d, stderr %s", args, code, stderr.String())
 		}
 	}

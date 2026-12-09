@@ -5,6 +5,9 @@
 //   /npm/<name>                an npm registry (packuments and tarballs)
 //   /simple/<name>/            a PyPI simple index (PEP 503) with wheels
 //
+// Every package is also a command of its own name (an npm bin, a Python
+// console script) that prints the name, so npx and uvx have something to run.
+//
 // Nothing reaches the internet: every package the managers install, and the
 // database itself, comes from here.
 import { createHash } from "node:crypto";
@@ -42,11 +45,13 @@ const sha = (alg: string, data: Uint8Array, encoding: "hex" | "base64" | "base64
 
 type NpmVersion = { tarball: Uint8Array; manifest: Record<string, unknown> };
 
+const npmManifest = (name: string) => ({ name, version: VERSION, main: "index.js", bin: { [name]: "cli.js" } });
+
 function npmTarball(name: string): Uint8Array {
-  const manifest = { name, version: VERSION, main: "index.js" };
   return tgz([
-    { name: "package/package.json", data: JSON.stringify(manifest) },
+    { name: "package/package.json", data: JSON.stringify(npmManifest(name)) },
     { name: "package/index.js", data: `module.exports = ${JSON.stringify(name)};\n` },
+    { name: "package/cli.js", data: `#!/usr/bin/env node\nconsole.log(${JSON.stringify("ran " + name)});\n` },
   ]);
 }
 
@@ -54,9 +59,10 @@ function wheel(name: string): { file: string; data: Uint8Array } {
   const mod = name.replaceAll("-", "_");
   const info = `${mod}-${VERSION}.dist-info`;
   const files: Record<string, string> = {
-    [`${mod}/__init__.py`]: `NAME = ${JSON.stringify(name)}\n`,
+    [`${mod}/__init__.py`]: `NAME = ${JSON.stringify(name)}\n\n\ndef main():\n    print("ran " + NAME)\n`,
     [`${info}/METADATA`]: `Metadata-Version: 2.1\nName: ${name}\nVersion: ${VERSION}\n`,
     [`${info}/WHEEL`]: "Wheel-Version: 1.0\nGenerator: fastvuln-e2e\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    [`${info}/entry_points.txt`]: `[console_scripts]\n${name} = ${mod}:main\n`,
   };
   const record = Object.entries(files)
     .map(([p, d]) => {
@@ -69,7 +75,9 @@ function wheel(name: string): { file: string; data: Uint8Array } {
   return { file: `${mod}-${VERSION}-py3-none-any.whl`, data: zip(Object.entries(files).map(([name, data]) => ({ name, data }))) };
 }
 
-export type Server = { url: string; stop: () => void; feedDown: (down: boolean) => void; feed304s: () => number };
+// served lists the package files (npm tarballs, wheels) handed out so far,
+// by file name: a test that says "nothing was downloaded" reads it.
+export type Server = { url: string; stop: () => void; feedDown: (down: boolean) => void; feed304s: () => number; served: () => string[] };
 
 // startServer serves the fixtures; extraNpm adds packed tarballs (the Bun
 // scanner and its client), keyed by package name.
@@ -77,7 +85,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   const osv = { npm: zip(osvRecords("npm").map((r) => ({ name: `${r.id}.json`, data: JSON.stringify(r) }))), PyPI: zip(osvRecords("PyPI").map((r) => ({ name: `${r.id}.json`, data: JSON.stringify(r) }))) };
   const npm = new Map<string, Map<string, NpmVersion>>();
   for (const name of Object.values(PACKAGES)) {
-    npm.set(name, new Map([[VERSION, { tarball: npmTarball(name), manifest: { name, version: VERSION } }]]));
+    npm.set(name, new Map([[VERSION, { tarball: npmTarball(name), manifest: npmManifest(name) }]]));
   }
   for (const [name, { version, tarball, dependencies }] of Object.entries(extraNpm)) {
     npm.set(name, new Map([[version, { tarball, manifest: { name, version, dependencies } }]]));
@@ -91,6 +99,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   let uploads = 0;
   let feedDown = false;
   let feed304s = 0;
+  const served: string[] = [];
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -156,6 +165,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       }
       if ((m = match(/^\/npm\/((?:@[^/]+\/)?[^/]+)\/-\/(.+)-(\d+\.\d+\.\d+)\.tgz$/))) {
         const v = npm.get(m[1])?.get(m[3]);
+        if (v) served.push(path.split("/").pop()!);
         return v ? new Response(v.tarball) : new Response("not found", { status: 404 });
       }
       if ((m = match(/^\/npm\/((?:@[^/]+\/)?[^/]+)\/?$/))) {
@@ -187,12 +197,16 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       }
       if ((m = match(/^\/files\/(.+)$/))) {
         const f = files.get(m[1]);
-        return f ? new Response(f) : new Response("not found", { status: 404 });
+        if (!f) return new Response("not found", { status: 404 });
+        served.push(m[1]);
+        // As files.pythonhosted.org answers: pip keeps a file in its cache
+        // only when the response says it may.
+        return new Response(f, { headers: { "Cache-Control": "max-age=365000000, immutable, public" } });
       }
       return new Response("not found", { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, feedDown: (down) => { feedDown = down; }, feed304s: () => feed304s, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, feedDown: (down) => { feedDown = down; }, feed304s: () => feed304s, stop: () => server.stop(true), served: () => [...served] };
 }
 
 function html(links: string[]): Response {

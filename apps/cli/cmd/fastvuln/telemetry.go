@@ -69,7 +69,7 @@ func logDir() string {
 
 func logTrigger(trigger string) string {
 	switch trigger {
-	case "cli", "ci", "timer", "install:bun", "install:pnpm", "install:poetry", "install:npm", "install:pip", "install:uv":
+	case "cli", "ci", "timer", "install:bun", "install:pnpm", "install:poetry", "install:npm", "install:npx", "install:pip", "install:uv", "install:uvx":
 		return trigger
 	default:
 		return "other"

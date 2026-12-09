@@ -11,6 +11,23 @@ const root = join(import.meta.dir, "..");
 const repoRoot = join(root, "..", "..");
 const sub = "/fastvuln/";
 
+test("the install proxy guide scopes Python refusals to observed requests", () => {
+  const guide = readFileSync(join(root, "content", "install-hooks.md"), "utf8");
+  const python = guide.split("\n").filter((line) => line.includes("source distribution") && line.includes("resolution"));
+  expect(python).toHaveLength(2);
+  for (const line of python) {
+    expect(line).toMatch(/before forwarding/);
+    expect(line).toMatch(/cached or unobserved/);
+  }
+});
+
+test("the wrapper guide distinguishes pre-install checks from proxy checks", () => {
+  const guide = readFileSync(join(root, "content", "install-hooks.md"), "utf8");
+  expect(guide).toContain("not pre-checked");
+  expect(guide).toContain("Without `FASTVULN_PROXY=1`, the `npx` and `uvx` shims pass through unchecked");
+  expect(guide).not.toContain("a command that installs and is not on it is not checked");
+});
+
 /** `vitepress build` with DOCS_BASE (and DOCS_OUT) set, into its own folder. */
 function build(base: string, out: string) {
   const run = Bun.spawnSync(["bun", "--bun", "vitepress", "build"], {

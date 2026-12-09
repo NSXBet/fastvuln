@@ -493,6 +493,34 @@ func (c *Checker) Close() error {
 	return errors.Join(errs...)
 }
 
+// CheckNpmAliases answers the exact queries and their indexed npm case
+// variants. A registry mirror can fold names that the advisory index
+// distinguishes. Exact results come first, then results for variants.
+func (c *Checker) CheckNpmAliases(queries []Query) (*Report, error) {
+	expanded := slices.Clip(queries)
+	for _, q := range queries {
+		if q.Ecosystem != "npm" {
+			continue
+		}
+		var names []string
+		for _, engine := range []*vulndb.Engine{c.engine, c.aikido} {
+			if engine == nil {
+				continue
+			}
+			aliases, err := engine.NpmAliases(q.Name)
+			if err != nil {
+				return nil, err
+			}
+			names = append(names, aliases...)
+		}
+		slices.Sort(names)
+		for _, name := range slices.Compact(names) {
+			expanded = append(expanded, Query{Ecosystem: q.Ecosystem, Name: name, Version: q.Version})
+		}
+	}
+	return c.Check(expanded), nil
+}
+
 // Check answers queries using freshness and exception expiry at the call.
 func (c *Checker) Check(queries []Query) *Report {
 	now := c.db.now()

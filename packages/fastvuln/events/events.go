@@ -89,16 +89,18 @@ type Event struct {
 
 	// Check (and scan). SyncUs is the part of DurationUs spent on the sync in
 	// front of it (check --sync), with that sync's outcome in Outcome.
-	Queries    int    `json:"queries,omitempty"`
-	Vulnerable int    `json:"vulnerable,omitempty"`
-	Malware    int    `json:"malware,omitempty"`
-	Unknown    int    `json:"unknown,omitempty"`
-	Exit       *int   `json:"exit,omitempty"`
-	Database   string `json:"database,omitempty"`    // fresh, stale or missing, after any sync
-	AgeSeconds *int64 `json:"age_seconds,omitempty"` // data age (now - verified_at) when answered
-	SyncUs     int64  `json:"sync_us,omitempty"`
-	Severities Counts `json:"severities,omitempty"` // findings by worst severity, malware apart
-	Skipped    int    `json:"skipped,omitempty"`    // lockfile entries a scan could not check
+	Queries    int          `json:"queries,omitempty"`
+	Vulnerable int          `json:"vulnerable,omitempty"`
+	Malware    int          `json:"malware,omitempty"`
+	Unknown    int          `json:"unknown,omitempty"`
+	Exit       *int         `json:"exit,omitempty"`
+	ChildExit  *int         `json:"child_exit,omitempty"` // when the install proxy ran a child
+	Proxy      ProxyVerdict `json:"proxy_verdict,omitempty"`
+	Database   string       `json:"database,omitempty"`    // fresh, stale or missing, after any sync
+	AgeSeconds *int64       `json:"age_seconds,omitempty"` // data age (now - verified_at) when answered
+	SyncUs     int64        `json:"sync_us,omitempty"`
+	Severities Counts       `json:"severities,omitempty"` // findings by worst severity, malware apart
+	Skipped    int          `json:"skipped,omitempty"`    // lockfile entries a scan could not check
 
 	// Spans are the command's phases, in the order they started.
 	// DroppedSpans counts those past MaxSpans or MaxLineBytes; Truncated
@@ -120,6 +122,20 @@ type SourceSync struct {
 
 // Counts are findings by severity: "malware", "critical", "high", ….
 type Counts map[string]int
+
+// ProxyVerdict is what the install proxy observed, independent of the exit
+// status of the wrapper or child. No refusal does not imply full coverage.
+type ProxyVerdict string
+
+const (
+	ProxyNoRefusal ProxyVerdict = "no_refusal"
+	ProxyRefused   ProxyVerdict = "refused"
+	ProxyNoAnswer  ProxyVerdict = "no_answer"
+)
+
+func (v ProxyVerdict) Valid() bool {
+	return v == ProxyNoRefusal || v == ProxyRefused || v == ProxyNoAnswer
+}
 
 // ErrorCode is the category of a failure: a closed set, so the log can be
 // counted by cause without reading free text.

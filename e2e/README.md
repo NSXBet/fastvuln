@@ -56,6 +56,30 @@ A refusal passes only when the output gives the case's reason (the
 advisory id, "no local database", "stale"), and an install only when the
 package is on disk.
 
+## The install proxy
+
+npm, npx, pip, uv and uvx then run once more with `FASTVULN_PROXY=1`, the
+local registry added to `FASTVULN_PROXY_HOSTS` with its ecosystem, and a cache of their own
+per case:
+
+| case | cache | expected |
+| --- | --- | --- |
+| a refused version, through a command that has no pre-install check (`npm exec`, `npx`, `pip download`, `uv run --with`, `uvx`) | cold | refused at the download: the registry never hands the file out |
+| a clean package | cold | installs or runs, through the proxy |
+| a refused version, installed | warm | refused by the pre-install check, without a download |
+| a refused version, `npx` and `uvx` | warm | runs: the recorded gap, a cached package makes no request |
+| `proxy` and `noproxy` in `.npmrc`, `proxy` in `pip.conf` | cold | the tool still goes through the install proxy, and the install proxy goes out through the proxy of the user |
+
+A case passes on four things: the exit code, the reason in the output, what
+must not be in the output, and whether the registry served the package
+file. The registry is plain HTTP here, so these cases do not exercise the
+certificates; `mise run e2e` ends with the Go test that does, against the
+real clients (`TestClientsEnforceTheNameConstraints`): npm, Node, pip and
+uv each have to refuse a certificate for a host outside the name
+constraints of the proxy's authority.
+
+## Isolation
+
 Each run gets its own `HOME`, caches and tool configuration under a
 temporary directory; nothing in your own configuration is read or
 changed. Two exceptions:

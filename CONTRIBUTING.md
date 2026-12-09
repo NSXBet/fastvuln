@@ -42,6 +42,8 @@ will go green.
   test database is `testdata/check.bundle`, which a test in
   `packages/fastvuln/internal/fixture` keeps equal to the SDK fixture
   (`go test ./internal/fixture -run CLIBundle -update` rewrites it).
+  `internal/installproxy` is the opt-in install proxy (ADR-0017); one of its
+  tests runs the real npm, Node, pip and uv when they are on `PATH`.
 - `packages/client` (typed client for the CLI) and `packages/bun-scanner`
   (the Bun security scanner built on it) are TypeScript.
 - `apps/docs-web` is the documentation site: Markdown in `content/`, the

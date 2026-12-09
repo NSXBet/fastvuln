@@ -341,19 +341,20 @@ type SyncStats struct {
 
 // CheckStats are the checks of one trigger.
 type CheckStats struct {
-	Trigger      string         `json:"trigger"`
-	Count        int            `json:"count"`
-	Queries      int            `json:"queries"`
-	Duration     Percentiles    `json:"duration_ms"`
-	PerPackageUs float64        `json:"per_package_us"` // total check time (sync excluded) / packages
-	SyncedInline int            `json:"synced_inline"`  // checks whose sync reached the network
-	SyncUs       Percentiles    `json:"sync_us"`        // of those
-	SyncFailed   int            `json:"sync_failed"`    // checks whose sync failed
-	Exit         map[int]int    `json:"exit"`           // 0 clean, 1 findings, 2 no answer, 256 outside the byte range
-	Findings     int            `json:"findings"`       // vulnerable results
-	Malware      int            `json:"malware"`
-	Severities   map[string]int `json:"severities,omitempty"`
-	DataAge      Percentiles    `json:"data_age_seconds"` // how old the answers were
+	Trigger       string                      `json:"trigger"`
+	Count         int                         `json:"count"`
+	Queries       int                         `json:"queries"`
+	Duration      Percentiles                 `json:"duration_ms"`
+	PerPackageUs  float64                     `json:"per_package_us"` // total check time (sync excluded) / packages
+	SyncedInline  int                         `json:"synced_inline"`  // checks whose sync reached the network
+	SyncUs        Percentiles                 `json:"sync_us"`        // of those
+	SyncFailed    int                         `json:"sync_failed"`    // checks whose sync failed
+	Exit          map[int]int                 `json:"exit"`           // 0 clean, 1 findings, 2 no answer, 256 outside the byte range
+	ProxyVerdicts map[events.ProxyVerdict]int `json:"proxy_verdicts,omitempty"`
+	Findings      int                         `json:"findings"` // vulnerable results
+	Malware       int                         `json:"malware"`
+	Severities    map[string]int              `json:"severities,omitempty"`
+	DataAge       Percentiles                 `json:"data_age_seconds"` // how old the answers were
 }
 
 // Percentiles of a sample; zero when empty.

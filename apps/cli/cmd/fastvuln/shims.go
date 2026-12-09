@@ -12,20 +12,25 @@ import (
 	"strings"
 )
 
-// Shims: a directory of symlinks named npm, pip, pip3 and uv that all point
-// at this binary. Started under one of those names the binary behaves as
-// `fastvuln <tool> <args>` (see shimTool), so a directory on PATH covers every
-// way a tool is started: a shell, a script, a mise task, mise exec.
+// Shims: a directory of symlinks named npm, npx, pip, pip3, uv and uvx that
+// all point at this binary. Started under one of those names the binary
+// behaves as `fastvuln <tool> <args>` (see shimTool), so a directory on PATH
+// covers every way a tool is started: a shell, a script, a mise task, mise
+// exec.
+//
+// npx and uvx say nothing about what they fetch before they run, so there
+// is no pre-install check for them: their shims run the real tool behind
+// the install proxy when FASTVULN_PROXY=1 and are the real tool otherwise.
 //
 // No loop is possible: the shim directory comes first on PATH, but realTool
 // skips every PATH entry that resolves to this binary, so the shim never finds
 // itself and goes on to the real tool.
 
 // shimNames maps each shim to the policy it applies.
-var shimNames = map[string]string{"npm": "npm", "pip": "pip", "pip3": "pip", "uv": "uv"}
+var shimNames = map[string]string{"npm": "npm", "npx": "npx", "pip": "pip", "pip3": "pip", "uv": "uv", "uvx": "uvx"}
 
 // shimOrder lists the shims in a stable order.
-var shimOrder = []string{"npm", "pip", "pip3", "uv"}
+var shimOrder = []string{"npm", "npx", "pip", "pip3", "uv", "uvx"}
 
 // shimPolicyFile finds a policy installed beside the shim, not beside
 // the target binary or in the checkout the shim is checking. The action

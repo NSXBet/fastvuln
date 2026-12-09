@@ -65,6 +65,12 @@ func appendEvent(b []byte, ev *Event, at []byte) []byte {
 	if ev.Exit != nil {
 		b = appendInt(b, "exit", int64(*ev.Exit), false)
 	}
+	if ev.ChildExit != nil {
+		b = appendInt(b, "child_exit", int64(*ev.ChildExit), false)
+	}
+	if ev.Proxy.Valid() {
+		b = appendStr(b, "proxy_verdict", string(ev.Proxy), false)
+	}
 	b = appendStr(b, "database", ev.Database, true)
 	if ev.AgeSeconds != nil {
 		b = appendInt(b, "age_seconds", *ev.AgeSeconds, false)

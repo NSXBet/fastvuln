@@ -168,6 +168,9 @@ func (e *Engine) LookupWithUncertainty(ecosystem, pkg, version string) (Verdict,
 	return e.e.LookupWithUncertainty(ecosystem, pkg, version)
 }
 
+// NpmAliases returns other indexed spellings of an npm package name.
+func (e *Engine) NpmAliases(pkg string) ([]string, error) { return e.e.NpmAliases(pkg) }
+
 // Ecosystems returns the ecosystems loaded.
 func (e *Engine) Ecosystems() []string { return e.e.Shards() }
 

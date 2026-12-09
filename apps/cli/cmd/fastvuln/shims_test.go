@@ -20,7 +20,9 @@ func TestShimTool(t *testing.T) {
 		{`C:\shims\UV.EXE`, "uv", "uv"},
 		{"fastvuln", "", ""},
 		{"fastvuln.test", "", ""},
-		{"npx", "", ""},
+		{"npx", "npx", "npx"},
+		{"/shims/uvx", "uvx", "uvx"},
+		{"pnpm", "", ""},
 	} {
 		name, tool := shimTool(tc.argv0)
 		if name != tc.name || tool != tc.tool {

@@ -140,7 +140,7 @@ fastvuln shims install
 export PATH="$HOME/.config/fastvuln/shims:$PATH"
 ```
 
-`fastvuln shims install` links `npm`, `pip`, `pip3` and `uv` in that directory to the fastvuln binary. Run as one of them, fastvuln checks, then runs the real tool found further down `PATH`. `fastvuln shims uninstall` removes the links, and `fastvuln shims print` shows the directory and the snippets. To set it up for a whole project, see [Use it with mise](mise.md). Not on Windows yet.
+`fastvuln shims install` links `npm`, `npx`, `pip`, `pip3`, `uv` and `uvx` in that directory to the fastvuln binary. Run as one of them, fastvuln checks, then runs the real tool found further down `PATH`. `fastvuln shims uninstall` removes the links, and `fastvuln shims print` shows the directory and the snippets. To set it up for a whole project, see [Use it with mise](mise.md). Not on Windows yet.
 
 It is built to cost almost nothing:
 
@@ -150,21 +150,86 @@ It is built to cost almost nothing:
 
 ### What a wrapper checks, and what it lets through
 
-A wrapper knows a fixed list of commands that install. It does not guess: any other command goes to the real tool unchanged, with your arguments and your configuration. The real tool also does the resolving, so your registry, `.npmrc`, index URLs and proxies apply to the check exactly as they apply to the install.
+A wrapper pre-checks a fixed list of commands. Other commands are not pre-checked, but the opt-in proxy can still check their downloads. The real tool does the resolving, so your registry, `.npmrc`, index URLs and proxies apply to resolution as they do to the install.
 
-| Tool | Checked | Not checked |
+| Tool | Pre-checked | Not pre-checked |
 |---|---|---|
 | npm | `install` and its aliases (`i`, `add`, ...), `ci`, `update`, `install-test`, `install-ci-test`, with or without `-g` | `npx` and `npm exec`, `npm init` and `npm create`, `npm audit fix`, `npm dedupe`, `npm link`, `npm rebuild` |
 | pip | `pip install` | `pip download`, `pip wheel`, and `python -m pip`, which never starts the wrapper |
 | uv | `uv sync`, `uv run`, `uv add`, `uv pip install`, `uv pip sync` | `uvx` and `uv tool`, `uv run --with`, `uv run` on a script with inline dependencies, `uv build` |
 
+With the [install proxy](#the-install-proxy) on, the wrapped commands in the last column can be checked when they request a recognized file from a listed registry through it.
+
 ::: warning Gap
-The list is an allowlist, so a command that installs and is not on it is not checked. Yarn has no hook at all. A tool started by its full path, or through another launcher (`python -m pip`, `corepack`), does not go through a wrapper or a shim. Treat the wrappers as a guard for the everyday commands, and keep the [CI gate](ci.md) on the lockfile as the check that cannot be skipped.
+Without `FASTVULN_PROXY=1`, the `npx` and `uvx` shims pass through unchecked. Yarn has no hook. A tool started by its full path or through another launcher (`python -m pip`, `corepack`) does not start the wrapper or the proxy. Keep the [CI gate](ci.md) on the lockfile as a separate check.
 :::
 
 ::: warning Gap
-For Python, finding out what would be installed can run package code. `pip install --dry-run`, `uv lock` and `uv pip install --dry-run` build a source distribution to read its metadata when the package has no wheel, and that runs its `setup.py` before fastvuln has an answer (checked with pip 26.2 and uv 0.13). Packages that ship wheels are not affected, and npm resolves without running scripts.
+For Python, finding out what would be installed can run package code. `pip install --dry-run`, `uv lock` and `uv pip install --dry-run` can build a source distribution to read its metadata during resolution, before the pre-install check. With the [install proxy](#the-install-proxy) on, it refuses a blocked source distribution request it recognizes before forwarding it. A cached or unobserved source distribution can still run build code during resolution.
 :::
+
+## The install proxy
+
+The wrappers above read what a command says it will install. The install proxy looks at what the command downloads. It is off unless you turn it on, and it is one more check on top of the wrappers, not a replacement for them or for the [CI gate](ci.md). Read [what it does not see](#what-the-proxy-does-not-see) before you count on it.
+
+```sh
+export FASTVULN_PROXY=1
+fastvuln npx cowsay hello
+fastvuln uvx ruff check
+fastvuln npm install express
+```
+
+With `FASTVULN_PROXY=1` a wrapper starts an HTTPS proxy on a loopback port and stops it when the command exits. The proxy checks the name and version in recognized URL paths it receives for listed registries. It refuses a blocked or unknown download request with `403` before forwarding it. The wrapper prints the reason and exits non-zero, using exit `2` when the proxy could not get an answer. No certificate is installed in a trust store.
+
+What it adds to the pre-install check:
+
+- `npx`, `npm exec`, `uvx`, `uv run --with` and `pip download` get this download check even when there is no pre-install check. `npx` and `uvx` are wrapped for this: `fastvuln npx`, `fastvuln uvx`, and a [shim](#shims-instead-of-aliases) for each. Without `FASTVULN_PROXY=1` they run the real tool unchanged.
+- The proxy can see a request the resolution did not report, such as one a lifecycle script sends through the proxy to a listed registry.
+- Python resolution runs behind the proxy too. It refuses a blocked source distribution request it recognizes before forwarding it, but a cached or unobserved source distribution can still run build code.
+
+When the wrapper has a pre-install check, it still runs before the install. `FASTVULN_HOOK=0` skips that check without turning off an enabled proxy.
+
+### How it works
+
+- **Which hosts.** `registry.npmjs.org`, `registry.yarnpkg.com`, `pypi.org` and `files.pythonhosted.org`. Add registries with `FASTVULN_PROXY_HOSTS=npm=mirror.example,pypi=files.example:8443`. Each comma-separated entry declares an ecosystem and accepts an optional port. Every other host is tunnelled untouched: the proxy cannot read it, and the tool verifies its certificate itself.
+- **Which requests.** On those hosts, a request for a package file: an npm tarball, a wheel or a source distribution, read from the file name in the URL. Every other request (package metadata, index pages, the registry's API) is forwarded. A package file whose name or version cannot be read is refused.
+- **Certificates.** The proxy answers for a registry with a certificate from an authority made for that one command. The authority has a root, whose key signs one intermediate and is dropped at once, and that intermediate, whose key stays in memory. The intermediate carries X.509 name constraints for the hosts above, so a tool that trusts the root accepts it for those hosts and for no other. Only public certificates are written, to a directory of your user that is removed when the command exits. npm 11, Node 26, pip 26.2 and uv 0.13 were each run against a certificate from this authority for another host, and each refused it; `mise run e2e` repeats that.
+- **Who can use it.** Only the command it was started for. The proxy URL in the command's environment holds a random secret, and a request without it gets a `407`.
+- **Your settings.** A proxy you already use (`HTTPS_PROXY`, `proxy` in `.npmrc` or in `pip.conf`) stays the way out. If npm hides a protected proxy setting, fastvuln stops without printing the value or connecting directly. `NO_PROXY` follows the wrapped tool's rules. For intercepted TLS, the proxy uses the wrapped tool's configured CA bundle, or the system roots if none is set. For npm and npx without a `cafile`, `NODE_EXTRA_CA_CERTS` adds roots instead of replacing them. The proxy refuses to start if it cannot reproduce a configured trust policy. The [reference](reference.md#behind-the-install-proxy) lists the variables changed for the child.
+- **Idle connections.** Uploads, response bodies, tunnels and upgraded connections close after 30 seconds without progress. An idle tunnel alone does not make the install fail.
+- **Startup.** npm and npx need one local npm configuration query before the proxy starts. The query does not contact a registry.
+
+Checked with real npm, npx, pip, uv and uvx against the public registries and in `mise run e2e`. Not on Windows yet.
+
+### What the proxy does not see
+
+A clean install behind the proxy means that no download it could judge was refused. It does not mean that everything the command fetched was judged.
+
+::: warning Gap
+A warm cache. A version that is already in the tool's cache is not downloaded, so the proxy never sees it. For the commands the wrappers check, the pre-install check still refuses it. For `npx` and `uvx` nothing does: a refused version that was cached earlier runs.
+:::
+
+::: warning Gap
+Registries that are not on the list. Only the four public hosts and the ones in `FASTVULN_PROXY_HOSTS` are judged. A private registry, a mirror, the same registry reached by its IP address, a Git dependency and a tarball URL on another site all pass as tunnels. The registries named in `.npmrc`, `pip.conf` or `pyproject.toml` are not discovered yet: list them yourself.
+:::
+
+::: warning Gap
+`NO_PROXY`, and programs that do not use the proxy. The wrapper removes entries that overlap an intercepted host and port. An exception limited to a different port can stay. A script that sets the exceptions again or unsets `HTTPS_PROXY` goes around the proxy. So does a command line with `--proxy` or `--noproxy`, and any program that never reads the proxy variables.
+:::
+
+::: warning Gap
+Tools started without the wrapper. The proxy exists only inside `fastvuln npm`, `npx`, `pip`, `uv` and `uvx`, and their shims. `python -m pip`, `corepack`, Yarn and a tool run by its full path do not start it. Bun, pnpm and Poetry have their own hooks and do not use it.
+:::
+
+::: warning Gap
+`fetch` in Node scripts. `fetch` in Node reads the proxy variables only when `NODE_USE_ENV_PROXY` is set. The wrapper sets it, and Node 26 honours it (checked). A Node too old to know the variable ignores it, and a script that downloads with `fetch` then goes straight to the registry.
+:::
+
+Three more limits follow from how the proxy decides:
+
+- **Paths that are not package file names.** A registry that serves package files under a path that does not end in the file's name is not judged: the proxy forwards such a path as metadata.
+- **The name, not the bytes.** The decision is on the name and version in the URL. The proxy does not open the file.
+- **Redirects.** A judged package request can redirect only to a recognized package path on a listed host. The proxy forwards redirects from unjudged requests and reports an unlisted destination as `fastvuln: not checked: … redirects to …`.
 
 ## Poetry
 
@@ -186,7 +251,9 @@ The hooks, the wrappers and the Bun scanner read the same variables.
 | `FASTVULN_STRICT` | off | `1` makes the wrappers and Bun scanner refuse unknown verdicts |
 | `FASTVULN_SYNC` | on | `0` skips the sync in front of the check |
 | `FASTVULN_SYNC_TIMEOUT` | `20s` | give up a slow sync and answer from the installed database |
-| `FASTVULN_HOOK` | on | `0` skips the check for one command |
+| `FASTVULN_HOOK` | on | `0` skips the hook or wrapper pre-check, not an enabled install proxy |
+| `FASTVULN_PROXY` | off | `1` runs npm, npx, pip, uv and uvx behind the [install proxy](#the-install-proxy) |
+| `FASTVULN_PROXY_HOSTS` | | extra `npm=host[:port]` or `pypi=host[:port]` entries, comma-separated |
 | `FASTVULN_BIN` | the binary that installed the hook | the `fastvuln` the hook runs |
 | `FASTVULN_CACHE_DIR`, `FASTVULN_OCI_REPO` | | where the database lives, and the stream it syncs from |
 

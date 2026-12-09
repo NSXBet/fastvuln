@@ -21,6 +21,11 @@ import (
 // process through every exit (os.Exit, exec, an early failure).
 func TestMain(m *testing.M) {
 	networkBlocked := guardTestNetwork()
+	// With FASTVULN_TEST_TOOL set, the test binary instead stands in for a
+	// package manager behind the proxy: it fetches its arguments and exits.
+	if os.Getenv("FASTVULN_TEST_TOOL") != "" {
+		os.Exit(toolMain(os.Args[1:]))
+	}
 	if os.Getenv("FASTVULN_TEST_PANIC") == "1" {
 		check([]string{"npm", "lodash", "4.17.21"}, nil, panicWriter{}, os.Stderr)
 		os.Exit(99)

@@ -64,6 +64,16 @@ A malicious package does its damage when it is installed, before any CI gate see
 
 They sync first when the database is due, so a laptop that was off for a week catches up on its first install. They are not `--strict`: a version whose range cannot be evaluated passes. Git, tarball, URL and directory dependencies have no registry version and are skipped. Keep the CI gate alongside them: the hooks protect installs, the gate protects merges.
 
+The npm, pip and uv wrappers check what a command says it will install. With `FASTVULN_PROXY=1` they, and the `npx` and `uvx` wrappers, also run the tool behind the [install proxy](install-hooks.md#the-install-proxy). The proxy checks recognized URL paths it receives for listed registries, and refuses blocked requests before forwarding them. Treat it as one more layer for the cases the pre-install check cannot reach. A clean install behind it does not mean every download was judged.
+
+::: warning Gap
+The install proxy judges only what is downloaded, through it, from a registry on its list. It does not see: a version already in the tool's cache (a warm cache); a private registry or mirror that is not in `FASTVULN_PROXY_HOSTS`; a host named in `NO_PROXY` by a script, or a program that ignores or unsets the proxy variables; a tool started without the wrapper or the shim; `fetch` in a Node script on a Node too old for `NODE_USE_ENV_PROXY`. See [what the proxy does not see](install-hooks.md#what-the-proxy-does-not-see).
+:::
+
+::: warning Gap
+Behind the install proxy the command, and every program it starts, trusts one more certificate authority: the one made for that command. Its keys exist only in the memory of the wrapper, and the root key is dropped before the command starts. The key that remains signs certificates for the registries on the list and for nothing else, and its certificate says so in X.509 name constraints, which npm, Node, pip and uv were each checked to enforce. The constraints are what would hold if that key were ever misused; a program that does not enforce them has only the wrapper's word.
+:::
+
 ## 6. Pin the binary the hooks run
 
 The Bun scanner, the pnpm and Poetry hooks and `fastvuln-client` spawn `fastvuln`. Whoever controls `PATH` or the binary controls the answer. Give them an absolute path you installed and verified: `fastvuln hook install` writes the path of the binary that ran it, `FASTVULN_BIN` overrides it for the scanner and the hooks, and `new Client({ bin })` sets it in TypeScript, and keep the database directory (`FASTVULN_CACHE_DIR`) writable only by the user that syncs it.
@@ -116,7 +126,8 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 - **Only lockfiles.** `scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock` and pinned `requirements.txt`. It skips `node_modules`, `vendor`, virtualenvs, VCS metadata and lockfiles that are symlinks. No container images, no source, no Git dependencies, and OSV ranges given as Git commits are not evaluated.
 - **Ten ecosystems.** Versions are compared for npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagist, Pub and Hex. Anything else, Linux distributions included, is `unknown` (exit `0` without `--strict`), even when the database holds a shard for it.
 - **Not the Go standard library.** `scan` reads `go.mod` dependencies; the `go` directive is the language version, not the toolchain you build with. Pair it with `govulncheck` for the standard library and for reachability in Go.
-- **The npm, uv and pip wrappers check a list of commands.** `npx`, `uvx`, `python -m pip`, `npm audit fix` and others install without a check, and for Python the resolution that feeds the check can run the build code of a package that has no wheel. See [what a wrapper checks](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through).
+- **The npm, uv and pip wrappers check a list of commands.** `npx`, `uvx` and `npm audit fix` have no pre-install check, but when wrapped they can use the opt-in proxy. `python -m pip` bypasses the wrapper. Python resolution can still run build code from a cached or unobserved source distribution. See [what a wrapper checks](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through).
+- **The install proxy sees only what goes through it.** When it is on, it judges package files downloaded from the registries on its list, by the name in the URL. Not a cached version, not a registry off the list (the same one by IP address included), not a path that is not a package file name, not the bytes of the file, not a program that goes around the proxy. See [what the proxy does not see](install-hooks.md#what-the-proxy-does-not-see).
 - **No suppression.** There is no ignore file and no VEX; a finding you accept has to be fixed or handled outside fastvuln.
 - **No reachability.** A vulnerable version is reported whether or not your code calls the affected function.
 - **Severity comes from CVSS v3 or the advisory's own label.** A CVSS v4-only advisory without a label has severity `unknown`, which ranks below every `FASTVULN_FATAL_SEVERITY` threshold: the install hooks warn instead of refusing. The CI gate does not use severity. Any unsuppressed finding exits `1`.

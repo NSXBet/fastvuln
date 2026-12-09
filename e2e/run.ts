@@ -9,6 +9,8 @@
 //   E2E_POETRY=1                   run Poetry (installs the plugin into the poetry on PATH;
 //                                  set in CI, or locally against a throwaway poetry)
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer, request as httpRequest } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { childEnvironment } from "./child-env";
@@ -74,6 +76,7 @@ const DOWN = "http://127.0.0.1:1/fv/bundle:current"; // nothing listens on port 
 const HOME = join(WORK, "home");
 mkdirSync(HOME);
 mkdirSync(join(WORK, "tmp"));
+mkdirSync(join(WORK, "runtime"), { mode: 0o700 });
 
 const env: Record<string, string | undefined> = {
   ...childBase,
@@ -84,6 +87,7 @@ const env: Record<string, string | undefined> = {
   XDG_CONFIG_HOME: join(HOME, ".config"),
   XDG_CACHE_HOME: join(HOME, ".cache"),
   XDG_DATA_HOME: join(HOME, ".local/share"),
+  XDG_RUNTIME_DIR: join(WORK, "runtime"),
   FASTVULN_BIN: join(BIN, "fastvuln" + exe),
   FASTVULN_OCI_REPO: STREAM,
   FASTVULN_SOURCES: undefined,
@@ -98,6 +102,16 @@ const env: Record<string, string | undefined> = {
   FASTVULN_TRIGGER: undefined,
   // The metrics log lives in the user state directory, not the cache.
   FASTVULN_LOG_DIR: join(WORK, "logs"),
+  FASTVULN_PROXY: undefined,
+  FASTVULN_PROXY_HOSTS: undefined,
+  FASTVULN_PROXY_DEBUG: undefined,
+  FASTVULN_PROXY_ACTIVE: undefined,
+  HTTP_PROXY: undefined,
+  http_proxy: undefined,
+  HTTPS_PROXY: undefined,
+  https_proxy: undefined,
+  NO_PROXY: undefined,
+  no_proxy: undefined,
   npm_config_registry: `${server.url}/npm/`,
   pnpm_config_registry: `${server.url}/npm/`,
   npm_config_cache: join(WORK, "npm-cache"),
@@ -315,9 +329,185 @@ for (const m of managers) {
   }
 }
 
+// --- the install proxy: FASTVULN_PROXY=1 ---
+//
+// The wrapper starts a proxy for the command and the tool downloads through
+// it. Each case has caches of its own, so "cold" means the tool has to ask
+// the registry for the file. A case passes on three things: the exit code,
+// what the output says, and whether the registry handed the file out.
+
+// The proxy a user already had, for the cases that configure one: a plain
+// HTTP forward proxy that remembers what went through it.
+const userProxySeen: string[] = [];
+const userProxy = createServer((req, res) => {
+  userProxySeen.push(req.url ?? "");
+  const out = httpRequest(req.url ?? "", { method: req.method, headers: req.headers }, (r) => {
+    res.writeHead(r.statusCode ?? 502, r.headers);
+    r.pipe(res);
+  });
+  out.on("error", () => {
+    res.writeHead(502);
+    res.end();
+  });
+  req.pipe(out);
+});
+await new Promise<void>((ready) => userProxy.listen(0, "127.0.0.1", ready));
+const userProxyURL = `http://127.0.0.1:${(userProxy.address() as AddressInfo).port}`;
+
+type ProxyCase = {
+  tool: "npm" | "npx" | "pip" | "uv" | "uvx";
+  name: string;
+  pkg: keyof typeof PACKAGES;
+  project?: (dir: string) => void;
+  // env adds to the environment of cmd (and of warm), given the case directory.
+  env?: (dir: string) => Record<string, string>;
+  // warm runs first, the real tool with no fastvuln in front and the same
+  // caches: afterwards the package is in the tool's cache.
+  warm?: (pkg: string) => string[];
+  cmd: (pkg: string) => string[];
+  want: "ok" | "refused";
+  // says must match the output, and silent must not.
+  says: (pkg: string) => RegExp;
+  silent?: RegExp;
+  // served: whether the registry hands the package file out during cmd.
+  served: boolean;
+  // via: the requests of cmd must leave through the proxy of the user.
+  via?: boolean;
+};
+
+const proxyAllowed = (pkg: string) => new RegExp(`fastvuln proxy: allow GET \\S*${pkg.replaceAll("-", "[-_]")}-`);
+const proxyRefused = /fastvuln proxy: refuse/;
+const blockedBy = (id: string) => () => new RegExp(`fastvuln blocked the install:[\\s\\S]*${id}`);
+const itRan = (pkg: string) => new RegExp(`^ran ${pkg}$`, "m");
+
+const proxyCases: ProxyCase[] = [
+  {
+    tool: "npx", name: "proxy still refuses downloads with the pre-check off", pkg: "evil",
+    env: () => ({ FASTVULN_HOOK: "0" }), cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`],
+    want: "refused", says: () => proxyRefused, served: false,
+  },
+  // npm: exec is not an install command, so only the proxy stands in its way.
+  { tool: "npm", name: "proxy, cold cache: npm exec of malware refused at the download", pkg: "evil", project: packageJSON,
+    cmd: (pkg) => ["fastvuln", "npm", "exec", "--yes", "--", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), served: false },
+  { tool: "npm", name: "proxy, cold cache: a clean package installs through it", pkg: "clean", project: packageJSON,
+    cmd: (pkg) => ["fastvuln", "npm", "install", `${pkg}@${VERSION}`], want: "ok", says: proxyAllowed, served: true },
+  { tool: "npm", name: "proxy, warm cache: the pre-install check still refuses", pkg: "evil", project: packageJSON,
+    warm: (pkg) => ["npm", "install", "--prefix", "warm", `${pkg}@${VERSION}`],
+    cmd: (pkg) => ["fastvuln", "npm", "install", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: proxyRefused, served: false },
+
+  { tool: "npx", name: "proxy, cold cache: malware refused at the download", pkg: "evil",
+    cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
+  { tool: "npx", name: "proxy, cold cache: a high vulnerability refused at the download", pkg: "vuln",
+    cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("GHSA-e2e-vuln"), silent: /^ran /m, served: false },
+  { tool: "npx", name: "proxy, cold cache: a clean package runs", pkg: "clean",
+    cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "ok", says: itRan, served: true },
+  // A proxy and a noproxy of the user in .npmrc must not send npm around the proxy.
+  { tool: "npx", name: "proxy, cold cache: a proxy and noproxy in .npmrc do not bypass it", pkg: "evil",
+    project: (dir) => writeFileSync(join(dir, "user.npmrc"), "proxy=http://127.0.0.1:1\nhttps-proxy=http://127.0.0.1:1\nnoproxy=127.0.0.1\n"),
+    env: (dir) => ({ npm_config_userconfig: join(dir, "user.npmrc") }),
+    cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
+  // The documented gap: npx has no pre-install check, and a cached package
+  // makes no request for the proxy to refuse.
+  { tool: "npx", name: "proxy, warm cache: not seen, the package runs (documented gap)", pkg: "evil",
+    warm: (pkg) => ["npx", "--yes", `${pkg}@${VERSION}`],
+    cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "ok", says: itRan, silent: proxyRefused, served: false },
+
+  // pip: download is not an install command either.
+  { tool: "pip", name: "proxy, cold cache: pip download of malware refused", pkg: "evil",
+    cmd: (pkg) => ["fastvuln", "pip", "download", "--no-deps", "-d", "out", `${pkg}==${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), served: false },
+  // A proxy of the user in pip.conf wins over the environment for pip. It
+  // must not send pip around the install proxy, and it stays the way out:
+  // the install proxy sends its own requests through it.
+  { tool: "pip", name: "proxy, cold cache: a proxy in pip.conf does not bypass it", pkg: "evil",
+    project: (dir) => writeFileSync(join(dir, "pip.conf"), `[global]\nproxy = ${userProxyURL}\n`),
+    env: (dir) => ({ PIP_CONFIG_FILE: join(dir, "pip.conf") }),
+    cmd: (pkg) => ["fastvuln", "pip", "download", "--no-deps", "-d", "out", `${pkg}==${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), served: false, via: true },
+  { tool: "pip", name: "proxy, cold cache: a proxy in pip.conf stays the way out", pkg: "clean",
+    project: (dir) => writeFileSync(join(dir, "pip.conf"), `[global]\nproxy = ${userProxyURL}\n`),
+    env: (dir) => ({ PIP_CONFIG_FILE: join(dir, "pip.conf") }),
+    cmd: (pkg) => ["fastvuln", "pip", "download", "--no-deps", "-d", "out", `${pkg}==${VERSION}`], want: "ok", says: proxyAllowed, served: true, via: true },
+  { tool: "pip", name: "proxy, cold cache: a clean package installs through it", pkg: "clean",
+    cmd: (pkg) => ["fastvuln", "pip", "install", "--target", "site", `${pkg}==${VERSION}`], want: "ok", says: proxyAllowed, served: true },
+  { tool: "pip", name: "proxy, warm cache: the pre-install check still refuses", pkg: "evil",
+    warm: (pkg) => ["pip", "download", "--no-deps", "-d", "warm", `${pkg}==${VERSION}`],
+    cmd: (pkg) => ["fastvuln", "pip", "install", "--target", "site", `${pkg}==${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: proxyRefused, served: false },
+
+  // uv: --with adds a package no lockfile names.
+  { tool: "uv", name: "proxy, cold cache: uv run --with malware refused at the download", pkg: "evil",
+    cmd: (pkg) => ["fastvuln", "uv", "run", "--no-project", "--with", `${pkg}==${VERSION}`, "python", "-c", "print('ran python')"], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
+  { tool: "uv", name: "proxy, cold cache: a clean package installs through it", pkg: "clean", project: (dir) => pyproject(dir),
+    cmd: (pkg) => ["fastvuln", "uv", "add", `${pkg}==${VERSION}`], want: "ok", says: proxyAllowed, served: true },
+  { tool: "uv", name: "proxy, warm cache: the pre-install check still refuses", pkg: "evil", project: (dir) => pyproject(dir),
+    warm: (pkg) => ["uv", "run", "--no-project", "--with", `${pkg}==${VERSION}`, "python", "-c", "pass"],
+    cmd: (pkg) => ["fastvuln", "uv", "add", `${pkg}==${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: proxyRefused, served: false },
+
+  { tool: "uvx", name: "proxy, cold cache: malware refused at the download", pkg: "evil",
+    cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
+  { tool: "uvx", name: "proxy, cold cache: a clean package runs", pkg: "clean",
+    cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "ok", says: itRan, served: true },
+  { tool: "uvx", name: "proxy, warm cache: not seen, the package runs (documented gap)", pkg: "evil",
+    warm: (pkg) => ["uvx", "--from", `${pkg}==${VERSION}`, pkg],
+    cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "ok", says: itRan, silent: proxyRefused, served: false },
+];
+
+const proxyNeeds: Record<ProxyCase["tool"], string[]> = { npm: ["npm"], npx: ["npx"], pip: ["python3"], uv: ["uv"], uvx: ["uvx"] };
+// The wrapper checks pip, uv and npm; npx and uvx go with the tool they ship with.
+const proxyGroup: Record<ProxyCase["tool"], string> = { npm: "npm", npx: "npm", pip: "pip", uv: "uv", uvx: "uv" };
+
+for (const tool of ["npm", "npx", "pip", "uv", "uvx"] as const) {
+  if (only && !only.includes(tool) && !only.includes(proxyGroup[tool])) continue;
+  const missing = proxyNeeds[tool].filter((t) => !which(t));
+  if (tool === "pip" && !missing.length && !existsSync(join(WORK, "pip-bin"))) await managers.find((m) => m.name === "pip")!.setup!();
+  if (missing.length) {
+    results.push({ manager: tool, case: "-", ok: !process.env.E2E_REQUIRE, detail: `skipped: needs ${missing.join(", ")}`, ms: 0 });
+    if (process.env.E2E_REQUIRE) failed = true;
+    continue;
+  }
+  const mine = proxyCases.filter((c) => c.tool === tool);
+  for (const c of mine) {
+    const dir = join(WORK, "cases", `proxy-${tool}-${mine.indexOf(c)}`);
+    mkdirSync(dir, { recursive: true });
+    c.project?.(dir);
+    const cache = join(dir, ".fastvuln-cache");
+    cpSync(FRESH, cache, { recursive: true });
+    const pkg = PACKAGES[c.pkg];
+    const toolEnv = {
+      ...env,
+      FASTVULN_CACHE_DIR: cache,
+      npm_config_cache: join(dir, ".npm-cache"),
+      PIP_CACHE_DIR: join(dir, ".pip-cache"),
+      // pip keeps nothing from a plain-HTTP origin in its cache unless the
+      // host is trusted; PyPI is HTTPS, so there it caches as these cases do.
+      PIP_TRUSTED_HOST: "127.0.0.1",
+      UV_CACHE_DIR: join(dir, ".uv-cache"),
+      ...c.env?.(dir),
+    };
+    if (c.warm) await must(`${tool}: warm the cache with ${pkg}`, run(c.warm(pkg), { cwd: dir, env: toolEnv }));
+    const before = server.served().length;
+    const beforeVia = userProxySeen.length;
+    const r = await run(c.cmd(pkg), {
+      cwd: dir,
+      env: { ...toolEnv, FASTVULN_PROXY: "1", FASTVULN_PROXY_HOSTS: `${proxyGroup[tool] === "npm" ? "npm" : "pypi"}=${new URL(server.url).host}`, FASTVULN_PROXY_DEBUG: "1" },
+    });
+    const file = new RegExp(`^${pkg.replaceAll("-", "[-_]")}-`);
+    const served = server.served().slice(before).some((f) => file.test(f));
+    const problems = [
+      (r.code === 0) === (c.want === "ok") ? "" : `want ${c.want}, got exit ${r.code}`,
+      c.says(pkg).test(r.out) ? "" : `the output does not match ${c.says(pkg)}`,
+      c.silent && c.silent.test(r.out) ? `the output matches ${c.silent}` : "",
+      served === c.served ? "" : c.served ? "the registry was not asked for the file" : "the registry handed the file out",
+      !c.via || userProxySeen.length > beforeVia ? "" : "nothing went through the proxy of the user",
+    ].filter(Boolean);
+    const ok = problems.length === 0;
+    if (!ok) failed = true;
+    results.push({ manager: tool, case: c.name, ok, detail: ok ? (c.want === "ok" ? "ran" : "refused") : `${problems.join("; ")}\n${indent(r.out)}`, ms: r.ms, out: r.out });
+  }
+}
+
 server.stop();
+userProxy.close();
 for (const r of results) {
-  console.log(`${r.ok ? "ok  " : "FAIL"} ${r.manager.padEnd(7)} ${r.case.padEnd(55)} ${r.ms ? `${Math.round(r.ms)} ms`.padStart(8) : "".padStart(8)}  ${r.ok ? r.detail : ""}`);
+  console.log(`${r.ok ? "ok  " : "FAIL"} ${r.manager.padEnd(7)} ${r.case.padEnd(66)} ${r.ms ? `${Math.round(r.ms)} ms`.padStart(8) : "".padStart(8)}  ${r.ok ? r.detail : ""}`);
   if (!r.ok) console.log(r.detail);
   else if (show && r.out) console.log(indent(r.out));
 }

@@ -64,11 +64,14 @@ depends = ["install"]
 run = "bunx turbo run test typecheck --filter=fastvuln-client --filter=@nsxbet/fastvuln-bun-scanner --filter=docs-web"
 
 [tasks.e2e]
-description = "Run the real package managers (Bun, pnpm, Poetry, npm, pip, uv) against a local registry, index and database"
+description = "Run the real package managers (Bun, pnpm, Poetry, npm, npx, pip, uv, uvx) against a local registry, index and database"
 depends = ["install"]
 run = [
   "bunx tsc --noEmit -p e2e",
   "bun e2e/run.ts",
+  # The install proxy against the real TLS clients: each must refuse a
+  # certificate outside the name constraints of its authority.
+  "cd apps/cli && FASTVULN_REQUIRE_CLIENTS=all go test -count=1 -run TestClientsEnforceTheNameConstraints ./internal/installproxy/",
 ]
 
 [tasks.test-property]

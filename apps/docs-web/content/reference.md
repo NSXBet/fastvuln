@@ -25,8 +25,9 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln trace` | the phases of the last commands in the [metrics log](freshness.md#reading-it) |
 | `fastvuln service install\|uninstall\|print` | the [background sync](freshness.md#sync-in-the-background): a systemd user timer or a launchd agent |
 | `fastvuln hook install\|uninstall\|print pnpm\|poetry` | a package manager's [install hook](install-hooks.md) |
-| `fastvuln shims install\|uninstall\|print [--dir DIR]` | a directory of `npm`, `pip`, `pip3` and `uv` [shims](install-hooks.md#shims-instead-of-aliases) to put on `PATH`, or in [mise.toml](mise.md) |
+| `fastvuln shims install\|uninstall\|print [--dir DIR]` | a directory of `npm`, `npx`, `pip`, `pip3`, `uv` and `uvx` [shims](install-hooks.md#shims-instead-of-aliases) to put on `PATH`, or in [mise.toml](mise.md) |
 | `fastvuln npm\|pip\|uv <args>` | run the package manager after [checking what it installs](install-hooks.md#npm-uv-and-pip) |
+| `fastvuln npx\|uvx <args>` | run the tool behind the [install proxy](install-hooks.md#the-install-proxy) when `FASTVULN_PROXY=1`; unchanged otherwise |
 | `fastvuln version` | print the version |
 
 ## Flags
@@ -37,7 +38,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--name` | all | `osv` | local database name; one name holds one stream |
 | `--max-age` | check, scan, status | `2h` | a database not confirmed current within this is stale: no finding exits `2` |
 | `--strict` | check, scan | off | any unknown verdict or skipped entry exits `2` |
-| `--json` | every command but the npm, uv and pip wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), the log's lines (`trace`), or the command result (`policy`, `service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
+| `--json` | every command but the npm, npx, uv, uvx and pip wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), the log's lines (`trace`), or the command result (`policy`, `service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
 | `--schema-version` | check, scan | `1` | select the JSON report version. `2` implies `--json` and includes exception details |
 | `--policy FILE` | check, scan, policy | unset | load only this existing regular policy file instead of the project and machine defaults |
 | `--no-project-policy` | check, scan, policy | off | skip project policy discovery while keeping machine policy unless `--policy` selects a file |
@@ -71,7 +72,10 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_MAX_AGE` | hooks | `--max-age` for their checks (2h) |
 | `FASTVULN_FATAL_SEVERITY` | hooks | `critical`, `high` (default), `medium`, `low` or `none`: vulnerabilities at or above it refuse the install |
 | `FASTVULN_ALLOW_STALE` | install gates | `1` permits stale OSV data during installs only. It does not bypass missing OSV data or findings. |
-| `FASTVULN_HOOK` | hooks | `0` skips the check for one command |
+| `FASTVULN_HOOK` | hooks | `0` skips the hook or wrapper pre-check, not an enabled install proxy |
+| `FASTVULN_PROXY` | npm, npx, pip, uv and uvx wrappers | `1`: run the command behind the [install proxy](install-hooks.md#the-install-proxy). Off by default |
+| `FASTVULN_PROXY_HOSTS` | install proxy | more registries as comma-separated `npm=host[:port]` or `pypi=host[:port]` entries |
+| `FASTVULN_PROXY_DEBUG` | install proxy | `1`: print one line per request on stderr (the method, the URL without its query, and what was decided) |
 | `FASTVULN_BIN` | Bun scanner, pnpm and Poetry hooks | the `fastvuln` binary to run (the client takes `new Client({ bin })`) |
 | `FASTVULN_TIMEOUT_MS` | Bun scanner | stop a check after this many milliseconds (30000) |
 | `FASTVULN_TRIGGER` | sync, check, scan | default for `--trigger` |
@@ -82,6 +86,24 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_TRACEPARENT` | metrics | reserved trace context from a direct fastvuln parent, removed from package-manager environments when metrics are enabled |
 
 "Hooks" are the Bun scanner, the pnpm and Poetry hooks and the npm, uv and pip wrappers.
+
+### Behind the install proxy
+
+With `FASTVULN_PROXY=1` the wrapped command, and everything it starts, runs with these variables changed. The wrapper's own environment, and your shell's, are not.
+
+| Variable | Set to |
+|---|---|
+| `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | the install proxy, with its secret |
+| `npm_config_proxy`, `npm_config_https_proxy`, `YARN_HTTP_PROXY`, `YARN_HTTPS_PROXY`, `PIP_PROXY` | the same: these tools read their own setting before the environment |
+| `NO_PROXY`, `no_proxy` | your list without entries that overlap an intercepted host and port; left unset when you had none |
+| `npm_config_noproxy` | npm's list (`noproxy` in `.npmrc`, else its environment list) without entries that match intercepted hostnames under npm's rules |
+| `NODE_EXTRA_CA_CERTS` | a file with what it named before, then the proxy's authority |
+| `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `PIP_CERT` | a file with what the variable named before, then the authority. A variable that was unset starts from the variable its tool falls back to, else from the system's root bundle |
+| `npm_config_cafile` | only when you have a `cafile` (in the environment or in `.npmrc`): that file, then the authority |
+| `NODE_USE_ENV_PROXY` | `1`, so that `fetch` in Node uses the proxy |
+| `FASTVULN_PROXY_ACTIVE` | the proxy's URL: a wrapper started inside the command sees it and starts no second proxy |
+
+The files are in a directory of your user that is removed when the command exits. Without a configured bundle, a tool that ships its own roots uses the system root bundle for the command. The install proxy refuses unsupported trust settings, such as a command-line `--cert` or an inline `ca` in `.npmrc`, rather than replacing them. Proxy flags passed on the command line can still bypass the proxy.
 
 ## Exit codes
 

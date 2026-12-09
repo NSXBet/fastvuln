@@ -145,6 +145,12 @@ func (a *statsAccumulator) add(ev events.Event) {
 			}
 			c.Exit[exit]++
 		}
+		if ev.Proxy.Valid() {
+			if c.ProxyVerdicts == nil {
+				c.ProxyVerdicts = make(map[events.ProxyVerdict]int)
+			}
+			c.ProxyVerdicts[ev.Proxy]++
+		}
 		c.Findings += ev.Vulnerable
 		c.Malware += ev.Malware
 		for k, n := range ev.Severities {
