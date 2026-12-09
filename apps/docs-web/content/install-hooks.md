@@ -142,6 +142,8 @@ export PATH="$HOME/.config/fastvuln/shims:$PATH"
 
 `fastvuln shims install` links `npm`, `npx`, `pip`, `pip3`, `uv` and `uvx` in that directory to the fastvuln binary. Run as one of them, fastvuln checks, then runs the real tool found further down `PATH`. `fastvuln shims uninstall` removes the links, and `fastvuln shims print` shows the directory and the snippets. To set it up for a whole project, see [Use it with mise](mise.md). Not on Windows yet.
 
+If the directory already has an `npx` or `uvx` entry that fastvuln does not own, installation skips that entry and updates the other shims. Move the existing entry aside and rerun the install command to replace it.
+
 It is built to cost almost nothing:
 
 - A command that installs nothing (`npm run`, `uv lock`, `pip list`) is handed to the real tool at once, replacing the fastvuln process: about 2 ms.

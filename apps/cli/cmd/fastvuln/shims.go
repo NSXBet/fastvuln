@@ -141,13 +141,14 @@ func shims(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "shims: %v\n", err)
 		return 1
 	}
-	if err := installShims(abs, bin); err != nil {
+	installed, err := installShims(abs, bin, stderr)
+	if err != nil {
 		fmt.Fprintf(stderr, "shims: %v\n", err)
 		return 1
 	}
 	fmt.Fprintf(stderr, "installed %s -> %s\n\nnext:\n\n%s", abs, bin, shimSnippets(abs))
 	if *jsonOut {
-		writeJSON(stdout, shimsResult{Action: action, Dir: abs, Bin: bin, Shims: shimOrder})
+		writeJSON(stdout, shimsResult{Action: action, Dir: abs, Bin: bin, Shims: installed})
 	}
 	return 0
 }
@@ -237,31 +238,39 @@ func ownedShim(path string) bool {
 	return err == nil && resolved == self
 }
 
-// installShims links every shim in dir to bin. It replaces the links it owns
-// and refuses, before changing anything, a path that is anything else.
-func installShims(dir, bin string) error {
+// installShims replaces links it owns and skips foreign entries for the
+// proxy-only shims. A conflict with an original shim still stops installation
+// before any links are changed.
+func installShims(dir, bin string, stderr io.Writer) ([]string, error) {
+	installed := make([]string, 0, len(shimOrder))
 	for _, name := range shimOrder {
 		path := filepath.Join(dir, name)
 		if _, err := os.Lstat(path); err == nil && !ownedShim(path) {
-			return fmt.Errorf("%s exists and is not a link to a fastvuln binary; move it away first", path)
+			if name == "npx" || name == "uvx" {
+				fmt.Fprintf(stderr, "shims: warning: skipping %q because it is not a fastvuln shim; move it away and rerun fastvuln shims install --dir %s\n",
+					path, shellQuote(dir))
+				continue
+			}
+			return nil, fmt.Errorf("%s exists and is not a link to a fastvuln binary; move it away first", path)
 		}
+		installed = append(installed, name)
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
+		return nil, err
 	}
-	for _, name := range shimOrder {
+	for _, name := range installed {
 		path := filepath.Join(dir, name)
 		tmp := filepath.Join(dir, ".fastvuln-"+name)
 		_ = os.Remove(tmp)
 		if err := os.Symlink(bin, tmp); err != nil {
-			return err
+			return nil, err
 		}
 		if err := os.Rename(tmp, path); err != nil { // atomic: no moment without a shim
 			_ = os.Remove(tmp)
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	return installed, nil
 }
 
 // uninstallShims removes the links it owns and leaves everything else; it

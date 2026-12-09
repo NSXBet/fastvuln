@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -69,7 +70,7 @@ func TestShimsInstallUninstall(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "shims")
 			tc.prepare(dir)
-			err := installShims(dir, bin)
+			_, err := installShims(dir, bin, io.Discard)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("installShims error = %v; want %q", err, tc.wantErr)
@@ -88,7 +89,7 @@ func TestShimsInstallUninstall(t *testing.T) {
 						t.Errorf("%s -> %q, %v; want %q", name, got, err, bin)
 					}
 				}
-				if err := installShims(dir, bin); err != nil {
+				if _, err := installShims(dir, bin, io.Discard); err != nil {
 					t.Fatalf("installing twice: %v", err)
 				}
 			}
@@ -132,7 +133,7 @@ func TestRealToolSkipsShim(t *testing.T) {
 		t.Fatal(err)
 	}
 	shimDir, realDir := t.TempDir(), t.TempDir()
-	if err := installShims(shimDir, self); err != nil {
+	if _, err := installShims(shimDir, self, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"pip", "pip3", "uv"} {
@@ -166,5 +167,65 @@ func TestShimsJSON(t *testing.T) {
 	}
 	if got.Action != "print" || got.Dir != dir || !slices.Equal(got.Shims, shimOrder) {
 		t.Errorf("print --json = %+v", got)
+	}
+}
+
+func TestShimsInstallSkipsForeignProxyShims(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks")
+	}
+	t.Setenv("FASTVULN_PROXY", "")
+	for _, foreign := range []string{"npx", "uvx"} {
+		t.Run(foreign, func(t *testing.T) {
+			root := t.TempDir()
+			t.Setenv("HOME", root)
+			t.Setenv("XDG_CONFIG_HOME", root)
+			dir := filepath.Join(root, "shims")
+			if err := os.Mkdir(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			old := filepath.Join(root, "old", "fastvuln")
+			for _, name := range []string{"npm", "pip", "pip3", "uv"} {
+				if err := os.Symlink(old, filepath.Join(dir, name)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			foreignPath := filepath.Join(dir, foreign)
+			const contents = "#!/bin/sh\nprintf foreign\n"
+			if err := os.WriteFile(foreignPath, []byte(contents), 0o755); err != nil {
+				t.Fatal(err)
+			}
+
+			var out, errOut bytes.Buffer
+			if code := shims([]string{"install", "--dir", dir, "--json"}, &out, &errOut); code != 0 {
+				t.Fatalf("install exited %d: %s", code, &errOut)
+			}
+			var result shimsResult
+			if err := json.Unmarshal(out.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			want := []string{"npm", "pip", "pip3", "uv"}
+			if foreign == "npx" {
+				want = append(want, "uvx")
+			} else {
+				want = slices.Insert(want, 1, "npx")
+			}
+			if !slices.Equal(result.Shims, want) || result.Bin == "" || result.Bin == old {
+				t.Fatalf("install result %+v, want installed shims %v pointing at the new binary", result, want)
+			}
+			for _, name := range want {
+				if got, err := os.Readlink(filepath.Join(dir, name)); err != nil || got != result.Bin {
+					t.Errorf("%s points to %q, %v; want %q", name, got, err, result.Bin)
+				}
+			}
+			if got, err := os.ReadFile(foreignPath); err != nil || string(got) != contents {
+				t.Errorf("foreign shim changed: %q, %v", got, err)
+			}
+			if warning := errOut.String(); !strings.Contains(warning, "warning") ||
+				!strings.Contains(warning, foreignPath) || !strings.Contains(warning, "move it away") ||
+				!strings.Contains(warning, "fastvuln shims install --dir") {
+				t.Errorf("missing replacement warning for %s: %s", foreignPath, warning)
+			}
+		})
 	}
 }
