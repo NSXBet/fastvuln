@@ -271,15 +271,18 @@ func (s *Store) Publish(ctx context.Context, bundle []byte, opts PublishOptions)
 	if err != nil {
 		return nil, fmt.Errorf("stream: refusing to publish a bundle that does not unpack: %w", err)
 	}
-	// Unnamed bundles predate source names and used OSV. Named sources
-	// need an explicit redistribution policy before any upload.
+	// Check each shard rather than treating a bundle label as provenance.
 	osv := datasource.OSV()
-	name := manifest.Source
-	if name == "" {
-		name = osv.Name
+	if manifest.Source != osv.Name || !osv.Redistributable {
+		return nil, fmt.Errorf("stream: source %q is not approved for redistribution", manifest.Source)
 	}
-	if name != osv.Name || !osv.Redistributable {
-		return nil, fmt.Errorf("stream: source %q is not approved for redistribution", name)
+	if len(manifest.Shards) == 0 {
+		return nil, fmt.Errorf("stream: cannot publish a bundle without OSV shards")
+	}
+	for _, shard := range manifest.Shards {
+		if manifest.ShardMeta[shard].Provenance != fst.OSVShardProvenance {
+			return nil, fmt.Errorf("stream: shard %q lacks OSV build provenance", shard)
+		}
 	}
 	cur, version, err := s.Current(ctx)
 	if err != nil && !errors.Is(err, ErrNoPointer) {

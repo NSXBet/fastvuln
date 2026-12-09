@@ -45,6 +45,9 @@ type Manifest struct {
 
 // ShardMeta describes one shard's per-file invariants.
 type ShardMeta struct {
+	// Provenance identifies the builder that produced the shard. It is not
+	// an attestation and is absent on locally built feed shards.
+	Provenance           string  `json:"provenance,omitempty"`
 	AdvisoryCount        int     `json:"advisory_count"`
 	AdvisoriesWithRanges int     `json:"advisories_with_ranges"`
 	CoveragePct          float64 `json:"coverage_pct"`

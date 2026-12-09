@@ -612,3 +612,69 @@ func TestPointerFormatCompatibility(t *testing.T) {
 		t.Fatalf("Download after the stream moved to format 2: %v", err)
 	}
 }
+
+func TestPublishRefusesUnmarkedOSVShard(t *testing.T) {
+	for _, source := range []string{"", "osv"} {
+		t.Run("source="+source, func(t *testing.T) {
+			d, err := fst.BuildShardFromRanges("npm", []fst.ExtractedRange{{Pkg: "fixture", Adv: "FIX"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var local bytes.Buffer
+			m := &fst.Manifest{Source: source, Shards: []string{"npm"}}
+			if err := fst.PackBundleFromResults(&local, m, []*fst.BuildShardResult{{Shard: "npm", Data: d}}); err != nil {
+				t.Fatal(err)
+			}
+			st, backend := newStore()
+			if _, err := st.Publish(t.Context(), local.Bytes(), stream.PublishOptions{Force: true}); err == nil {
+				t.Fatal("published a shard without OSV build provenance")
+			}
+			if len(backend.blobs) != 0 || backend.pointer != nil {
+				t.Fatal("wrote objects for an unmarked shard")
+			}
+		})
+	}
+}
+
+func TestPublishRefusesMixedShardProvenance(t *testing.T) {
+	m, shards, err := fst.UnpackBundleForUpdate(bytes.NewReader(bundle(t, "osv-fixture", t0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := fst.BuildShardFromRanges("PyPI", []fst.ExtractedRange{{Pkg: "local-fixture", Adv: "FIX"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Shards = append(m.Shards, "PyPI")
+	shards = append(shards, &fst.BuildShardResult{Shard: "PyPI", Data: d})
+	var hybrid bytes.Buffer
+	if err := fst.PackBundleFromResults(&hybrid, m, shards); err != nil {
+		t.Fatal(err)
+	}
+	st, backend := newStore()
+	if _, err := st.Publish(t.Context(), hybrid.Bytes(), stream.PublishOptions{}); err == nil || !strings.Contains(err.Error(), `shard "PyPI" lacks OSV build provenance`) {
+		t.Fatalf("publish mixed bundle: %v", err)
+	}
+	if len(backend.blobs) != 0 || backend.pointer != nil {
+		t.Fatal("wrote objects for a mixed bundle")
+	}
+}
+
+func TestPublishRefusesBlankSourceOnMarkedShards(t *testing.T) {
+	m, shards, err := fst.UnpackBundleForUpdate(bytes.NewReader(bundle(t, "osv-fixture", t0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Source = ""
+	var unnamed bytes.Buffer
+	if err := fst.PackBundleFromResults(&unnamed, m, shards); err != nil {
+		t.Fatal(err)
+	}
+	st, backend := newStore()
+	if _, err := st.Publish(t.Context(), unnamed.Bytes(), stream.PublishOptions{}); err == nil || !strings.Contains(err.Error(), "not approved for redistribution") {
+		t.Fatalf("publish unnamed bundle: %v", err)
+	}
+	if len(backend.blobs) != 0 || backend.pointer != nil {
+		t.Fatal("wrote objects for an unnamed bundle")
+	}
+}

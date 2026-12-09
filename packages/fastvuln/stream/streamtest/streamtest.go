@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fixture"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
 )
@@ -25,19 +26,9 @@ var T0 = time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
 // Bundle builds a one-shard npm bundle whose only advisory covers pkg@[1,2).
 func Bundle(t testing.TB, pkg string, cursor time.Time) []byte {
 	t.Helper()
-	data, err := fst.BuildShardFromRanges("npm", []fst.ExtractedRange{
-		{Pkg: pkg, Intro: "1.0.0", Fixed: "2.0.0", Kind: fst.KindFixedExclusive, Adv: "ADV-" + pkg},
+	return fixture.OSVBundle("ADV-"+pkg, pkg, cursor, nil, []fst.OSVEvent{
+		{Introduced: "1.0.0"}, {Fixed: "2.0.0"},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := &fst.Manifest{Shards: []string{"npm"}, BuiltAt: cursor}
-	m.SetCursor("npm", cursor)
-	var buf bytes.Buffer
-	if err := fst.PackBundleFromResults(&buf, m, []*fst.BuildShardResult{{Shard: "npm", Data: data}}); err != nil {
-		t.Fatal(err)
-	}
-	return buf.Bytes()
 }
 
 // Delta applies one new advisory, covering pkg@[1,2), to the npm shard of

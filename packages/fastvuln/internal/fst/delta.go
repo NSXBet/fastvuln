@@ -144,6 +144,7 @@ func compact(base *shardData, secondary map[string][]ExtractedRange) (*shardData
 		return nil, fmt.Errorf("fst: compact build: %w", err)
 	}
 	result.meta.AdvisoryCount = base.meta.AdvisoryCount
+	result.meta.Provenance = base.meta.Provenance
 	result.meta.AdvisoriesWithRanges = base.meta.AdvisoriesWithRanges
 	result.meta.CoveragePct = base.meta.CoveragePct
 	result.meta.SecondaryDirtyPkgs = 0

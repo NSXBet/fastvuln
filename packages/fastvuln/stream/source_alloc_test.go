@@ -1,6 +1,7 @@
 package stream_test
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"fmt"
@@ -18,21 +19,29 @@ import (
 // what an engine allocates to load it is dominated by the files, not by the
 // maps and headers around them.
 var largeBundle = sync.OnceValues(func() ([]byte, error) {
-	ranges := make([]fst.ExtractedRange, 0, 60000)
-	for i := range cap(ranges) {
-		ranges = append(ranges, fst.ExtractedRange{
-			Pkg: fmt.Sprintf("package-%06d", i), Intro: fmt.Sprintf("%d.0.0", i%97), Fixed: fmt.Sprintf("%d.0.1", i%97),
-			Kind: fst.KindFixedExclusive, Adv: fmt.Sprintf("GHSA-%04d-%04d-%04d", i%9973, i%7919, i),
-		})
+	var dump bytes.Buffer
+	z := zip.NewWriter(&dump)
+	modified := t0.Format(time.RFC3339Nano)
+	for i := range 60000 {
+		w, err := z.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%d.json", i), Method: zip.Store})
+		if err != nil {
+			return nil, err
+		}
+		if _, err := fmt.Fprintf(w, `{"id":"GHSA-%04d-%04d-%04d","modified":%q,"affected":[{"package":{"ecosystem":"npm","name":"package-%06d"},"ranges":[{"type":"SEMVER","events":[{"introduced":"%d.0.0"},{"fixed":"%d.0.1"}]}]}]}`, i%9973, i%7919, i, modified, i, i%97, i%97); err != nil {
+			return nil, err
+		}
 	}
-	data, err := fst.BuildShardFromRanges("npm", ranges)
+	if err := z.Close(); err != nil {
+		return nil, err
+	}
+	shard, err := fst.BuildShardFromZip("npm", dump.Bytes())
 	if err != nil {
 		return nil, err
 	}
-	m := &fst.Manifest{Shards: []string{"npm"}, BuiltAt: t0}
+	m := &fst.Manifest{Source: "osv", Shards: []string{"npm"}, BuiltAt: t0}
 	m.SetCursor("npm", t0)
 	var buf bytes.Buffer
-	if err := fst.PackBundleFromResults(&buf, m, []*fst.BuildShardResult{{Shard: "npm", Data: data}}); err != nil {
+	if err := fst.PackBundleFromResults(&buf, m, []*fst.BuildShardResult{shard}); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

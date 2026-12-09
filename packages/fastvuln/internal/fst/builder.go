@@ -176,6 +176,9 @@ func commonPrefixLen(a, b string) int {
 	return n
 }
 
+// OSVShardProvenance marks shards built from an OSV dump.
+const OSVShardProvenance = "osv-dump-v1"
+
 // BuildShardFromZip builds the range-aware shard index from an OSV all.zip body.
 func BuildShardFromZip(shard string, allZip []byte) (*BuildShardResult, error) {
 	zr, err := zip.NewReader(bytes.NewReader(allZip), int64(len(allZip)))
@@ -193,6 +196,7 @@ func BuildShardFromZip(shard string, allZip []byte) (*BuildShardResult, error) {
 		return nil, err
 	}
 	data.meta.AdvisoryCount = advisoryCount
+	data.meta.Provenance = OSVShardProvenance
 	data.meta.AdvisoriesWithRanges = advisoriesWithRanges
 	if advisoryCount > 0 {
 		data.meta.CoveragePct = 100.0 * float64(advisoriesWithRanges) / float64(advisoryCount)
