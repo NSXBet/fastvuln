@@ -46,7 +46,12 @@ if ! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-
 fi
 
 if [ "${INPUT_SCAN-true}" = false ]; then
-  printf '## fastvuln: setup only\n\nNo verdict was produced (scan: false).\n' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
+  if [ "${INPUT_SHIMS-false}" = true ]; then
+    detail='Setup mode: database sync and shims are enabled.'
+  else
+    detail='Setup mode: database sync and shims are skipped.'
+  fi
+  printf '## fastvuln: setup only\n\nNo verdict was produced (scan: false).\n%s\n' "$detail" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 fi
 
 printf 'version=%s\n' "$version" >>"${GITHUB_OUTPUT:?}"
@@ -54,14 +59,21 @@ printf 'day=%s\n' "$(date -u +%Y-%m-%d)" >>"${GITHUB_OUTPUT:?}"
 
 # Git refs are case-sensitive, unlike Actions expression comparisons.
 [ "${INPUT_CACHE-true}" = true ] || exit 0
+if [ "${INPUT_SCAN-true}" = false ] && [ "${INPUT_SHIMS-false}" = false ]; then
+  exit 0
+fi
 if [ -n "${GITHUB_BASE_REF:-}" ] && [ "$GITHUB_BASE_REF" != "${DEFAULT_BRANCH:-}" ]; then
   exit 0
 fi
 
-# Hash the configured origin for the cache key, without exposing it in outputs.
+# Only fixed or hashed fields go into the cache key. NUL separates fields
+# unambiguously even when a workflow name or origin contains whitespace.
+cache_fields() {
+  printf '%s\000%s\000%s' "${GITHUB_WORKFLOW:-}" "$version" "${FASTVULN_OCI_REPO:-}"
+}
 if command -v sha256sum >/dev/null 2>&1; then
-  origin=$(printf '%s' "${FASTVULN_OCI_REPO:-}" | sha256sum)
+  scope=$(cache_fields | sha256sum)
 else
-  origin=$(printf '%s' "${FASTVULN_OCI_REPO:-}" | shasum -a 256)
+  scope=$(cache_fields | shasum -a 256)
 fi
-printf 'origin=%s\n' "${origin%% *}" >>"${GITHUB_OUTPUT:?}"
+printf 'cache-scope=%s\n' "${scope%% *}" >>"${GITHUB_OUTPUT:?}"

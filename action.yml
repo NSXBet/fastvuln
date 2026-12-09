@@ -113,13 +113,14 @@ runs:
     # Pull requests can also see their base branch's caches. Skip caching
     # when that branch is not the default branch.
     - id: cache
-      if: steps.resolve.outputs.origin != ''
+      if: steps.resolve.outputs.cache-scope != ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/fastvuln-db
-        key: fastvuln-db-v2-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.origin }}-${{ steps.resolve.outputs.day }}
+        key: fastvuln-db-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.cache-scope }}-${{ steps.resolve.outputs.day }}
 
     - id: db
+      if: inputs.scan == 'true' || inputs.shims == 'true'
       shell: sh
       run: sh "$ACTION_PATH/action/prepare-db.sh"
       env:

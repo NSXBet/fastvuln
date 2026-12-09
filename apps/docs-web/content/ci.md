@@ -101,7 +101,7 @@ Python resolution can build a source distribution before the verdict. This is a 
 | `fatal-severity` | `high` | with `shims`: `critical`, `high`, `medium`, `low` or `none`, the lowest severity of a vulnerability that refuses an install. The scan does not use it: it fails on any finding |
 | `cache` | `true` | keep the database directory in the Actions cache |
 
-Boolean inputs accept only `true` or `false`. With `scan: false`, the action installs fastvuln, syncs the database and optionally installs the shims. It is not a gate, and the job summary records that no verdict was produced.
+Boolean inputs accept only `true` or `false`. With `scan: false`, the action installs the CLI only. If you also set `shims: true`, it syncs the database and installs the shims. Neither setup-only mode is a gate, and the job summary records that no verdict was produced.
 
 The action supports Linux and macOS runners.
 
@@ -131,7 +131,7 @@ The step also writes a job summary: the counts, the findings by severity with th
 
 ### The database cache
 
-The cache key includes the workflow, runner, CLI version, stream origin and UTC day. GitHub scopes caches by ref, not by workflow. The action uses only exact hits from its own ref or the default branch. It skips caching for pull requests targeting any other branch.
+The cache key includes the runner and UTC day, plus a hash of the workflow name, CLI version and stream origin. GitHub scopes caches by ref, not by workflow. The action uses only exact hits from its own ref or the default branch. It skips caching for pull requests targeting any other branch.
 
 Before a scan or shim setup, fastvuln fetches the pointer and manifest from the origin. It checks for rollback and reuses cached files only if they match that manifest. A failed verification or sync discards the local copy and stops the action without producing a verdict, even if the cached copy is still fresh. Set `cache: false` to start with an empty database directory each time.
 
@@ -191,9 +191,11 @@ A pull request that changes a lockfile can fail a gate the author's machine neve
 
 **A developer's pull request with malware.** Find out whether an install ran on each developer or CI machine while generating the lockfile or after the package entered the lockfile. Check shell history, CI logs and `git log` for the lockfile. The advisory publication date does not rule out exposure, even if it came after the lockfile commit.
 
-Check whether the install reached the package or was blocked. `fastvuln stats --since 168h` lists recent checks, including their trigger, exit code and advisory IDs. `fastvuln status` shows the current database age and the last sync. Missing check records do not prove that nothing ran.
+Check whether the install reached the package or was blocked. `fastvuln stats --events --since 168h` lists recent check events with timestamps, triggers, exit codes and advisory IDs. `fastvuln status` shows the current database age and the last sync. Missing check records do not prove that nothing ran.
 
 If an install could have run the package and you cannot rule out execution, isolate the affected machine and rotate credentials it could access, including registry tokens, cloud keys, SSH keys and CI secrets. If the evidence shows no install reached the package on a machine, the lockfile finding alone is not evidence that machine was exposed.
+
+For vulnerability advisories only, compare the publication date with earlier checks to see why they may not have reported the finding. A malware finding is never benign based on its publication date.
 
 **A pull request from someone you do not know.** A fork, a new contributor, or a dependency bump nobody asked for: assume it may be deliberate. Do not merge it. Do not run its code with secrets: the gate itself needs none, so run it on `pull_request`, never `pull_request_target`, and keep the install and the tests of a fork out of any job that holds secrets. Report the package to the registry it came from.
 

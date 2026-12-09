@@ -155,3 +155,17 @@ jobs:
           test -z "$EXIT_CODE"
           test -z "$REPORT"
           case $(command -v npm) in *fastvuln-shims/npm) exit 1 ;; esac
+
+      - id: setup_only
+        uses: ./
+        with:
+          version: ${{ steps.release.outputs.version }}
+          release-origin: file://${{ github.workspace }}/dist/release
+          scan: false
+      - name: Setup only produced no scan outputs
+        env:
+          EXIT_CODE: ${{ steps.setup_only.outputs.exit-code }}
+          REPORT: ${{ steps.setup_only.outputs.report }}
+        run: |
+          test -z "$EXIT_CODE"
+          test -z "$REPORT"

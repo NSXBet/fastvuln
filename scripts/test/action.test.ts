@@ -130,16 +130,27 @@ describe("resolve.sh", () => {
   const resolve = (env: Record<string, string>) => run("resolve.sh", env);
 
   test("the cache key includes the OCI origin without writing it raw", () => {
-    const key = (origin: string) => outputs(resolve({ INPUT_VERSION: "1.2.3", FASTVULN_OCI_REPO: origin })).origin;
+    const key = (origin: string) => outputs(resolve({ INPUT_VERSION: "1.2.3", FASTVULN_OCI_REPO: origin }))["cache-scope"];
     const first = key("registry.example/a:current");
     expect(first).toMatch(/^[0-9a-f]{64}$/);
     expect(first).not.toBe(key("registry.example/a:other"));
     expect(first).not.toBe(key(""));
   });
 
+  test("cache scopes hash workflow names rather than embedding free text", () => {
+    const scope = (workflow: string, version: string) => resolve({
+      INPUT_VERSION: version, GITHUB_WORKFLOW: workflow,
+    });
+    const first = scope("my,workflow\nmarker", "1.2.3");
+    expect(outputs(first)["cache-scope"]).toMatch(/^[0-9a-f]{64}$/);
+    expect(first.files.output).not.toContain("marker");
+    expect(outputs(first)["cache-scope"]).not.toBe(outputs(scope("other", "1.2.3"))["cache-scope"]);
+    expect(outputs(first)["cache-scope"]).not.toBe(outputs(scope("my,workflow\nmarker", "1.2.4"))["cache-scope"]);
+  });
+
   test("PR cache eligibility compares branch names case-sensitively", () => {
     const origin = (base: string) =>
-      outputs(resolve({ INPUT_VERSION: "v1.2.3", GITHUB_BASE_REF: base, DEFAULT_BRANCH: "main" })).origin;
+      outputs(resolve({ INPUT_VERSION: "v1.2.3", GITHUB_BASE_REF: base, DEFAULT_BRANCH: "main" }))["cache-scope"];
     expect(origin("")).toMatch(/^[0-9a-f]{64}$/);
     expect(origin("main")).toMatch(/^[0-9a-f]{64}$/);
     expect(origin("Main")).toBeUndefined();
@@ -197,6 +208,11 @@ describe("resolve.sh", () => {
     expect(r.files.summary).toContain("No verdict was produced");
     expect(outputs(r).report).toBeUndefined();
     expect(outputs(r)["exit-code"]).toBeUndefined();
+    expect(outputs(r)["cache-scope"]).toBeUndefined();
+    expect(r.files.summary).toContain("database sync and shims are skipped");
+    const shims = resolve({ INPUT_VERSION: "v1.2.3", INPUT_SCAN: "false", INPUT_SHIMS: "true" });
+    expect(outputs(shims)["cache-scope"]).toMatch(/^[0-9a-f]{64}$/);
+    expect(shims.files.summary).toContain("database sync and shims are enabled");
   });
 
   test("refuses a version that is not a release tag", () => {
@@ -402,7 +418,7 @@ describe("gate.sh", () => {
     expect(rows[2]).toContain("| high | vuln | `npm/lodash@4.17.20` |");
     expect(s).toContain("py/requirements.txt` `flask>=2.0`: not_pinned");
     expect(s).toContain("A malware report: do not treat this as a routine upgrade");
-    expect(s).toContain("fastvuln stats");
+    expect(s).toContain("fastvuln stats --events --since 168h");
     expect(s).toContain("publication date does not rule out exposure");
     expect(s).not.toContain("benign case");
   });
@@ -415,12 +431,21 @@ describe("gate.sh", () => {
   });
 
   test("no answer: exit 2, and a sync error reaches the summary", () => {
-    const stale = { ...FINDINGS, results: [], skipped: undefined, database: { status: "stale" }, sync: { error: "dial tcp: refused", duration_ms: 5 }, summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 1 } };
+    const stale = { ...FINDINGS, results: [], skipped: undefined, database: { status: "stale", last_error: "prior failure" }, sync: { error: "dial tcp: refused", duration_ms: 5 }, summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 1 } };
     const r = run("gate.sh", { FAKE_REPORT: reportFile("s.json", stale), FAKE_EXIT: "2" }, bin);
     expect(r.code).toBe(2);
     expect(outputs(r)["exit-code"]).toBe("2");
     expect(r.files.summary).toContain("Database: stale");
     expect(r.files.summary).toContain("dial tcp: refused");
+    expect(r.files.summary).not.toContain("prior failure");
+  });
+
+  test("the summary falls back to the database's last error", () => {
+    const r = run("gate.sh", {
+      FAKE_REPORT: reportFile("last-error.json", { ...FINDINGS, database: { status: "stale", last_error: "origin unavailable" } }),
+      FAKE_EXIT: "2",
+    }, bin);
+    expect(r.files.summary).toContain("origin unavailable");
   });
 
   test("no report at all still sets the exit code and keeps the exit status", () => {
@@ -533,6 +558,8 @@ fi
     const triage = guide.split("## When CI catches")[1];
     expect(triage).toContain("publication date does not rule out exposure");
     expect(triage).toContain("after the package entered the lockfile");
+    expect(triage).toContain("fastvuln stats --events --since 168h");
+    expect(triage).toContain("For vulnerability advisories only");
     expect(triage).not.toContain("benign case");
   });
 });
@@ -542,9 +569,11 @@ describe("action.yml", () => {
 
   test("cache restore uses an origin-specific key and excludes other PR bases", () => {
     expect(text).not.toContain("restore-keys:");
+    expect(text).not.toContain("${{ github.workflow }}");
+    expect(text).toContain("if: inputs.scan == 'true' || inputs.shims == 'true'");
     expect(text).toContain("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}");
-    expect(text).toContain("if: steps.resolve.outputs.origin != ''");
-    expect(text).toMatch(/key: fastvuln-db-v2-.*steps\.resolve\.outputs\.origin/);
+    expect(text).toContain("if: steps.resolve.outputs.cache-scope != ''");
+    expect(text).toMatch(/key: fastvuln-db-v2-.*steps\.resolve\.outputs\.cache-scope/);
     expect(text).toContain("RESTORED: ${{ steps.cache.outputs.cache-hit }}");
   });
 

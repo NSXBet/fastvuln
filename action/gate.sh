@@ -84,7 +84,8 @@ esac
       | "Scanned \(.summary.queries) packages: \(.summary.vulnerable) vulnerable (\(.summary.malware) malware), \(.summary.unknown) unknown.",
         "",
         "Database: \(.database.status)" + (if .database.age_seconds != null then ", confirmed by the publisher \(.database.age_seconds) s before the check" else "" end) + ".",
-        (if .sync.error then "", "The sync failed and the scan answered from the installed database: \(.sync.error)" else empty end),
+        ((.sync.error // .database.last_error) as $err
+          | if $err then "", "Last database sync error: \($err)" else empty end),
         (if ($f | length) > 0 then
           "",
           "Findings by severity: " + ([$f | group_by(.severity)[] | "\(length) \(.[0].severity)"] | join(", ")),
@@ -106,7 +107,7 @@ esac
 
 ### A malware report: do not treat this as a routine upgrade
 
-- If a teammate pushed this, check whether a developer or CI machine installed dependencies when the lockfile changed or after the package entered it. Check build logs, shell history, `fastvuln stats` and `fastvuln status`. Isolate any machine that may have run the package and rotate credentials it could access.
+- If a teammate pushed this, check whether a developer or CI machine installed dependencies when the lockfile changed or after the package entered it. Check build logs, shell history, `fastvuln stats --events --since 168h` and `fastvuln status`. Isolate any machine that may have run the package and rotate credentials it could access.
 - If the author is someone you do not know, assume it is deliberate: do not merge, do not run the branch with secrets, and report the package to its registry.
 - The advisory publication date does not rule out exposure.
 EOF
