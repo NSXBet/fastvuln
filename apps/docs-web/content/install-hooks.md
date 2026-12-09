@@ -17,7 +17,7 @@ A CI gate catches a bad dependency at merge time; an install hook catches it bef
 | Poetry | a Poetry plugin around the installer | `fastvuln hook install poetry` |
 | npm, pip, uv | a wrapper that checks, then runs the real tool | `fastvuln npm …`, `fastvuln pip …`, `fastvuln uv …` |
 
-Every hook checks the packages about to be installed before they are downloaded or written, syncs the database first when it is due, and records the check in the [metrics log](freshness.md#metrics).
+Every hook checks the packages about to be installed before they are installed in the project, syncs the database first when it is due, and records the check in the [metrics log](freshness.md#metrics). Bun downloads and extracts packages into its cache before it asks the scanner; a refused package is in the cache, not in `node_modules`.
 
 <Diagram name="install-check" title="What happens on an install" />
 

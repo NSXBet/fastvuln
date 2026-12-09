@@ -80,6 +80,30 @@
   margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-muted);
 }
 .fv-diagram figcaption a { display: inline-flex; align-items: center; gap: var(--space-2xs); white-space: nowrap; }
+/* the whole Archify page over this one (a modal dialog; Escape closes it) */
+.fv-diagram__full {
+  width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+  background: var(--color-paper); color: var(--color-ink);
+}
+.fv-diagram__full[open] { display: flex; flex-direction: column; }
+.fv-diagram__full header {
+  display: flex; justify-content: space-between; align-items: center; gap: var(--space-md);
+  padding: var(--space-xs) var(--space-md); border-bottom: 1px solid var(--color-rule);
+  font-size: var(--text-sm); color: var(--color-ink-2);
+}
+.fv-diagram__full button {
+  display: inline-flex; align-items: center; gap: var(--space-xs); cursor: pointer;
+  padding: var(--space-2xs) var(--space-sm); border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm);
+  font-size: var(--text-sm); color: var(--color-ink-2);
+}
+.fv-diagram__full button:hover { color: var(--color-ink); border-color: var(--color-muted); }
+.fv-diagram__full button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.fv-diagram__full kbd {
+  font: 500 var(--text-xs)/1 var(--font-mono); padding: 0.2rem 0.35rem;
+  border: 1px solid var(--color-rule-2); border-radius: 4px; color: var(--color-muted);
+}
+.fv-diagram__full iframe { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: 0; }
+html:has(.fv-diagram__full[open]) { overflow: hidden; }
 .fv-icon { display: inline-flex; }
 .fv-icon svg { width: 1em; height: 1em; stroke-width: 1.75; }
 

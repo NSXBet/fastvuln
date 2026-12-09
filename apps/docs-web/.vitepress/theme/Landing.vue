@@ -4,12 +4,15 @@
   in, what the answers guarantee, and the security rules in the one dark band.
 -->
 <script setup lang="ts">
+import check from "lucide-static/icons/check.svg?raw";
 import cloudDownload from "lucide-static/icons/cloud-download.svg?raw";
+import copy from "lucide-static/icons/copy.svg?raw";
 import octagonX from "lucide-static/icons/octagon-x.svg?raw";
 import searchCheck from "lucide-static/icons/search-check.svg?raw";
 import shieldCheck from "lucide-static/icons/shield-check.svg?raw";
 import { withBase } from "vitepress";
 import { ref } from "vue";
+import { data as ways } from "./ways.data";
 
 const P = `<span class="p">$ </span>`;
 
@@ -52,43 +55,6 @@ fastvuln blocked the install:
   },
 ];
 
-const ways = [
-  {
-    id: "ci",
-    label: "CI gate",
-    lang: "sh",
-    code: `fastvuln scan --strict --sync .
-# 0 clean · 1 vulnerable or malicious · 2 no answer`,
-    note: "Fail the job on any non-zero exit.",
-    link: { href: "/ci", text: "The CI guide has a full workflow" },
-  },
-  {
-    id: "go",
-    label: "Go SDK",
-    lang: "go",
-    code: `db, _ := fastvuln.Open(fastvuln.Options{})
-_, _ = db.Sync(ctx, fastvuln.SyncOptions{})
-found, _ := lockfile.Extract(ctx, ".")
-report, _ := db.Check(ctx, found.Queries(),
-    fastvuln.CheckOptions{Strict: true})
-report.Skipped = found.Skipped
-os.Exit(report.ExitCode())`,
-    note: "The same report and exit code as the CLI, in-process.",
-    link: { href: "/embed", text: "Embed it" },
-  },
-  {
-    id: "ts",
-    label: "TypeScript",
-    lang: "ts",
-    code: `const fastvuln = new Client();
-const report = await fastvuln.scan(".", { strict: true, sync: true });
-requireDatabase(report, { failOnStale: true });
-process.exit(exitCode(report));`,
-    note: "Typed results over the CLI, for Bun tooling (bring a runner for Node).",
-    link: { href: "/embed#typescript", text: "TypeScript client" },
-  },
-];
-
 const steps = [
   { icon: cloudDownload, label: "Sync", title: "Stay current", text: "A conditional request every 10 minutes in the background, and before an install when due. A failed sync keeps the last good database." },
   { icon: shieldCheck, label: "Verify", title: "Refuse a bad bundle", text: "Pointer digest, size and every file hash, before the swap." },
@@ -107,6 +73,53 @@ const nodes: [number, number, number, string, string, boolean?][] = [
   [822, 262, 130, "installs", "bun, pnpm, uv…"],
   [964, 262, 116, "Go SDK", "your tool"],
 ];
+
+// A line is a command, or a comment when it starts with "#". Only the
+// commands are copied.
+const installs = [
+  {
+    id: "script",
+    label: "Script",
+    lines: [
+      "curl -fsSL https://raw.githubusercontent.com/NSXBet/fastvuln/main/install.sh | sh",
+      "# Linux and macOS: the release binary, checked against its checksum, in ~/.local/bin",
+    ],
+  },
+  { id: "brew", label: "Homebrew", lines: ["brew install nsxbet/tap/fastvuln"] },
+  { id: "mise", label: "mise", lines: ["mise use -g github:NSXBet/fastvuln"] },
+  {
+    id: "npm",
+    label: "npm",
+    lines: ["npm install -g fastvuln", "# or run it without installing: bunx fastvuln ... / npx fastvuln ..."],
+  },
+  { id: "go", label: "Go", lines: ["go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest"] },
+];
+
+const afterInstall = [
+  "# then, with fastvuln on your PATH",
+  "fastvuln sync",
+  "fastvuln service install",
+  "fastvuln hook install pnpm",
+];
+
+const installTab = ref(0);
+const copied = ref("");
+let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+const isNote = (line: string) => line.startsWith("#");
+
+/** Copy the commands of one card, without comments or prompts. */
+async function copyLines(id: string, lines: string[]) {
+  const text = lines.filter((l) => !isNote(l)).join("\n");
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    return;
+  }
+  copied.value = id;
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => (copied.value = ""), 1500);
+}
 
 const setupTab = ref(0);
 const waysTab = ref(0);
@@ -170,6 +183,83 @@ function onKey(e: KeyboardEvent, tab: { value: number }, count: number) {
               <pre v-html="t.body"></pre>
             </figure>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" aria-labelledby="install">
+      <div class="wrap install">
+        <div class="section__head">
+          <span class="label">Up in a minute</span>
+          <h2 id="install">Install the CLI, then hook your package managers.</h2>
+          <p>
+            Pick one way to get the binary. The same three commands then fetch the database, keep it fresh and guard
+            pnpm.
+          </p>
+        </div>
+        <div class="tabs">
+          <div class="tabs__list" role="tablist" aria-label="Install the CLI">
+            <button
+              v-for="(t, i) in installs"
+              :id="`tab-install-${t.id}`"
+              :key="t.id"
+              class="tabs__tab"
+              role="tab"
+              :aria-controls="`panel-install-${t.id}`"
+              :aria-selected="i === installTab"
+              :tabindex="i === installTab ? 0 : -1"
+              @click="installTab = i"
+              @keydown="onKey($event, installTab, installs.length)"
+            >
+              {{ t.label }}
+            </button>
+          </div>
+          <div
+            v-for="(t, i) in installs"
+            v-show="i === installTab"
+            :id="`panel-install-${t.id}`"
+            :key="t.id"
+            class="tabs__panel"
+            role="tabpanel"
+            :aria-labelledby="`tab-install-${t.id}`"
+          >
+            <figure class="term" :aria-label="`Install with ${t.label}`">
+                <figcaption class="term__cap">
+                  <span>{{ t.label }}</span>
+                  <button
+                    class="term__copy"
+                    type="button"
+                    :aria-label="copied === t.id ? 'Copied' : 'Copy the install commands'"
+                    @click="copyLines(t.id, t.lines)"
+                  >
+                    <span class="fv-icon" aria-hidden="true" v-html="copied === t.id ? check : copy"></span>
+                    <span aria-hidden="true">{{ copied === t.id ? "Copied" : "Copy" }}</span>
+                  </button>
+                </figcaption>
+                <pre><span v-for="(l, n) in t.lines" :key="n" class="line"><template v-if="isNote(l)"><span class="dim">{{ l }}</span></template><template v-else><span class="p">$ </span><span class="c">{{ l }}</span></template></span></pre>
+              </figure>
+          </div>
+          <div class="install__after">
+            <figure class="term" aria-label="Then sync and set up hooks">
+                <figcaption class="term__cap">
+                  <span>then</span>
+                  <button
+                    class="term__copy"
+                    type="button"
+                    :aria-label="copied === 'after' ? 'Copied' : 'Copy the setup commands'"
+                    @click="copyLines('after', afterInstall)"
+                  >
+                    <span class="fv-icon" aria-hidden="true" v-html="copied === 'after' ? check : copy"></span>
+                    <span aria-hidden="true">{{ copied === 'after' ? "Copied" : "Copy" }}</span>
+                  </button>
+                </figcaption>
+                <pre><span v-for="(l, n) in afterInstall" :key="n" class="line"><template v-if="isNote(l)"><span class="dim">{{ l }}</span></template><template v-else><span class="p">$ </span><span class="c">{{ l }}</span></template></span></pre>
+              </figure>
+          </div>
+          <p class="install__note">
+            No release is tagged yet: these installs start working with the first one. See the
+            <a :href="withBase('/quickstart')">Quick start</a> and the <a :href="withBase('/mise')">mise guide</a>.
+          </p>
         </div>
       </div>
     </section>
@@ -269,11 +359,20 @@ function onKey(e: KeyboardEvent, tab: { value: number }, count: number) {
             role="tabpanel"
             :aria-labelledby="`tab-${t.id}`"
           >
-            <figure class="term">
+            <figure class="term" :aria-label="`${t.label} example`">
               <figcaption class="term__cap">
                 <span>{{ t.lang }}</span>
+                <button
+                  class="term__copy"
+                  type="button"
+                  :aria-label="copied === t.id ? 'Copied' : 'Copy the example'"
+                  @click="copyLines(t.id, t.code.split('\n'))"
+                >
+                  <span class="fv-icon" aria-hidden="true" v-html="copied === t.id ? check : copy"></span>
+                  <span aria-hidden="true">{{ copied === t.id ? "Copied" : "Copy" }}</span>
+                </button>
               </figcaption>
-              <pre>{{ t.code }}</pre>
+              <pre class="term__code"><code v-html="t.html"></code></pre>
             </figure>
             <p>
               {{ t.note }} <a :href="withBase(t.link.href)">{{ t.link.text }}</a

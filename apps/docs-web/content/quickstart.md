@@ -12,16 +12,45 @@ Two commands do the work: `fastvuln sync` downloads the database once, and `fast
 
 ## Install
 
-There is no tagged release yet. Build the CLI from source with Go 1.25:
+Pick one way to get the `fastvuln` binary.
+
+The install script, for Linux and macOS. It downloads the release binary for your machine, checks it against the `checksums.txt` of the release and puts it in `~/.local/bin`:
 
 ```sh
-git clone https://github.com/NSXBet/fastvuln
-cd fastvuln
-go build -o fastvuln ./apps/cli/cmd/fastvuln
-sudo install fastvuln /usr/local/bin/   # or anywhere on your PATH
+curl -fsSL https://raw.githubusercontent.com/NSXBet/fastvuln/main/install.sh | sh
 ```
 
-Release archives for Linux, macOS and Windows (amd64 and arm64) come with the first tag, with a `checksums.txt` beside them.
+Homebrew:
+
+```sh
+brew install nsxbet/tap/fastvuln
+```
+
+mise (the [mise guide](mise.md) protects a whole project from its `mise.toml`):
+
+```sh
+mise use -g github:NSXBet/fastvuln
+```
+
+npm, on every platform including Windows (or run it once with `bunx fastvuln ...` or `npx fastvuln ...`):
+
+```sh
+npm install -g fastvuln
+```
+
+Go 1.25 or later:
+
+```sh
+go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest
+```
+
+::: warning Gap
+No release is tagged yet. These installs start working with the first one.
+:::
+
+The install script reads three variables: `FASTVULN_VERSION` (a tag such as `v1.2.3`; the latest by default), `FASTVULN_INSTALL_DIR` (`~/.local/bin` by default) and `FASTVULN_RELEASES` (a mirror of the releases URL). Release archives for Linux, macOS and Windows (amd64 and arm64) have a `checksums.txt` beside them.
+
+Hooks and the background service installed through `bunx` or `npx` copy the binary to the config directory, so they keep working after the npm cache is cleaned. Run the install command again after you upgrade.
 
 ## Sync the database
 
@@ -68,7 +97,7 @@ npm flatmap-stream@0.1.1: vulnerable
   vuln critical GHSA-9x64-5r7x-2q53
 ```
 
-The exit code is the verdict: `0` clean, `1` vulnerable or malicious, `2` no answer. See [exit codes](reference.md#exit-codes).
+The exit code is the verdict: `0` clean, `1` vulnerable or malicious, `2` no answer. See [exit codes](reference.md#exit-codes). For a script, `--json` prints the same answer as a [report](#read-the-result-as-json).
 
 ## Scan a project
 
@@ -93,9 +122,21 @@ Bun has its own [scanner](bun.md). Each hook syncs first when the database is du
 
 ## Read the result as JSON
 
+For a script, add `--json` to `check` or `scan`. The report goes to stdout and the exit code stays the verdict:
+
+```sh
+fastvuln check --json npm lodash 4.17.20 | jq -r '.results[0].verdict'
+```
+
+```text
+vulnerable
+```
+
 ```sh
 fastvuln scan --json . > report.json
 ```
+
+To check many versions in one run, pipe a JSON array to `fastvuln check --stdin`: each item is `{"ecosystem", "name", "version"}`, and the answer is the same report.
 
 The report follows a [versioned schema](reference.md#json-report): one result per package, advisories that alias each other grouped, malware never hidden behind a vulnerability, and how fresh the database was.
 

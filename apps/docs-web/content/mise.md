@@ -27,7 +27,7 @@ Two parts make it work:
 `github:OWNER/REPO` is the mise backend for tools published as GitHub release archives. The old `ubi:` backend is gone: mise removed it after 2026.11.14.
 
 ::: warning Gap
-There is no tagged release yet, so neither line installs anything today. Both work from the first release. Until then, build from source (see the [quickstart](quickstart.md)) and put the binary on `PATH`. Not verified: which release asset mise picks for `fastvuln_<version>_<os>_<arch>.tar.gz`, and that `npm:fastvuln` puts the binary on `PATH`. Both need a release.
+There is no tagged release yet, so neither line installs anything today. Both work from the first release. Not verified: which release asset mise picks for `fastvuln_<version>_<os>_<arch>.tar.gz`, and that `npm:fastvuln` puts the binary on `PATH`. Both need a release.
 :::
 
 ## A complete `mise.toml`
