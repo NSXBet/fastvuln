@@ -68,14 +68,14 @@ func standaloneYarn(dir, bin, home string) (string, error) {
 }
 
 // The outermost marked ancestor covers all the enclosing projects.
-// A Git-managed home directory is not a project boundary.
+// Only Yarn project markers count at the home directory.
 func yarnLauncherRoot(dir, home string) string {
 	var project string
 	for _, base := range ancestors(dir) {
-		if base == home || base == filepath.Dir(base) {
+		if base == filepath.Dir(base) {
 			break
 		}
-		if yarnGitMarker(base) {
+		if base != home && yarnGitMarker(base) {
 			project = base
 			continue
 		}
@@ -84,6 +84,9 @@ func yarnLauncherRoot(dir, home string) string {
 				project = base
 				break
 			}
+		}
+		if base == home {
+			break
 		}
 	}
 	return project

@@ -314,6 +314,27 @@ func TestStandaloneYarnInDotfilesHome(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("home project", func(t *testing.T) {
+		home := filepath.Join(dir, "home")
+		cwd := filepath.Join(home, "src/app/nested/packages/ui")
+		for _, marker := range []string{"package.json", "yarn.lock", ".yarnrc.yml"} {
+			t.Run(marker, func(t *testing.T) {
+				file := filepath.Join(home, marker)
+				if err := os.WriteFile(file, []byte("{}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := os.Remove(file); err != nil {
+						t.Error(err)
+					}
+				})
+				if _, err := standaloneYarn(cwd, filepath.Join(dir, installed), home); err == nil {
+					t.Error("accepted a launcher inside the home Yarn project")
+				}
+			})
+		}
+	})
 }
 
 func TestYarnLauncherProjectMarkers(t *testing.T) {
