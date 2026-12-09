@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "fastvuln data path",
+    "output": "apps/docs-web/diagrams/data-path.html",
+    "quality_profile": "showcase"
+  },
+  "components": [
+    { "id": "osv", "type": "external", "label": "OSV dumps", "sublabel": "osv.dev, per ecosystem", "pos": [40, 170], "size": [130, 60] },
+    { "id": "build", "type": "backend", "label": "fastvuln-build", "sublabel": "publisher workflow", "pos": [270, 170], "size": [130, 60], "tag": "scheduled" },
+    { "id": "stream", "type": "messagebus", "label": "Bundle stream", "sublabel": "OCI tag or S3 prefix", "pos": [500, 170], "size": [130, 60] },
+    { "id": "timer", "type": "backend", "label": "fastvuln service", "sublabel": "systemd / launchd timer", "pos": [740, 40], "size": [140, 60] },
+    { "id": "sync", "type": "backend", "label": "fastvuln sync", "sublabel": "verifies, never goes back", "pos": [740, 170], "size": [140, 60] },
+    { "id": "db", "type": "database", "label": "Local database", "sublabel": "mmap FST shards", "pos": [980, 170], "size": [140, 60] },
+    { "id": "scan", "type": "frontend", "label": "scan --strict", "sublabel": "CI gate", "pos": [740, 320], "size": [130, 60] },
+    { "id": "hooks", "type": "frontend", "label": "Install hooks", "sublabel": "Bun, pnpm, Poetry, wrappers", "pos": [915, 320], "size": [140, 60] },
+    { "id": "sdk", "type": "frontend", "label": "Go SDK", "sublabel": "library", "pos": [1100, 320], "size": [120, 60] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Who can write the stream", "wraps": ["build", "stream"] },
+    { "kind": "region", "label": "Your machine, offline after sync", "wraps": ["timer", "sync", "db", "scan", "hooks", "sdk"] }
+  ],
+  "connections": [
+    { "id": "osv-to-build", "from": "osv", "to": "build", "label": "dumps, feed", "variant": "emphasis" },
+    { "id": "build-to-stream", "from": "build", "to": "stream", "label": "publish", "variant": "emphasis" },
+    { "id": "stream-to-sync", "from": "stream", "to": "sync", "label": "if changed", "variant": "emphasis" },
+    { "id": "timer-to-sync", "from": "timer", "to": "sync", "label": "every 10 min", "variant": "dashed" },
+    { "id": "sync-to-db", "from": "sync", "to": "db", "label": "atomic swap" },
+    { "id": "db-to-scan", "from": "db", "to": "scan", "label": "lookup" },
+    { "id": "db-to-hooks", "from": "db", "to": "hooks" },
+    { "id": "db-to-sdk", "from": "db", "to": "sdk" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Publisher",
+      "items": ["Full build daily, delta every 10 minutes", "Refuses a shrink over 2% and an older cursor", "Stamps verified_at on every run"]
+    },
+    {
+      "dot": "emerald",
+      "title": "Sync",
+      "items": ["Conditional request on the pointer", "Checks pointer digest, size and per-file sha256", "Shared lock between concurrent syncs"]
+    },
+    {
+      "dot": "rose",
+      "title": "Trust",
+      "items": ["Writers of the stream decide what is published", "After sync, every lookup is local and offline"]
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "extends": [
+    "//"
+  ],
+  "tasks": {
+    "test": {
+      "command": [
+        "go",
+        "test",
+        "-race",
+        "-count=1",
+        "./..."
+      ]
+    },
+    "lint": {
+      "command": [
+        "golangci-lint",
+        "run",
+        "--allow-parallel-runners",
+        "./..."
+      ]
+    }
+  }
+}

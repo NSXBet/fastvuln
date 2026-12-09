@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "What happens on an install",
+    "output": "apps/docs-web/diagrams/install-check.html",
+    "quality_profile": "showcase"
+  },
+  "participants": [
+    { "id": "user", "type": "external", "label": "User", "sublabel": "pnpm add pkg" },
+    { "id": "hook", "type": "frontend", "label": "Install hook", "sublabel": "pnpm, poetry, bun, npm" },
+    { "id": "check", "type": "backend", "label": "fastvuln check", "sublabel": "check --serve for pnpm" },
+    { "id": "stream", "type": "cloud", "label": "Stream", "sublabel": "bundle pointer" },
+    { "id": "db", "type": "database", "label": "Local database", "sublabel": "installed bundle" },
+    { "id": "pm", "type": "external", "label": "Package manager", "sublabel": "download, install" }
+  ],
+  "segments": [
+    { "from": 150, "to": 340, "label": "Sync if due" },
+    { "from": 345, "to": 460, "label": "Lookup" },
+    { "from": 465, "to": 615, "label": "Decision" }
+  ],
+  "messages": [
+    { "id": "add", "from": "user", "to": "hook", "y": 170, "label": "add package", "variant": "emphasis" },
+    { "id": "ask", "from": "hook", "to": "check", "y": 200, "label": "check packages", "variant": "default" },
+    { "id": "sync", "from": "check", "to": "stream", "y": 245, "label": "sync, if due", "variant": "dashed", "note": "Conditional GET, 20s timeout" },
+    { "id": "bundle", "from": "stream", "to": "check", "y": 300, "label": "new bundle or same", "variant": "return", "note": "On failure, keeps the installed database" },
+    { "id": "lookup", "from": "check", "to": "db", "y": 365, "label": "look up", "variant": "default" },
+    { "id": "match", "from": "db", "to": "check", "y": 395, "label": "advisories", "variant": "return" },
+    { "id": "metrics", "from": "check", "to": "db", "y": 425, "label": "append events.jsonl", "variant": "dashed" },
+    { "id": "verdict", "from": "check", "to": "hook", "y": 480, "label": "verdict", "variant": "return" },
+    { "id": "refuse", "from": "hook", "to": "user", "y": 515, "label": "refuse", "variant": "security", "note": "Malware, severity at fatal level, missing or stale database" },
+    { "id": "allow", "from": "hook", "to": "pm", "y": 590, "label": "or allow: install", "variant": "emphasis" }
+  ],
+  "activations": [
+    { "participant": "hook", "from": 195, "to": 595, "type": "frontend" },
+    { "participant": "check", "from": 195, "to": 485, "type": "backend" }
+  ],
+  "cards": [
+    {
+      "dot": "rose",
+      "title": "Refused when",
+      "items": ["Package is reported malware", "Severity is at or above FASTVULN_FATAL_SEVERITY (default high)", "Database is missing, or stale over 2h unless FASTVULN_ALLOW_STALE=1"]
+    },
+    {
+      "dot": "emerald",
+      "title": "Sync in front",
+      "items": ["Only when the database is due", "Failure or timeout answers from the installed database"]
+    }
+  ]
+}

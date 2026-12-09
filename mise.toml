@@ -1,0 +1,10 @@
+[tools]
+go = "1.25.0"
+golangci-lint = "2.5.0"
+bun = "1.4.5"
+
+[settings]
+minimum_release_age = "7d"
+
+[tasks.install]
+run = "bun install --frozen-lockfile"

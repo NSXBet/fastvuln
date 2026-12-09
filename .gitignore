@@ -10,11 +10,18 @@
 *.snapshot.bin
 
 # Bench reports (latest run; baselines under bench/main.* are checked in)
-/bench/latest.txt
-/bench/ram-report.json
-/bench/heap.pprof
-!/bench/main.txt
-!/bench/cmd/
+/packages/fastvuln/bench/latest.txt
+/packages/fastvuln/bench/ram-report.json
+/packages/fastvuln/bench/heap.pprof
+
+# JS workspace and turbo
+node_modules/
+.turbo/
+/apps/docs-web/dist/
+
+# Binaries turbo build leaves next to their main package
+/apps/cli/fastvuln
+/packages/fastvuln/cmd/fastvuln-build/fastvuln-build
 
 # Editor / OS
 .DS_Store

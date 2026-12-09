@@ -60,12 +60,13 @@ End-to-end: sub-µs per query. No I/O. No locks on the hot path.
 
 ## 4. How a snapshot gets built
 
-Two workflows, both publishing to the same GitHub Actions artifact
-`fastvuln-bundle`:
+Two workflows, both publishing to the same bundle stream (an OCI registry,
+an S3 prefix, or a GitHub Actions artifact when neither is configured;
+ADR-0011):
 
 | Workflow | Cadence | Input | Output |
 |---|---|---|---|
-| `build-full` | weekly + manual | OSV `all.zip` | full rebuild |
+| `build-full` | daily + manual | OSV `all.zip` | full rebuild |
 | `build-delta` | every 10 min | OSV `modified_id.csv` rows strictly after each shard's cursor | delta applied to base + republish |
 
 Both extract `affected[].ranges[].events[]` (symbolic) **and**
@@ -74,17 +75,20 @@ all OSV advisories are covered, not just those with enumerated versions.
 
 ## 5. How a consumer loads a snapshot
 
-`fst.Open` is the entry point. It takes a `BundleSource` (today: file on disk
-or — once Phase 3 lands — GitHub Actions artifact) and produces a ready-to-query
-`*Engine`. Code path: [`internal/fst/engine.go`](../internal/fst/engine.go).
+`vulndb.Open` is the entry point for a long-running process. It takes a
+`Source` (a file, or a bundle stream on GHCR or S3) and produces a
+ready-to-query `*Engine`; `vulndb.OpenDir` maps a bundle directory the local
+database installed instead. Code path:
+[`internal/fst/engine.go`](../internal/fst/engine.go), behind
+[`vulndb`](../vulndb/vulndb.go).
 
 ```go
-engine, _ := fst.Open(ctx, fst.Config{
-    Shards:          []string{"npm"},
+engine, _ := vulndb.Open(ctx, vulndb.Config{
+    Ecosystems:      []string{"npm"},
     RefreshInterval: 5 * time.Minute,
-}, &fst.FileBundleSource{Path: "/var/cache/fastvuln/bundle.tar"})
+}, &vulndb.FileSource{Path: "/var/cache/fastvuln/bundle.tar"})
 defer engine.Close()
-ok := engine.IsKnownVulnerable("npm", "lodash", "4.17.20")
+verdict := engine.Check("npm", "lodash", "4.17.20")
 ```
 
 Under the hood (`engine.go:62-83`):
@@ -154,8 +158,17 @@ with no ranges keeps an empty secondary row that masks the base (ADR-0004).
 ## 8. Repo layout
 
 ```
-internal/fst/        FST engine (builder, bundle, engine, ranges, delta, version)
-cmd/fastvuln/        worker CLI (build-full / apply-delta)
-examples/fst-consumer/  minimal library consumer
-bench/               benchmarks (ramcompare, lsmsecondary) + validation harness
+packages/fastvuln/       Go module (ADR-0015)
+  (root)                 SDK facade: local database sync, batch check, the report
+  vulndb/                public engine surface (Check, Lookup, Open, OpenDir)
+  localdb/               the on-disk database (ADR-0013)
+  lockfile/              lockfiles as queries (osv-scalibr extractors)
+  stream/                bundle streams; stream/oci (GHCR), stream/s3, stream/streamtest
+  internal/fst/          FST engine (builder, bundle, engine, ranges, delta, version)
+  cmd/fastvuln-build/    pipeline: build-full, apply-delta, drift, publish, fetch, verified
+  examples/embed/        a third-party CLI with fastvuln built in
+  bench/                 benchmarks (ramcompare, lsmsecondary) + validation harness
+packages/client/         fastvuln-client: typed TypeScript client for the CLI
+packages/bun-scanner/    Bun install scanner
+apps/cli/                Go module: the fastvuln CLI (sync, check, scan)
 ```

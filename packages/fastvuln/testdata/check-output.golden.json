@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "database": {
+    "status": "fresh",
+    "source": "osv",
+    "built_at": "2026-11-30T12:00:00Z",
+    "verified_at": "2026-12-01T11:00:00Z",
+    "age_seconds": 3600,
+    "checked_at": "2026-12-01T11:00:00Z",
+    "max_age_seconds": 7200
+  },
+  "results": [
+    {
+      "ecosystem": "npm",
+      "name": "evil",
+      "version": "1.0.0",
+      "verdict": "vulnerable",
+      "findings": [
+        {
+          "ids": [
+            "MAL-2026-1",
+            "GHSA-evil"
+          ],
+          "kind": "malware",
+          "severity": "critical"
+        }
+      ]
+    },
+    {
+      "ecosystem": "npm",
+      "name": "lodash",
+      "version": "4.17.20",
+      "verdict": "vulnerable",
+      "findings": [
+        {
+          "ids": [
+            "GHSA-35jh"
+          ],
+          "kind": "vuln",
+          "severity": "critical",
+          "aliases": [
+            "CVE-2021-23337"
+          ]
+        },
+        {
+          "ids": [
+            "GHSA-low"
+          ],
+          "kind": "vuln",
+          "severity": "low"
+        }
+      ]
+    },
+    {
+      "ecosystem": "npm",
+      "name": "lodash",
+      "version": "4.17.21",
+      "verdict": "not_vulnerable"
+    },
+    {
+      "ecosystem": "npm",
+      "name": "lodash",
+      "version": "not a version",
+      "verdict": "unknown",
+      "reason": "unparseable_version"
+    },
+    {
+      "ecosystem": "PyPI",
+      "name": "django",
+      "version": "4.2.0",
+      "verdict": "unknown",
+      "reason": "no_database"
+    },
+    {
+      "ecosystem": "Cargo",
+      "name": "serde",
+      "version": "1.0.0",
+      "verdict": "unknown",
+      "reason": "unsupported_ecosystem"
+    }
+  ],
+  "summary": {
+    "queries": 6,
+    "vulnerable": 2,
+    "malware": 1,
+    "unknown": 3
+  }
+}

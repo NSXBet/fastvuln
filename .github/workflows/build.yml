@@ -12,6 +12,7 @@ on:
 permissions:
   contents: read
   id-token: write  # OIDC → AWS role, S3 mode only
+  packages: write  # push to the registry stream, OCI mode only
 
 # Shared with build-delta: only one run may publish at a time, so a full and a
 # delta can never race for current.json (the pointer's conditional write
@@ -21,13 +22,18 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # S3 mode is on when the bucket variable exists; otherwise the bundle is
-  # still published as a GH Actions artifact (POC mode).
+  # Where the bundle is published (ADR-0011): an S3 prefix when the bucket
+  # variable exists, else an OCI registry stream (e.g. GHCR) when
+  # FASTVULN_OCI_REPO exists, else a GH Actions artifact (POC mode).
+  STORE: ${{ vars.FASTVULN_S3_BUCKET != '' && 's3' || vars.FASTVULN_OCI_REPO != '' && 'oci' || 'artifact' }}
   FASTVULN_S3_BUCKET: ${{ vars.FASTVULN_S3_BUCKET }}
+  # Only set in OCI mode: the CLI picks the registry whenever it is set.
+  FASTVULN_OCI_REPO: ${{ vars.FASTVULN_S3_BUCKET == '' && vars.FASTVULN_OCI_REPO || '' }}
+  FASTVULN_OCI_SOURCE: ${{ github.server_url }}/${{ github.repository }}
   FASTVULN_S3_PREFIX: ${{ vars.FASTVULN_S3_PREFIX || 'fastvuln/v3' }}
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
   # Which shards the bundle carries. Deltas update exactly these.
-  ECOSYSTEMS: ${{ vars.FASTVULN_ECOSYSTEMS || 'npm' }}
+  ECOSYSTEMS: ${{ vars.FASTVULN_ECOSYSTEMS || 'npm,PyPI,Go' }}
 
 jobs:
   build:
@@ -37,11 +43,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: make bootstrap
-      - run: go build -o fastvuln ./cmd/fastvuln
+      - run: go build -o fastvuln-build ./packages/fastvuln/cmd/fastvuln-build
 
       - name: Build full bundle
         run: |
-          ./fastvuln build-full \
+          ./fastvuln-build build-full \
             --ecosystems="$ECOSYSTEMS" \
             --out=full.tar \
             --summary=summary.json \
@@ -62,18 +68,18 @@ jobs:
 
       # ---- POC mode: GH Actions artifact ----
       - name: Stage artifact
-        if: env.FASTVULN_S3_BUCKET == ''
+        if: env.STORE == 'artifact'
         run: cp full.tar bundle.tar.gz  # the name build-delta downloads
       - uses: actions/upload-artifact@v4
-        if: env.FASTVULN_S3_BUCKET == ''
+        if: env.STORE == 'artifact'
         with:
           name: fastvuln-bundle
           path: bundle.tar.gz
           retention-days: 30
 
-      # ---- S3 mode ----
+      # ---- S3 / OCI mode ----
       - name: AWS credentials (OIDC)
-        if: env.FASTVULN_S3_BUCKET != ''
+        if: env.STORE == 's3'
         uses: nsx-actions/aws-actions_configure-aws-credentials@ececac1a45f3b08a01d2dd070d28d111c5fe6722 # v4.2.1
         with:
           role-to-assume: ${{ vars.FASTVULN_AWS_ROLE_ARN }}
@@ -83,16 +89,19 @@ jobs:
       # dump's cursor before publishing: the full must not know less than the
       # delta chain it replaces (publish would refuse it as a regression).
       - name: Catch up with the modified feed
-        if: env.FASTVULN_S3_BUCKET != ''
+        if: env.STORE != 'artifact'
         run: |
-          ./fastvuln apply-delta --in=full.tar --out=caught-up.tar
+          ./fastvuln-build apply-delta --in=full.tar --out=caught-up.tar
           if [ -f caught-up.tar ]; then mv caught-up.tar candidate.tar; else cp full.tar candidate.tar; fi
 
       - name: Drift check against the live chain
         id: drift
-        if: env.FASTVULN_S3_BUCKET != ''
+        if: env.STORE != 'artifact'
+        env:
+          FASTVULN_OCI_USERNAME: ${{ github.actor }}
+          FASTVULN_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! ./fastvuln fetch --out=live.tar > live.json 2> fetch.err; then
+          if ! ./fastvuln-build fetch --out=live.tar > live.json 2> fetch.err; then
             if grep -q "no current.json" fetch.err; then
               echo "_First publish under this prefix — no live chain to compare._" >> "$GITHUB_STEP_SUMMARY"
               echo "result=none" >> "$GITHUB_OUTPUT"; exit 0
@@ -100,7 +109,7 @@ jobs:
             cat fetch.err; exit 1
           fi
           set +e
-          ./fastvuln drift --full=candidate.tar --chain=live.tar | tee drift.txt
+          ./fastvuln-build drift --full=candidate.tar --chain=live.tar | tee drift.txt
           code=$?
           set -e
           { echo "### Drift check"; echo '```'; cat drift.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
@@ -115,9 +124,12 @@ jobs:
           esac
 
       - name: Publish
-        if: env.FASTVULN_S3_BUCKET != ''
+        if: env.STORE != 'artifact'
+        env:
+          FASTVULN_OCI_USERNAME: ${{ github.actor }}
+          FASTVULN_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          ./fastvuln publish --in=candidate.tar | tee pointer.json
+          ./fastvuln-build publish --in=candidate.tar | tee pointer.json
           { echo "### Published"; echo '```json'; cat pointer.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
       # After publishing, so the healed bundle is already live when this fails.

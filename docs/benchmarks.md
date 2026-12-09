@@ -1,6 +1,6 @@
 # Benchmarks
 
-Single page; auto-generated tables live in [`/bench/`](../bench/) and are
+Single page; auto-generated tables live in [`packages/fastvuln/bench/`](../packages/fastvuln/bench/) and are
 referenced from here. All numbers measured, not estimated.
 
 ## Top 3 ecosystems (the ones most users care about)
@@ -26,7 +26,7 @@ Surprises worth noting:
   individual numbers — small per-process overhead amortizes across
   shards, but there's no magic compression across them.
 
-Reproduce: `go run ./bench/cmd/ramcompare -ecosystem npm,PyPI,Go`.
+Reproduce (in `packages/fastvuln`): `go run ./bench/cmd/ramcompare -ecosystem npm,PyPI,Go`.
 
 ## npm, full catalog — every representation, by size
 
@@ -107,6 +107,51 @@ size). Reproduce: `make lsm-bench`. Full table in
 query pays the secondary lookup; the modest RAM premium over `sorted_slice`
 (~0.26 MB) is irrelevant against a per-shard FST baseline of multiple MB.
 Decision in [ADR-0004](adr/0004-lsm-incremental.md).
+
+## Bundle v4 and the local database (npm + PyPI + Go)
+
+Measured on one Linux x86-64 machine (2026-12). Absolute numbers are not
+comparable with `bench/main.txt`, which was recorded on a darwin M4; deltas
+are from interleaved runs on the same machine.
+
+| What | Result |
+|---|---|
+| Bundle size, v3 → v4 | 20,711,936 B → 24,433,152 B (+3.7 MB, +18%) |
+| `advisories.meta` per shard | npm 2,508,991 B · PyPI 803,304 B · Go 406,430 B |
+| `Check` after the v4 changes | `BenchmarkCheckPyPIManyPoints` +2.6%, secondary +1.8%, same allocations |
+| Open, heap (`fst.ReadBundle`) | ~25 ms, RSS ~52 MiB, Go heap 30.7 MiB, first lookup ~13 µs |
+| Open, local DB (`fst.OpenDir`, mmap) | ~0.4 ms, RSS ~8.7 MiB, Go heap ~1.8 MiB, first lookup ~26 µs |
+| `fastvuln sync --from-osv` (3 ecosystems, cold) | 17.4 s |
+| `fastvuln check --stdin`, 10,000 queries | ~58 ms per process, open included |
+| Lookup vs Check agreement (`bench/cmd/validate`, CHECK 8) | 0 mismatches: npm 1,618,695 · PyPI 1,243,440 · Go 105,012 |
+
+Reproduce the cold start with `go run ./bench/cmd/coldstart -bundle <tar>
+-mode heap` and `-mode dir -bundle <tar> -dir <empty dir>` (the directory is
+written once, untimed, then opened). The mmap open is
+what makes one `fastvuln check` process per install cheap: the bundle pages
+stay in the OS page cache, not in each process's heap.
+
+## fastvuln scan vs osv-scanner --offline (measured)
+
+`make compare` runs `fastvuln scan --json` and osv-scanner 2.7.0
+(`scan source -r --offline-vulnerabilities`) on the same tree, each with a
+database downloaded at the start of the run, and compares the advisory ids
+per package version. Corpus: `bench/compare/corpus` (an npm lockfile of 84
+packages and a requirements.txt, pinned to old versions) plus this
+repository's go.mod. Same Linux x86-64 machine, 2026-12-08:
+
+| | fastvuln | osv-scanner |
+|---|---:|---:|
+| package versions with the same advisories | 152 of 152 | 152 of 152 |
+| advisory ids only one tool reports | 0 | 0 |
+| scan, median of 5 | 10 ms | 16.8 s |
+| database on disk | 24 MB (npm, PyPI, Go) | 263 MB (what the corpus needs) |
+| first download | 31.6 s (built from the OSV dumps; the stream is one ~24 MB bundle) | 22.8 s (download and first scan) |
+
+One advisory is listed by id in one report and only as an alias in the
+other; the comparison counts it as the same issue. osv-scanner's scan time
+is its offline databases being loaded on every run; fastvuln maps its
+database and reads only the pages a lookup touches.
 
 ## How production scanners compare _(from-memory, unverified)_
 

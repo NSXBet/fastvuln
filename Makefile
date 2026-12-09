@@ -2,45 +2,63 @@ SHELL := /usr/bin/env bash
 
 GO        ?= go
 GOLANGCI  ?= golangci-lint
-PKGS      ?= ./...
+# The Go SDK and engine; the CLI is apps/cli. go.work ties them together.
+SDK       := packages/fastvuln
+TURBO     := bunx turbo
 
-# Run everything CI runs.
+# Run everything CI runs: Go and TypeScript tests, lint and typecheck, through
+# turbo (Go via its experimental go.work support).
 .PHONY: ci
-ci: lint test
+ci: install
+	$(TURBO) run lint test typecheck build
 
 .PHONY: bootstrap
 bootstrap:
-	$(GO) mod download
-	$(GO) mod tidy
+	cd $(SDK) && $(GO) mod download
+	cd apps/cli && $(GO) mod download
+
+.PHONY: install
+install:
+	bun install --frozen-lockfile
 
 .PHONY: lint
-lint:
-	$(GOLANGCI) run
-	$(GO) vet $(PKGS)
+lint: install
+	$(TURBO) run lint
 
 .PHONY: fmt
 fmt:
-	$(GO) fmt $(PKGS)
-	$(GO) mod tidy
+	gofmt -w packages apps
+	cd $(SDK) && $(GO) mod tidy
+	cd apps/cli && $(GO) mod tidy
 
 .PHONY: test
-test:
-	$(GO) test -race -count=1 $(PKGS)
+test: install
+	$(TURBO) run test
+
+.PHONY: test-ts
+test-ts: install
+	$(TURBO) run test typecheck --filter=fastvuln-client --filter=fastvuln-bun-scanner --filter=docs-web
+
+# Real package managers (Bun, pnpm, Poetry, npm, pip, uv) against a local
+# registry, index and database; see e2e/README.md.
+.PHONY: e2e
+e2e: install
+	bunx tsc --noEmit -p e2e
+	bun e2e/run.ts
 
 .PHONY: test-property
 test-property:
-	$(GO) test -tags=property -run=Property -count=20 $(PKGS)
+	cd $(SDK) && $(GO) test -tags=property -run=Property -count=20 ./...
 
 .PHONY: bench
 bench:
-	mkdir -p bench
-	$(GO) test -bench=. -benchmem -run=^$$ -count=10 $(PKGS) | tee bench/latest.txt
+	cd $(SDK) && $(GO) test -bench=. -benchmem -run=^$$ -count=10 ./... | tee bench/latest.txt
 
 .PHONY: bench-compare
 bench-compare:
-	@test -f bench/main.txt || (echo "bench/main.txt missing; run 'make bench' on main first" && exit 1)
+	@test -f $(SDK)/bench/main.txt || (echo "bench/main.txt missing; run 'make bench' on main first" && exit 1)
 	$(GO) install golang.org/x/perf/cmd/benchstat@latest
-	benchstat bench/main.txt bench/latest.txt
+	cd $(SDK) && benchstat bench/main.txt bench/latest.txt
 
 # Empirically prove the FST engine works against the real OSV corpus: exact
 # recall over enumerated affected versions, safe-version exclusion, a
@@ -49,8 +67,7 @@ bench-compare:
 # the ecosystem with VALIDATE_ECO=PyPI (etc).
 .PHONY: validate
 validate: ## Validate the FST engine against real OSV; writes bench/validation-<eco>.md
-	mkdir -p bench
-	$(GO) run ./bench/cmd/validate \
+	cd $(SDK) && $(GO) run ./bench/cmd/validate \
 		-ecosystem $(or $(VALIDATE_ECO),npm) \
 		-markdown bench/validation-$(or $(VALIDATE_ECO),npm).md
 
@@ -60,8 +77,7 @@ validate: ## Validate the FST engine against real OSV; writes bench/validation-<
 # Downloads the OSV dump on first run; cache controlled via BENCH_CACHE.
 .PHONY: ram-compare
 ram-compare:
-	mkdir -p bench
-	$(GO) run ./bench/cmd/ramcompare \
+	cd $(SDK) && $(GO) run ./bench/cmd/ramcompare \
 		-mode all \
 		-ecosystem $(or $(RAMCOMPARE_ECO),npm) \
 		-out bench/ramcompare-$(or $(RAMCOMPARE_ECO),npm).json \
@@ -73,8 +89,7 @@ ram-compare:
 # in one process — realistic prod RAM). First run downloads ~1-2 GB of zips.
 .PHONY: ram-compare-all
 ram-compare-all:
-	mkdir -p bench
-	$(GO) run ./bench/cmd/ramcompare \
+	cd $(SDK) && $(GO) run ./bench/cmd/ramcompare \
 		-mode fst -ecosystem all \
 		-out bench/ramcompare-all.json \
 		-markdown bench/RAMCOMPARE-ALL.md
@@ -84,8 +99,7 @@ ram-compare-all:
 # Multi-shard subset: npm + Go + PyPI. Override via RAMCOMPARE_SUBSET="npm,Go,PyPI,Maven".
 .PHONY: ram-compare-subset
 ram-compare-subset:
-	mkdir -p bench
-	$(GO) run ./bench/cmd/ramcompare \
+	cd $(SDK) && $(GO) run ./bench/cmd/ramcompare \
 		-mode fst -ecosystem $(or $(RAMCOMPARE_SUBSET),npm,Go,PyPI) \
 		-out bench/ramcompare-subset.json \
 		-markdown bench/RAMCOMPARE-SUBSET.md
@@ -94,23 +108,22 @@ ram-compare-subset:
 
 .PHONY: clean
 clean:
-	rm -rf tmp bench/latest.txt
+	rm -rf tmp $(SDK)/bench/latest.txt
 
 # ---------- LSM secondary bench ----------
 .PHONY: lsm-bench
 lsm-bench: ## Bench secondary LSM structure candidates; writes bench/LSM-SECONDARY.md
-	mkdir -p bench
-	$(GO) run ./bench/cmd/lsmsecondary \
+	cd $(SDK) && $(GO) run ./bench/cmd/lsmsecondary \
 		-mode all \
 		-out bench/lsm-secondary.json \
 		-markdown bench/LSM-SECONDARY.md
 	@echo
 	@echo "Wrote bench/LSM-SECONDARY.md and bench/lsm-secondary.json"
 
-# ---------- FST consumer example ----------
-.PHONY: run-fst-consumer
-run-fst-consumer: ## Run the FST consumer example (needs GITHUB_TOKEN or BUNDLE_PATH)
-	GITHUB_TOKEN=$$(gh auth token 2>/dev/null || echo "") go run ./examples/fst-consumer
+# ---------- SDK example ----------
+.PHONY: run-embed
+run-embed: ## Run the embedding example on this repo (FASTVULN_FROM_OSV=1 builds the database from OSV)
+	cd $(SDK) && go run ./examples/embed ../..
 
 # ---------- README bench-table embed ----------
 .PHONY: readme-bench-table
@@ -149,3 +162,13 @@ act-ram-compare: act-check ## Run the ram-compare workflow locally via act
 	act workflow_dispatch \
 		-W .github/workflows/ram-compare.yml \
 		-P ubuntu-latest=catthehacker/ubuntu:act-latest
+
+# ---------- Release dry run ----------
+.PHONY: release-snapshot
+release-snapshot: ## Build every release archive into dist/ without publishing (GoReleaser)
+	mise x goreleaser@2.20.0 -- goreleaser release --snapshot --clean --skip=publish
+
+# ---------- Comparison with osv-scanner ----------
+.PHONY: compare
+compare: ## fastvuln scan vs osv-scanner --offline on $(SDK)/bench/compare/corpus (downloads both databases)
+	bun $(SDK)/bench/compare/run.ts

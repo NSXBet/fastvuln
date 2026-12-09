@@ -1,0 +1,19 @@
+{
+  "name": "fastvuln-bun-scanner",
+  "version": "0.0.0",
+  "description": "Bun install security scanner backed by the fastvuln offline vulnerability and malware database",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "files": [
+    "src"
+  ],
+  "dependencies": {
+    "fastvuln-client": "workspace:*"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  }
+}

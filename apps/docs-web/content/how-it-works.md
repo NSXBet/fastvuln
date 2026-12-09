@@ -1,0 +1,54 @@
+---
+title: How it works
+description: From the OSV dumps to a lookup in memory, and what each step guarantees.
+group: Reference
+order: 2
+---
+
+# How it works
+
+fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package version, from a database that lives on your disk. Everything expensive happens once, upstream, in the publisher.
+
+## The data path
+
+[The data path, from OSV to a check](diagrams/data-path.html)
+
+1. **OSV.** The publisher downloads the [OSV](https://osv.dev) dumps for the ecosystems it is configured for, then follows OSV's change feed every 10 minutes. OSV is the only source: it already aggregates the GitHub Advisory Database, PyPA, the Go vulnerability database and the OpenSSF malicious packages list (the `MAL-*` records), among others.
+2. **Build.** Each ecosystem becomes a shard: package names in a finite state transducer, the affected version ranges packed next to it, advisory metadata (ids, aliases, severity, malware or vulnerability) in a table. Withdrawn advisories are skipped.
+3. **Publish.** The bundle is written to the stream (an OCI registry tag or an S3 prefix) as an immutable, content-addressed object, then a small pointer names it with its SHA-256, size and per-shard cursors.
+4. **Sync.** `fastvuln sync` reads the pointer with a conditional request. When it changed, the bundle is downloaded, checked against the pointer, every file checked against the manifest, and installed into a new directory that replaces the old one in a single rename. A check never sees a half-written database.
+5. **Check.** `check` and `scan` map the shards into memory and look each version up: no network, no lock, microseconds per query.
+
+## What a verdict means
+
+- **vulnerable**: the version falls in a range of at least one advisory, or is listed explicitly. Advisories that alias each other (a GHSA and its CVE) are grouped into one finding. A malicious-package report (OpenSSF `MAL-*`) is its own kind, never folded into a vulnerability.
+- **not_vulnerable**: the database holds the package's ecosystem, the version parsed, and no range matched. A package name with advisories against other versions is not a finding.
+- **unknown**: no honest answer. The ecosystem is missing from the database or unsupported, the version does not parse, or a range could not be evaluated. A missing ecosystem always fails a check (exit `2`); the other unknowns fail it only under `--strict`, so run gates with it. See the [exit codes](reference.md#exit-codes).
+
+Within the snapshot the answer is deterministic: the same database and query always give the same verdict. The snapshot itself trails OSV by the publisher's schedule (10 minutes for changes) plus how often your machine syncs: every 10 minutes with the background sync, and before an install whose last poll is older than that.
+
+## Freshness
+
+Two timestamps tell different stories:
+
+| Field | Set by | Stops moving when |
+|---|---|---|
+| `verified_at` | the publisher, when it confirms the live bundle is current (every run, at most every 5 minutes) | the publisher stopped |
+| `checked_at` | your machine, when it last reached the stream | your machine cannot reach the stream |
+
+`--max-age` (2 hours by default) compares against `verified_at`, so a laptop that synced an hour ago from a healthy publisher is fresh, and a CI runner that synced a minute ago from a publisher stalled since yesterday is not. How the database stays inside that window, at install and in the background, is in [Keep the database fresh](freshness.md).
+
+## Size
+
+Measured on the full public catalog for npm, PyPI and Go (about a million version ranges), bundle format v4, on one Linux x86-64 machine:
+
+| What | Result |
+|---|---|
+| Bundle size | 24.4 MB |
+| Open the local database (mmap) | ~0.4 ms, ~8.7 MiB resident |
+| Open into the heap (a service) | ~25 ms, ~31 MiB Go heap |
+| `fastvuln check --stdin`, 10,000 queries | ~58 ms per process, open included |
+
+The method and the raw numbers are in the repository's [benchmarks](https://github.com/NSXBet/fastvuln/blob/main/docs/benchmarks.md).
+
+Building npm, PyPI and Go straight from the OSV dumps takes about 20 seconds on a laptop. The design decisions behind all of this are recorded in the repository's [ADRs](https://github.com/NSXBet/fastvuln/tree/main/docs/adr).

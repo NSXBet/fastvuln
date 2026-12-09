@@ -34,7 +34,7 @@ jobs:
       # The tracked reports must not pass for this run's output when the
       # benchmark fails before writing new ones.
       - name: Clear report outputs
-        run: rm -f bench/RAMCOMPARE.md bench/RAMCOMPARE-ALL.md bench/ramcompare-npm.json bench/ramcompare-all.json
+        run: rm -f packages/fastvuln/bench/RAMCOMPARE.md packages/fastvuln/bench/RAMCOMPARE-ALL.md packages/fastvuln/bench/ramcompare-npm.json packages/fastvuln/bench/ramcompare-all.json
 
       # `-ecosystem all` keeps both the downloaded zip AND its extracted copy on
       # disk for every shard, because `fst_ranges_aggregate` re-reads all of them
@@ -115,9 +115,9 @@ jobs:
         if: always()
         run: |
           if [ "$TARGET" = "all" ]; then
-            cat bench/RAMCOMPARE-ALL.md 2>/dev/null || echo "No report produced."
+            cat packages/fastvuln/bench/RAMCOMPARE-ALL.md 2>/dev/null || echo "No report produced."
           else
-            cat bench/RAMCOMPARE.md 2>/dev/null || echo "No report produced."
+            cat packages/fastvuln/bench/RAMCOMPARE.md 2>/dev/null || echo "No report produced."
           fi
 
       - name: Upload artifacts
@@ -126,8 +126,8 @@ jobs:
         with:
           name: ram-compare-${{ env.TARGET }}
           path: |
-            bench/RAMCOMPARE*.md
-            bench/ramcompare-*.json
+            packages/fastvuln/bench/RAMCOMPARE*.md
+            packages/fastvuln/bench/ramcompare-*.json
           if-no-files-found: warn
 
       - name: Append to job summary
@@ -137,10 +137,10 @@ jobs:
             if [ "$TARGET" = "all" ]; then
               echo "## RAM comparison — all OSV ecosystems"
               echo
-              cat bench/RAMCOMPARE-ALL.md 2>/dev/null || echo "_No report produced._"
+              cat packages/fastvuln/bench/RAMCOMPARE-ALL.md 2>/dev/null || echo "_No report produced._"
             else
               echo "## RAM comparison — \`${{ env.RAMCOMPARE_ECO }}\`"
               echo
-              cat bench/RAMCOMPARE.md 2>/dev/null || echo "_No report produced._"
+              cat packages/fastvuln/bench/RAMCOMPARE.md 2>/dev/null || echo "_No report produced._"
             fi
           } >> "$GITHUB_STEP_SUMMARY"

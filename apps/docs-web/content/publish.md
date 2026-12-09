@@ -1,0 +1,61 @@
+---
+title: Run the publisher
+description: Build the database from OSV and publish it to a registry or bucket only your team can write.
+group: Operate
+order: 2
+---
+
+# Run the publisher
+
+`fastvuln-build` turns the OSV dumps into a bundle and publishes it to a stream: an OCI registry tag or an S3 prefix. Two GitHub workflows in the repository run it. Running your own puts the trust boundary inside your organisation: you choose the ecosystems, the schedule and who can write.
+
+## The two jobs
+
+| Workflow | When | What it does |
+|---|---|---|
+| `build-full` | daily, 03:00 UTC, and on demand | builds every shard from the OSV dumps, catches up with the change feed, compares with the live chain (drift), publishes |
+| `build-delta` | every 10 minutes | fetches the live bundle, applies the OSV changes since its cursor, publishes if anything changed, else renews `verified_at` (at most every 5 minutes) |
+
+Both share the `fastvuln-publish` concurrency group, so only one writes at a time.
+
+> **Gap:** the workflows run on `self-hosted-amd64` runners and pin actions from the `nsx-actions` mirror organisation. In a fork, point `runs-on` at your runners and the `uses:` lines at the upstream actions, pinned by commit.
+
+## Where it publishes
+
+The workflows pick the first that is configured:
+
+| Stream | Repository variables | Notes |
+|---|---|---|
+| S3 | `FASTVULN_S3_BUCKET`, `FASTVULN_AWS_ROLE_ARN`, optionally `FASTVULN_S3_PREFIX` (`fastvuln/v3`), `AWS_REGION` | the pointer write is conditional (`If-Match`); enable versioning; never expire `bundles/` by age |
+| OCI registry | `FASTVULN_OCI_REPO`, e.g. `ghcr.io/your-org/fastvuln-bundle:current` | pushes with `GITHUB_TOKEN` (`packages: write`); a tag write is not conditional, so keep one writer; GHCR creates the package private |
+
+Set `FASTVULN_ECOSYSTEMS` to every ecosystem your consumers install, e.g. `npm,PyPI,Go,Maven,NuGet`. The default is `npm`.
+
+## Guards to keep on
+
+| Failure | Guard |
+|---|---|
+| a delta that would drop many advisories (a garbled upstream feed) | `apply-delta --max-shrink 0.02` refuses it |
+| a full build from an incomplete dump | `publish --max-shrink 0.02` compares with the live bundle and refuses |
+| an older bundle published over a newer one | `publish` refuses a cursor regression or a dropped shard |
+| a delta bug that loses an advisory | the daily drift check compares a fresh full build with the live chain, publishes the full and fails the run |
+| a half-written bundle | the bundle is written before the pointer, and checked by SHA-256 and size against it |
+| the pipeline stops | `verified_at` stops moving, and consumers go stale |
+
+`--force` skips the shrink and cursor checks. It exists for a deliberate rollback; never put it in automation.
+
+## First run
+
+1. Configure the stream variables above.
+2. Dispatch `build-full` once. It publishes the first pointer; until then `build-delta` has nothing to apply to.
+3. Point consumers at it: `fastvuln sync --oci ghcr.io/your-org/fastvuln-bundle:current`, or `FASTVULN_OCI_REPO`. Private registries take `FASTVULN_OCI_USERNAME` and `FASTVULN_OCI_PASSWORD`.
+4. Alert when `verified_at` is older than about two hours.
+
+After a change of bundle format, dispatch `build-full` right away: `build-delta` cannot read a live bundle in the old format and fails until a new full is published.
+
+## Permissions
+
+- The publisher: write on the stream, nothing else. On AWS, a GitHub OIDC role with `s3:GetObject` and `s3:PutObject` on the prefix.
+- Consumers: read only (`s3:GetObject` on the prefix, or anonymous pull on a public package).
+
+> **Gap:** bundles are not signed. A consumer trusts whoever can write the stream, so the write permission is the security boundary.

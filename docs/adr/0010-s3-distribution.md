@@ -32,7 +32,7 @@ One S3 prefix per bundle stream:
                                 published_at, verified_at
 ```
 
-- **Publish** (`fastvuln publish`, `s3store.Store.Publish`): the bundle must
+- **Publish** (`fastvuln publish`, `bundlestore.Store.Publish`): the bundle must
   unpack with the same checks a consumer runs; it may not move any shard's
   cursor backwards nor drop a shard (`--force` for a deliberate rollback); the
   bundle object is written first, the pointer last, and the pointer write is
@@ -41,7 +41,7 @@ One S3 prefix per bundle stream:
 - **No-op runs vouch** (`fastvuln verified`): a delta run that finds nothing
   new rewrites only `verified_at`, conditional on the bundle it started from.
   `now - verified_at` is the consumer's staleness bound.
-- **Consume** (`s3store.Source`, an `fst.BundleSource`): each refresh is one
+- **Consume** (`bundlestore.Source`, an `fst.BundleSource`): each refresh is one
   conditional GET of `current.json` (304 → nothing); the bundle is downloaded
   only when the pointer names a different one, and checked against the
   pointer's sha256 and size before the engine sees it. The engine `Ack`s each

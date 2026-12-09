@@ -1,0 +1,96 @@
+/* Hallmark · genre: modern-minimal · theme: Cobalt
+ * axes: cool light paper / grotesk-sans display / electric cobalt accent
+ * Every colour, font, space, radius and easing on the site comes from here. */
+:root {
+  --color-paper: oklch(98.5% 0.004 250);
+  --color-paper-2: oklch(96.4% 0.006 252);
+  --color-ink: oklch(24% 0.02 258);
+  --color-ink-2: oklch(34% 0.018 257);
+  --color-muted: oklch(50% 0.016 256);
+  --color-rule: oklch(90.5% 0.008 254);
+  --color-rule-2: oklch(84% 0.01 255);
+  --color-accent: oklch(52% 0.2 256);
+  --color-accent-ink: oklch(98.5% 0.004 250);
+  --color-accent-soft: oklch(94% 0.035 256);
+  --color-focus: oklch(52% 0.2 256);
+  --color-graphite: oklch(21% 0.016 260);
+  --color-graphite-2: oklch(27% 0.018 260);
+  --color-graphite-rule: oklch(35% 0.018 260);
+  --color-on-graphite: oklch(93% 0.006 255);
+  --color-on-graphite-muted: oklch(70% 0.014 256);
+  --color-accent-on-graphite: oklch(74% 0.14 256);
+  --color-ok: oklch(72% 0.14 155);
+  --color-warn: oklch(80% 0.13 80);
+  --color-bad: oklch(66% 0.18 25);
+  --color-bad-ink: oklch(48% 0.17 25);
+  --color-warn-ink: oklch(48% 0.11 70);
+  --color-overlay: oklch(24% 0.02 258 / 0.35);
+  --color-nav: oklch(98.5% 0.004 250 / 0.88);
+  --color-shadow-soft: oklch(24% 0.02 258 / 0.05);
+  --color-shadow: oklch(24% 0.02 258 / 0.18);
+  color-scheme: light dark;
+
+  --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-md: 1.125rem;
+  --text-lg: 1.375rem;
+  --text-xl: 1.75rem;
+  --text-2xl: clamp(1.75rem, 2.4vw + 1rem, 2.5rem);
+  --text-display: clamp(2.375rem, 4.6vw + 0.6rem, 4.25rem);
+
+  --space-2xs: 0.25rem;
+  --space-xs: 0.5rem;
+  --space-sm: 0.75rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2rem;
+  --space-2xl: 3rem;
+  --space-3xl: 4.5rem;
+  --space-4xl: 7rem;
+
+  --radius-sm: 6px;
+  --radius-md: 10px;
+
+  --rule: 1px solid var(--color-rule);
+  --measure: 68ch;
+  --page: 72rem;
+
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.7, 0, 0.84, 0);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-fast: 120ms;
+  --dur-med: 220ms;
+  --dur-slow: 600ms;
+}
+
+/* Dark: follows the system setting. Paper goes graphite, the graphite band
+ * and code cards go one step darker so they still read as a separate band. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-paper: oklch(19% 0.014 260);
+    --color-paper-2: oklch(23% 0.016 260);
+    --color-ink: oklch(93% 0.006 255);
+    --color-ink-2: oklch(84% 0.01 255);
+    --color-muted: oklch(70% 0.014 256);
+    --color-rule: oklch(30% 0.016 260);
+    --color-rule-2: oklch(38% 0.018 260);
+    --color-accent: oklch(72% 0.15 256);
+    --color-accent-ink: oklch(17% 0.02 260);
+    --color-accent-soft: oklch(30% 0.06 256);
+    --color-focus: oklch(72% 0.15 256);
+    --color-graphite: oklch(14.5% 0.012 260);
+    --color-graphite-2: oklch(19% 0.014 260);
+    --color-graphite-rule: oklch(28% 0.016 260);
+    --color-bad-ink: oklch(74% 0.15 25);
+    --color-warn-ink: oklch(80% 0.12 80);
+    --color-overlay: oklch(8% 0.01 260 / 0.6);
+    --color-nav: oklch(19% 0.014 260 / 0.88);
+    --color-shadow-soft: oklch(0% 0 0 / 0.3);
+    --color-shadow: oklch(0% 0 0 / 0.5);
+  }
+}
