@@ -1,17 +1,19 @@
 // The workflows pin what they run on and what they run: a runner image by
 // version, an action by commit, a tool by exact version. A floating label
-// changes under a green build.
+// changes under a green build. The same goes for the action at the root of
+// the repository, which other repositories run.
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
-const dir = join(import.meta.dir, "..", "..", ".github", "workflows");
-const lines = readdirSync(dir)
-  .filter((f) => f.endsWith(".yml"))
-  .flatMap((f) =>
-    readFileSync(join(dir, f), "utf8")
+const repo = join(import.meta.dir, "..", "..");
+const dir = join(repo, ".github", "workflows");
+const files = [...readdirSync(dir).filter((f) => f.endsWith(".yml")).map((f) => join(dir, f)), join(repo, "action.yml")];
+const lines = files
+  .flatMap((file) =>
+    readFileSync(file, "utf8")
       .split("\n")
-      .map((text, i) => ({ at: `${f}:${i + 1}`, text })),
+      .map((text, i) => ({ at: `${relative(repo, file)}:${i + 1}`, text })),
   )
   .filter((l) => !l.text.trimStart().startsWith("#"));
 
@@ -24,6 +26,13 @@ describe("the workflows", () => {
 
   test("pin every action to a commit", () => {
     expect(offenders((t) => /\buses:\s/.test(t) && !/@[0-9a-f]{40}(\s|$)/.test(t))).toEqual([]);
+  });
+
+  test("the action uses only actions GitHub owns", () => {
+    const action = readFileSync(join(repo, "action.yml"), "utf8");
+    const used = [...action.matchAll(/\buses:\s+(\S+)/g)].map((m) => m[1] ?? "");
+    expect(used.length).toBeGreaterThan(0);
+    expect(used.filter((u) => !/^actions\//.test(u))).toEqual([]);
   });
 
   test("install tools at an exact version", () => {

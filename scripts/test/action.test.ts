@@ -1,0 +1,395 @@
+// The scripts behind action.yml, run the way the runner runs them: a shell
+// with the GITHUB_* files in the environment. Most tests use a fake fastvuln
+// (a shell script that logs its arguments and prints what a test asks for);
+// the last group builds the real CLI and runs the scripts against it.
+//
+// The release is local, the way the install script is pointed at a mirror:
+// FASTVULN_RELEASES=file://<dir>, with the layout of a GitHub release
+// (download/<tag>/<archive> and checksums.txt).
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const root = join(import.meta.dir, "..", "..");
+const action = join(root, "action");
+const work = mkdtempSync(join(tmpdir(), "fastvuln-action-"));
+afterAll(() => rmSync(work, { recursive: true, force: true }));
+
+const FAKE = `#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+  version) echo "fastvuln 1.2.3" ;;
+  sync)
+    case " $* " in
+      *" --verify "*) [ -z "\${FAKE_VERIFY_FAIL:-}" ] || exit 1 ;;
+      *) [ -z "\${FAKE_SYNC_FAIL:-}" ] || exit 1; mkdir -p "$FASTVULN_CACHE_DIR"; echo ok > "$FASTVULN_CACHE_DIR/manifest" ;;
+    esac ;;
+  scan) [ -z "\${FAKE_REPORT:-}" ] || cat "$FAKE_REPORT"; exit "\${FAKE_EXIT:-0}" ;;
+  shims) mkdir -p "$4" ;;
+esac
+`;
+
+interface Run {
+  code: number;
+  stdout: string;
+  stderr: string;
+  files: Record<string, string>;
+}
+
+let n = 0;
+/** Run one script with the GITHUB_* files in a fresh directory. */
+function run(script: string, env: Record<string, string> = {}, bin?: string): Run {
+  const dir = join(work, `run${++n}`);
+  mkdirSync(dir, { recursive: true });
+  const files = {
+    GITHUB_OUTPUT: join(dir, "output"),
+    GITHUB_PATH: join(dir, "path"),
+    GITHUB_ENV: join(dir, "env"),
+    GITHUB_STEP_SUMMARY: join(dir, "summary"),
+    FAKE_LOG: join(dir, "log"),
+  };
+  for (const f of Object.values(files)) writeFileSync(f, "");
+  const p = Bun.spawnSync(["sh", join(action, script)], {
+    cwd: dir,
+    env: {
+      PATH: `${bin ?? ""}:${process.env.PATH}`,
+      HOME: dir,
+      RUNNER_TEMP: dir,
+      ...files,
+      ...env,
+    },
+  });
+  const read = (f: string) => readFileSync(f, "utf8");
+  return {
+    code: p.exitCode ?? -1,
+    stdout: p.stdout.toString(),
+    stderr: p.stderr.toString(),
+    files: {
+      output: read(files.GITHUB_OUTPUT),
+      path: read(files.GITHUB_PATH),
+      env: read(files.GITHUB_ENV),
+      summary: read(files.GITHUB_STEP_SUMMARY),
+      log: read(files.FAKE_LOG),
+      dir,
+    },
+  };
+}
+
+const outputs = (r: Run) => Object.fromEntries(r.files.output!.split("\n").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+
+function fakeBin(name: string): string {
+  const dir = join(work, name);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "fastvuln"), FAKE);
+  chmodSync(join(dir, "fastvuln"), 0o755);
+  return dir;
+}
+
+const sh = (cmd: string, args: string[], cwd: string) => {
+  const p = Bun.spawnSync([cmd, ...args], { cwd });
+  if (p.exitCode !== 0) throw new Error(`${cmd} ${args.join(" ")}: ${p.stderr.toString()}`);
+};
+
+/** A local release of v1.2.3 whose fastvuln is the given script. */
+function release(name: string, binary: string | Uint8Array, opts: { badSum?: boolean } = {}): string {
+  const os = process.platform === "darwin" ? "darwin" : "linux";
+  const arch = process.arch === "arm64" ? "arm64" : "amd64";
+  const asset = `fastvuln_1.2.3_${os}_${arch}.tar.gz`;
+  const root = join(work, name);
+  const stage = join(root, "stage");
+  const dl = join(root, "download", "v1.2.3");
+  mkdirSync(stage, { recursive: true });
+  mkdirSync(dl, { recursive: true });
+  writeFileSync(join(stage, "fastvuln"), binary);
+  chmodSync(join(stage, "fastvuln"), 0o755);
+  sh("tar", ["-czf", join(dl, asset), "fastvuln"], stage);
+  const sum = createHash("sha256").update(readFileSync(join(dl, asset))).digest("hex");
+  writeFileSync(join(dl, "checksums.txt"), `${opts.badSum ? "0".repeat(64) : sum}  ${asset}\n`);
+  return `file://${root}`;
+}
+
+describe("resolve.sh", () => {
+  const resolve = (env: Record<string, string>) => run("resolve.sh", env);
+
+  test("follows the tag the action is used at", () => {
+    const r = resolve({ ACTION_REF: "v1.2.3" });
+    expect(r.code).toBe(0);
+    expect(outputs(r).version).toBe("v1.2.3");
+    expect(outputs(r).day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+
+  test("the version input wins over the ref, and gets its v", () => {
+    expect(outputs(resolve({ ACTION_REF: "v1.2.3", INPUT_VERSION: "1.4.0" })).version).toBe("v1.4.0");
+    expect(outputs(resolve({ ACTION_REF: "0123456789abcdef0123456789abcdef01234567", INPUT_VERSION: "v2.0.0-rc.1" })).version).toBe("v2.0.0-rc.1");
+  });
+
+  test("a commit, a branch or a floating tag is not a release: it asks for the version", () => {
+    for (const ref of ["0123456789abcdef0123456789abcdef01234567", "main", "v1", ""]) {
+      const r = resolve({ ACTION_REF: ref });
+      expect(r.code, ref).toBe(1);
+      expect(r.stdout, ref).toContain("set the version input");
+      expect(r.files.output, ref).toBe("");
+    }
+  });
+
+  test("refuses a version that is not a release tag", () => {
+    for (const v of ["latest", "v1.2", "v1.2.3; rm -rf /", "../v1.2.3", "v1.2.3/x"]) {
+      expect(resolve({ INPUT_VERSION: v }).code, v).toBe(1);
+    }
+  });
+});
+
+describe("install-cli.sh", () => {
+  test("installs the local release through install.sh and puts it on the PATH", () => {
+    const releases = release("rel-ok", FAKE);
+    const r = run("install-cli.sh", { VERSION: "v1.2.3", ACTION_PATH: root, FASTVULN_RELEASES: releases });
+    expect(r.code, r.stderr).toBe(0);
+    const bin = join(r.files.dir!, "fastvuln", "bin");
+    expect(r.files.path).toBe(`${bin}\n`);
+    expect(existsSync(join(bin, "fastvuln"))).toBe(true);
+    expect(r.stdout).toContain("installed fastvuln 1.2.3");
+  });
+
+  test("refuses an archive that does not match checksums.txt", () => {
+    const releases = release("rel-bad", FAKE, { badSum: true });
+    const r = run("install-cli.sh", { VERSION: "v1.2.3", ACTION_PATH: root, FASTVULN_RELEASES: releases });
+    expect(r.code).not.toBe(0);
+    expect(r.stderr).toContain("checksum mismatch");
+    expect(r.files.path).toBe("");
+  });
+
+  test("fails when the release does not exist", () => {
+    const releases = release("rel-other", FAKE);
+    const r = run("install-cli.sh", { VERSION: "v9.9.9", ACTION_PATH: root, FASTVULN_RELEASES: releases });
+    expect(r.code).not.toBe(0);
+    expect(r.files.path).toBe("");
+  });
+});
+
+describe("prepare-db.sh", () => {
+  const bin = fakeBin("fake-db");
+  const env = (dir: string, more: Record<string, string> = {}) => ({ CACHE_DIR: join(dir, "db"), ...more });
+
+  test("syncs from the origin, always asking, and shares the directory with later steps", () => {
+    const r = run("prepare-db.sh", { CACHE_DIR: join(work, "db1") }, bin);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.files.log).toBe("sync --min-interval 0 --trigger ci\n");
+    expect(outputs(r).synced).toBe("true");
+    expect(r.files.env).toBe(`FASTVULN_CACHE_DIR=${join(work, "db1")}\n`);
+  });
+
+  test("a restored cache is verified before the sync", () => {
+    const r = run("prepare-db.sh", env(work, { RESTORED: "true" }), bin);
+    expect(r.files.log).toBe("sync --verify\nsync --min-interval 0 --trigger ci\n");
+    expect(outputs(r).synced).toBe("true");
+  });
+
+  test("a restored cache that fails the verification is thrown away", () => {
+    const db = join(work, "db-bad");
+    mkdirSync(db, { recursive: true });
+    writeFileSync(join(db, "tampered"), "x");
+    const r = run("prepare-db.sh", { CACHE_DIR: db, RESTORED: "true", FAKE_VERIFY_FAIL: "1" }, bin);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain("::warning");
+    expect(existsSync(join(db, "tampered"))).toBe(false);
+    expect(outputs(r).synced).toBe("true");
+  });
+
+  test("a failed sync is a warning and says so: the gate decides", () => {
+    const r = run("prepare-db.sh", { CACHE_DIR: join(work, "db2"), FAKE_SYNC_FAIL: "1" }, bin);
+    expect(r.code).toBe(0);
+    expect(outputs(r).synced).toBe("false");
+    expect(r.stdout).toContain("::warning");
+  });
+});
+
+const FINDINGS = {
+  schema_version: 1,
+  database: { status: "fresh", source: "osv", age_seconds: 111, max_age_seconds: 7200 },
+  results: [
+    {
+      ecosystem: "npm",
+      name: "flatmap-stream",
+      version: "0.1.1",
+      verdict: "vulnerable",
+      findings: [
+        { ids: ["MAL-2025-20690"], kind: "malware", severity: "unknown" },
+        { ids: ["GHSA-mh6f-8j2x-4483", "CVE-2018-0001"], kind: "vuln", severity: "critical" },
+      ],
+    },
+    { ecosystem: "npm", name: "lodash", version: "4.17.20", verdict: "vulnerable", findings: [{ ids: ["GHSA-35jh-r3h4-6jhm"], kind: "vuln", severity: "high" }] },
+    { ecosystem: "PyPI", name: "requests", version: "2.0.0", verdict: "not_vulnerable" },
+  ],
+  skipped: [{ source: "py/requirements.txt", entry: "flask>=2.0", reason: "not_pinned" }],
+  summary: { queries: 3, vulnerable: 2, malware: 1, unknown: 0 },
+  strict: true,
+};
+
+describe("gate.sh", () => {
+  const bin = fakeBin("fake-gate");
+  const reportFile = (name: string, body: unknown) => {
+    const f = join(work, name);
+    writeFileSync(f, typeof body === "string" ? body : JSON.stringify(body));
+    return f;
+  };
+
+  test("a clean scan passes, with the report and the counts as outputs", () => {
+    const clean = { ...FINDINGS, results: [], skipped: undefined, summary: { queries: 5, vulnerable: 0, malware: 0, unknown: 0 } };
+    const r = run("gate.sh", { FAKE_REPORT: reportFile("clean.json", clean) }, bin);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.files.log).toBe("scan --json --trigger ci --strict .\n");
+    const o = outputs(r);
+    expect(o["exit-code"]).toBe("0");
+    expect(o.packages).toBe("5");
+    expect(o.vulnerable).toBe("0");
+    expect(readFileSync(o.report!, "utf8")).toContain('"queries":5');
+    expect(r.files.summary).toContain("## fastvuln: clean");
+    expect(r.files.summary).not.toContain("| Severity |");
+    expect(r.files.summary).not.toContain("A malware report: do not");
+  });
+
+  test("the inputs become flags: path, strict off, max-age", () => {
+    const clean = { ...FINDINGS, results: [], summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } };
+    const r = run("gate.sh", { FAKE_REPORT: reportFile("c2.json", clean), INPUT_PATH: "services/api", INPUT_STRICT: "false", INPUT_MAX_AGE: "1h" }, bin);
+    expect(r.files.log).toBe("scan --json --trigger ci --max-age 1h services/api\n");
+  });
+
+  test("a path that looks like a flag is not one", () => {
+    const r = run("gate.sh", { FAKE_REPORT: reportFile("c3.json", FINDINGS), FAKE_EXIT: "1", INPUT_PATH: "--version" }, bin);
+    expect(r.files.log).toContain("--strict ./--version\n");
+  });
+
+  test("a finding fails the step with the exit code, and the summary lists it", () => {
+    const r = run("gate.sh", { FAKE_REPORT: reportFile("f.json", FINDINGS), FAKE_EXIT: "1" }, bin);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("::error");
+    const o = outputs(r);
+    expect(o["exit-code"]).toBe("1");
+    expect(o.vulnerable).toBe("2");
+    expect(o.malware).toBe("1");
+    const s = r.files.summary!;
+    expect(s).toContain("## fastvuln: refused");
+    expect(s).toContain("Findings by severity: 1 critical, 1 high, 1 unknown");
+    // Malware first, then by severity.
+    const rows = s.split("\n").filter((l) => l.startsWith("| ") && !l.startsWith("| Severity"));
+    expect(rows[0]).toBe("| unknown | malware | `npm/flatmap-stream@0.1.1` | `MAL-2025-20690` |");
+    expect(rows[1]).toContain("| critical | vuln | `npm/flatmap-stream@0.1.1` | `GHSA-mh6f-8j2x-4483`, `CVE-2018-0001` |");
+    expect(rows[2]).toContain("| high | vuln | `npm/lodash@4.17.20` |");
+    expect(s).toContain("py/requirements.txt` `flask>=2.0`: not_pinned");
+    expect(s).toContain("A malware report: do not treat this as a routine upgrade");
+    expect(s).toContain("fastvuln stats");
+  });
+
+  test("no malware in the report: no malware advice", () => {
+    const vuln = { ...FINDINGS, results: [FINDINGS.results[1]], summary: { queries: 1, vulnerable: 1, malware: 0, unknown: 0 } };
+    const r = run("gate.sh", { FAKE_REPORT: reportFile("v.json", vuln), FAKE_EXIT: "1" }, bin);
+    expect(r.code).toBe(1);
+    expect(r.files.summary).not.toContain("A malware report: do not");
+  });
+
+  test("no answer: exit 2, and a sync error reaches the summary", () => {
+    const stale = { ...FINDINGS, results: [], skipped: undefined, database: { status: "stale" }, sync: { error: "dial tcp: refused", duration_ms: 5 }, summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 1 } };
+    const r = run("gate.sh", { FAKE_REPORT: reportFile("s.json", stale), FAKE_EXIT: "2" }, bin);
+    expect(r.code).toBe(2);
+    expect(outputs(r)["exit-code"]).toBe("2");
+    expect(r.files.summary).toContain("Database: stale");
+    expect(r.files.summary).toContain("dial tcp: refused");
+  });
+
+  test("no report at all still sets the exit code and keeps the exit status", () => {
+    const r = run("gate.sh", { FAKE_EXIT: "2" }, bin);
+    expect(r.code).toBe(2);
+    const o = outputs(r);
+    expect(o["exit-code"]).toBe("2");
+    expect(o.vulnerable).toBeUndefined();
+    expect(r.files.summary).toContain("No report was written");
+  });
+});
+
+describe("shims.sh", () => {
+  const bin = fakeBin("fake-shims");
+
+  test("installs the shims and puts them first on the PATH of the next steps", () => {
+    const r = run("shims.sh", { INPUT_FATAL_SEVERITY: "medium" }, bin);
+    expect(r.code, r.stderr).toBe(0);
+    const dir = join(r.files.dir!, "fastvuln-shims");
+    expect(r.files.log).toBe(`shims install --dir ${dir}\n`);
+    expect(r.files.path).toBe(`${dir}\n`);
+    expect(r.files.env).toBe("FASTVULN_FATAL_SEVERITY=medium\n");
+  });
+
+  test("leaves the policy at its default when no severity is given", () => {
+    expect(run("shims.sh", {}, bin).files.env).toBe("");
+  });
+
+  test("refuses a severity the hooks would not understand", () => {
+    const r = run("shims.sh", { INPUT_FATAL_SEVERITY: "hgih" }, bin);
+    expect(r.code).toBe(1);
+    expect(r.files.log).toBe("");
+    expect(r.files.path).toBe("");
+  });
+});
+
+describe("action.yml", () => {
+  const text = readFileSync(join(root, "action.yml"), "utf8");
+
+  test("every output reads a step that exists", () => {
+    const ids = new Set([...text.matchAll(/^\s+- id: (\S+)/gm)].map((m) => m[1]));
+    for (const m of text.matchAll(/\$\{\{ steps\.([\w-]+)\.outputs\./g)) expect(ids.has(m[1]), m[1]).toBe(true);
+  });
+
+  test("no input is interpolated into a script: they go through the environment", () => {
+    for (const m of text.matchAll(/^\s+run: (.*)$/gm)) expect(m[1], m[0]).not.toContain("${{");
+  });
+
+  test("every input a script reads is passed to it", () => {
+    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_FATAL_SEVERITY", "ACTION_REF"]) {
+      expect(text, name).toContain(`${name}: \${{`);
+    }
+  });
+});
+
+// The real CLI, built from this checkout: the report shape the summary reads,
+// the shims it installs and the sync that cannot reach its origin. Needs Go;
+// no network (the origin is an address nothing listens on).
+const hasGo = Bun.spawnSync(["go", "version"]).exitCode === 0;
+describe.skipIf(!hasGo)("with the real CLI", () => {
+  let releases = "";
+  let binDir = "";
+  beforeAll(() => {
+    const out = join(work, "real-cli");
+    mkdirSync(out, { recursive: true });
+    sh("go", ["build", "-o", join(out, "fastvuln"), "./cmd/fastvuln"], join(root, "apps", "cli"));
+    releases = release("rel-real", readFileSync(join(out, "fastvuln")));
+  }, 120_000);
+
+  test("install, sync, scan and shims, in the order of the action", () => {
+    const install = run("install-cli.sh", { VERSION: "v1.2.3", ACTION_PATH: root, FASTVULN_RELEASES: releases });
+    expect(install.code, install.stderr).toBe(0);
+    binDir = install.files.path!.trim();
+    const env = { FASTVULN_CACHE_DIR: join(work, "real-db"), FASTVULN_OCI_REPO: "127.0.0.1:1/none", FASTVULN_NO_EVENTS: "1" };
+
+    const sync = run("prepare-db.sh", { CACHE_DIR: env.FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO: env.FASTVULN_OCI_REPO }, binDir);
+    expect(sync.code, sync.stderr).toBe(0);
+    expect(outputs(sync).synced).toBe("false");
+
+    // A lockfile and no database: exit 2, and a report the summary can read.
+    const repo = join(work, "repo");
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(repo, "package-lock.json"), JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "node_modules/left-pad": { version: "1.3.0" } } }));
+    const gate = run("gate.sh", { ...env, INPUT_PATH: repo }, binDir);
+    expect(gate.code, gate.stderr).toBe(2);
+    expect(outputs(gate)["exit-code"]).toBe("2");
+    expect(outputs(gate).packages).toBe("1");
+    expect(outputs(gate).unknown).toBe("1");
+    expect(JSON.parse(readFileSync(outputs(gate).report!, "utf8")).database.status).toBe("missing");
+    expect(gate.files.summary).toContain("## fastvuln: no answer");
+
+    const shims = run("shims.sh", { HOME: join(work, "home"), XDG_CONFIG_HOME: join(work, "home", "config") }, binDir);
+    expect(shims.code, shims.stderr).toBe(0);
+    const dir = shims.files.path!.trim();
+    for (const name of ["npm", "pip", "uv"]) expect(existsSync(join(dir, name)), name).toBe(true);
+  }, 60_000);
+});

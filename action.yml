@@ -1,0 +1,137 @@
+name: fastvuln
+description: >-
+  Check the lockfiles of a repository against the fastvuln database before
+  anything is installed, and optionally check every npm, pip and uv install
+  that follows.
+author: NSXBet
+branding:
+  icon: shield
+  color: green
+
+inputs:
+  version:
+    description: >-
+      The fastvuln release to install, such as v1.2.3. Empty: the release
+      named by the tag the action is used at (NSXBet/fastvuln@v1.2.3). When
+      the action is pinned by commit this must be set.
+    default: ""
+  path:
+    description: A directory or a lockfile to scan.
+    default: "."
+  scan:
+    description: Run the gate (fastvuln scan).
+    default: "true"
+  strict:
+    description: >-
+      Pass --strict: an unknown verdict or a skipped entry exits 2 instead
+      of 0.
+    default: "true"
+  max-age:
+    description: >-
+      Pass --max-age, such as 2h: how old the publisher's confirmation of
+      the database may be. Empty keeps the default of 2 hours.
+    default: ""
+  shims:
+    description: >-
+      Install the npm, pip and uv shims and put them first on PATH, so the
+      installs in the steps that follow are checked too.
+    default: "false"
+  fatal-severity:
+    description: >-
+      With shims: the lowest severity of a vulnerability that refuses an
+      install (critical, high, medium, low or none; malware is always
+      refused). Empty keeps the default, high. The scan does not use it:
+      it fails on any finding.
+    default: ""
+  cache:
+    description: >-
+      Keep the database directory in the Actions cache, scoped to this
+      workflow, and verify it after the restore.
+    default: "true"
+
+outputs:
+  version:
+    description: The release that was installed, such as v1.2.3.
+    value: ${{ steps.resolve.outputs.version }}
+  report:
+    description: Path of the JSON report written by the scan (empty when scan is false).
+    value: ${{ steps.gate.outputs.report }}
+  exit-code:
+    description: Exit code of the scan, 0 clean, 1 a finding, 2 no answer (empty when scan is false).
+    value: ${{ steps.gate.outputs.exit-code }}
+  packages:
+    description: How many packages the scan checked.
+    value: ${{ steps.gate.outputs.packages }}
+  vulnerable:
+    description: How many packages matched an advisory or a malware report.
+    value: ${{ steps.gate.outputs.vulnerable }}
+  malware:
+    description: How many of those matched a malware report.
+    value: ${{ steps.gate.outputs.malware }}
+  unknown:
+    description: How many packages got no answer.
+    value: ${{ steps.gate.outputs.unknown }}
+
+runs:
+  using: composite
+  steps:
+    - id: resolve
+      shell: sh
+      run: sh "$ACTION_PATH/action/resolve.sh"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        ACTION_REF: ${{ github.action_ref }}
+        INPUT_VERSION: ${{ inputs.version }}
+
+    - id: install
+      shell: sh
+      run: sh "$ACTION_PATH/action/install-cli.sh"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        VERSION: ${{ steps.resolve.outputs.version }}
+
+    # The key is scoped to this workflow, runner and release, and changes
+    # daily. Only a cache written under the same scope is restored.
+    - id: cache
+      if: inputs.cache == 'true' && (inputs.scan == 'true' || inputs.shims == 'true')
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/fastvuln-db
+        key: fastvuln-db-v1-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.day }}
+        restore-keys: |
+          fastvuln-db-v1-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-
+
+    - id: db
+      if: inputs.scan == 'true' || inputs.shims == 'true'
+      shell: sh
+      run: sh "$ACTION_PATH/action/prepare-db.sh"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        CACHE_DIR: ${{ runner.temp }}/fastvuln-db
+        RESTORED: ${{ steps.cache.outputs.cache-matched-key != '' }}
+
+    - id: shims
+      if: inputs.shims == 'true'
+      shell: sh
+      run: sh "$ACTION_PATH/action/shims.sh"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_FATAL_SEVERITY: ${{ inputs.fatal-severity }}
+
+    - id: gate
+      if: inputs.scan == 'true'
+      shell: sh
+      run: sh "$ACTION_PATH/action/gate.sh"
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_MAX_AGE: ${{ inputs.max-age }}
+
+    # Runs after a failed gate too: a finding is an answer, not a broken
+    # cache. Not after a failed sync, which may have left nothing to keep.
+    - if: always() && inputs.cache == 'true' && steps.db.outputs.synced == 'true' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ${{ runner.temp }}/fastvuln-db
+        key: ${{ steps.cache.outputs.cache-primary-key }}
