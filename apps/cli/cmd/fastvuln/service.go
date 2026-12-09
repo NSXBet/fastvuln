@@ -54,13 +54,20 @@ func service(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "service: --interval must be at least 1m")
 		return 2
 	}
-	bin, err := os.Executable()
-	if err == nil {
-		bin, err = filepath.EvalSymlinks(bin)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "service: %v\n", err)
+		return 1
 	}
-	home, herr := os.UserHomeDir()
-	if err != nil || herr != nil {
-		fmt.Fprintf(stderr, "service: %v %v\n", err, herr)
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "service: %v\n", err)
+		return 1
+	}
+	// The timer runs this binary long after this command: pin a path that lasts.
+	bin, err := hookBin(action, filepath.Join(cfg, "fastvuln"), stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "service: %v\n", err)
 		return 1
 	}
 	p := serviceParams{

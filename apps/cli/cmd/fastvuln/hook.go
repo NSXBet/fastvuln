@@ -33,20 +33,34 @@ func hook(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args[2:]); !ok {
 		return code
 	}
-	bin, err := os.Executable()
-	if err == nil {
-		bin, err = filepath.EvalSymlinks(bin)
-	}
-	cfg, cerr := os.UserConfigDir()
-	if err != nil || cerr != nil {
-		fmt.Fprintf(stderr, "hook: %v %v\n", err, cerr)
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "hook: %v\n", err)
 		return 1
 	}
 	dir := filepath.Join(cfg, "fastvuln")
+	bin, err := hookBin(action, dir, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "hook: %v\n", err)
+		return 1
+	}
 	if target == "pnpm" {
 		return hookPnpm(action, bin, dir, *force, stdout, stderr)
 	}
 	return hookPoetry(action, bin, dir, stdout, stderr)
+}
+
+// hookBin is the binary a hook is written to run: pinned to a path that
+// lasts when installing, the executable itself when only printing.
+func hookBin(action, configDir string, stderr io.Writer) (string, error) {
+	if action == "install" {
+		return pinnedBin(configDir, stderr)
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(bin)
 }
 
 func hookPnpm(action, bin, dir string, force bool, stdout, stderr io.Writer) int {
