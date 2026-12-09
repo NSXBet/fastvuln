@@ -5,10 +5,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -47,6 +49,7 @@ func service(args []string, stdout, stderr io.Writer) int {
 	interval := fs.Duration("interval", 10*time.Minute, "how often the background sync runs (at least 1m)")
 	cacheDir := fs.String("cache-dir", os.Getenv("FASTVULN_CACHE_DIR"), "database root the sync writes (default $FASTVULN_CACHE_DIR, else the user cache dir)")
 	ociRef := fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "stream to sync from (default $FASTVULN_OCI_REPO, else the public stream)")
+	jsonOut := fs.Bool("json", false, "print what was done as JSON on stdout")
 	if code, ok := parseFlags(fs, args[1:]); !ok {
 		return code
 	}
@@ -79,8 +82,14 @@ func service(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "service: %v\n", err)
 		return 1
 	}
+	result := serviceResult{Action: action, Bin: bin, IntervalSeconds: p.IntervalSeconds, Files: slices.Sorted(maps.Keys(sf.files))}
 	switch action {
 	case "print":
+		if *jsonOut {
+			result.Contents = sf.files
+			writeJSON(stdout, result)
+			return 0
+		}
 		for path, content := range sf.files {
 			fmt.Fprintf(stdout, "# %s\n%s\n", path, content)
 		}
@@ -101,6 +110,9 @@ func service(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stderr, "background sync every %s; check it with `fastvuln status` and `fastvuln stats`\n", *interval)
+		if *jsonOut {
+			writeJSON(stdout, result)
+		}
 		return 0
 	default: // uninstall
 		runAll(sf.stop, stderr) // best effort: it may not be loaded
@@ -111,8 +123,21 @@ func service(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stderr, "removed %s\n", path)
 		}
+		if *jsonOut {
+			writeJSON(stdout, result)
+		}
 		return 0
 	}
+}
+
+// serviceResult is what `service --json` prints: the unit files, the binary
+// they run and how often, and for `print` what the files hold.
+type serviceResult struct {
+	Action          string            `json:"action"`
+	Bin             string            `json:"bin"`
+	IntervalSeconds int               `json:"interval_seconds"`
+	Files           []string          `json:"files"`
+	Contents        map[string]string `json:"contents,omitempty"`
 }
 
 func runAll(cmds [][]string, stderr io.Writer) bool {

@@ -40,7 +40,7 @@ commands:
   npm, uv, pip
             run the package manager, checking what it installs first:
             fastvuln npm install, fastvuln uv sync, fastvuln pip install -r …
-  version   print the version
+  version   print the version (--json)
 
 exit codes of check and scan:
   0  clean (an unknown verdict, e.g. an ecosystem fastvuln does not support,
@@ -80,6 +80,12 @@ func main() {
 	case "npm", "pip", "uv":
 		os.Exit(wrap(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "version", "--version":
+		if len(os.Args) > 2 && os.Args[2] == "--json" {
+			writeJSON(os.Stdout, struct {
+				Version string `json:"version"`
+			}{currentVersion()})
+			return
+		}
 		fmt.Println("fastvuln", currentVersion())
 	case "help", "-h", "--help":
 		fmt.Print(usage)

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -146,5 +149,20 @@ func TestRealToolSkipsShim(t *testing.T) {
 	t.Setenv("PATH", shimDir)
 	if got, err := realTool("npm"); err == nil {
 		t.Errorf("realTool(npm) = %q; want an error", got)
+	}
+}
+
+func TestShimsJSON(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "shims")
+	var out, errOut bytes.Buffer
+	if code := shims([]string{"print", "--dir", dir, "--json"}, &out, &errOut); code != 0 {
+		t.Fatalf("print --json = %d: %s", code, errOut.String())
+	}
+	var got shimsResult
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out.String())
+	}
+	if got.Action != "print" || got.Dir != dir || !slices.Equal(got.Shims, shimOrder) {
+		t.Errorf("print --json = %+v", got)
 	}
 }

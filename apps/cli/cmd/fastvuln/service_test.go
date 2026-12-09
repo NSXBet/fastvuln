@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"io"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -60,5 +63,22 @@ func TestServicePlistParses(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestServicePrintJSON(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no background service on this system")
+	}
+	var out, errOut bytes.Buffer
+	if code := service([]string{"print", "--json", "--interval", "30m"}, &out, &errOut); code != 0 {
+		t.Fatalf("print --json = %d: %s", code, errOut.String())
+	}
+	var got serviceResult
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatalf("not JSON: %v\n%s", err, out.String())
+	}
+	if got.Action != "print" || got.IntervalSeconds != 1800 || len(got.Files) == 0 || len(got.Contents) != len(got.Files) {
+		t.Errorf("print --json = %+v", got)
 	}
 }

@@ -29,6 +29,16 @@ local      last reached the stream 3m2s ago (2026-12-08 18:45:54)
 last sync  3m2s ago (2026-12-08 18:45:54) by timer, unchanged, 41.0 ms
 ```
 
+For a script, `fastvuln status --json` prints the same state:
+
+```sh
+fastvuln status --json | jq -r '.database.status'
+```
+
+```text
+fresh
+```
+
 <Diagram name="freshness" title="The states of the local database" />
 
 ## The max age is 2 hours

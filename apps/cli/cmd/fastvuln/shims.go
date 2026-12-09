@@ -50,6 +50,7 @@ func shims(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("shims "+action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dir := fs.String("dir", "", "the shim directory (default <user config dir>/fastvuln/shims)")
+	jsonOut := fs.Bool("json", false, "print what was done as JSON on stdout")
 	if code, ok := parseFlags(fs, args[1:]); !ok {
 		return code
 	}
@@ -76,6 +77,10 @@ func shims(args []string, stdout, stderr io.Writer) int {
 	}
 	switch action {
 	case "print":
+		if *jsonOut {
+			writeJSON(stdout, shimsResult{Action: action, Dir: abs, Shims: shimOrder})
+			return 0
+		}
 		fmt.Fprint(stdout, shimSnippets(abs))
 		return 0
 	case "uninstall":
@@ -85,6 +90,9 @@ func shims(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stderr, "removed %d shim(s) from %s\n", len(removed), abs)
+		if *jsonOut {
+			writeJSON(stdout, shimsResult{Action: action, Dir: abs, Shims: removed})
+		}
 		return 0
 	}
 	bin, err := shimBin(filepath.Join(cfg, "fastvuln"), stderr)
@@ -97,7 +105,19 @@ func shims(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stderr, "installed %s -> %s\n\nnext:\n\n%s", abs, bin, shimSnippets(abs))
+	if *jsonOut {
+		writeJSON(stdout, shimsResult{Action: action, Dir: abs, Bin: bin, Shims: shimOrder})
+	}
 	return 0
+}
+
+// shimsResult is what `shims --json` prints: the directory, the shims in it
+// that the action concerned, and the binary they point at after an install.
+type shimsResult struct {
+	Action string   `json:"action"`
+	Dir    string   `json:"dir"`
+	Bin    string   `json:"bin,omitempty"`
+	Shims  []string `json:"shims"`
 }
 
 // shimBin is the binary the shims point at: the pinned one, copied out of a

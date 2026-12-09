@@ -35,7 +35,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--name` | all | `osv` | local database name; one name holds one stream |
 | `--max-age` | check, scan, status | `2h` | a database not confirmed current within this is stale: no finding exits `2` |
 | `--strict` | check, scan | off | any unknown verdict or skipped entry exits `2` |
-| `--json` | all | off | print the report (or the database state, or the summary) as JSON |
+| `--json` | every command but the npm, uv and pip wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), or what the command did (`service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
 | `--sync` | check, scan | `$FASTVULN_SYNC` | sync first when due: no database, a stale one (at most once a minute), or a last poll older than `--sync-after` |
 | `--sync-after` | check, scan | `10m` | with `--sync`: poll the stream when the last poll is older than this |
 | `--sync-timeout` | check, scan | `20s` | with `--sync`: give up the sync and answer from the installed database |
