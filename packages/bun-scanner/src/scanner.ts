@@ -1,9 +1,11 @@
 // Maps the packages Bun is about to install onto fastvuln queries, and the
 // findings onto Bun security advisories.
 
-import { Client, type ClientOptions, DatabaseMissingError, DatabaseStaleError, type Finding, type Query, type Result, type Severity, requireDatabase } from "fastvuln-client";
+import { Client, type ClientOptions, DatabaseMissingError, DatabaseStaleError, type Finding, type Query, type Result, type SchemaVersion, type Severity, requireDatabase } from "fastvuln-client";
 
 export interface Options extends ClientOptions {
+  /** Ask the CLI for source provenance in report v2. Defaults to v1. */
+  schemaVersion?: SchemaVersion;
   /** `--max-age` for check, e.g. "2h"; default fastvuln's. */
   maxAge?: string;
   /** Stop on unknown verdicts; defaults to false. */
@@ -49,6 +51,7 @@ export function optionsFromEnv(env: Record<string, string | undefined>): Options
     maxAge: env.FASTVULN_MAX_AGE || undefined,
     strict: on(env.FASTVULN_STRICT) || undefined,
     noProjectPolicy: on(env.FASTVULN_NO_PROJECT_POLICY) || undefined,
+    schemaVersion: env.FASTVULN_SCHEMA_VERSION === "2" ? 2 : undefined,
     fatalSeverity: fatal && (fatal === "none" || fatal in rank) ? (fatal as Severity | "none") : undefined,
     failOnStale: !on(env.FASTVULN_ALLOW_STALE),
     sync: !off(env.FASTVULN_SYNC),
@@ -70,6 +73,12 @@ function describeFinding(r: Result, f: Finding): string {
     `${f.kind === "malware" ? "Malicious package" : `Vulnerability (${f.severity})`} in ${r.name}@${r.version}: ${f.ids[0] ?? "unknown"}` +
     (others.length ? ` (also ${others.join(", ")})` : "")
   );
+}
+
+function findingSource(f: Finding, schemaVersion: number): string | undefined {
+  // V1 predates source fields and reserves this one ID for the feed.
+  if (schemaVersion === 1) return f.ids[0] === "AIKIDO-MALWARE" ? "aikido" : "osv";
+  return f.source;
 }
 
 export async function scan(packages: Bun.Security.Package[], opts: Options = {}): Promise<Bun.Security.Advisory[]> {
@@ -103,7 +112,7 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
     },
   });
   const report = await client.check(queries, {
-    maxAge: opts.maxAge, strict: opts.strict, noProjectPolicy: opts.noProjectPolicy, sync, trigger: "install:bun",
+    maxAge: opts.maxAge, strict: opts.strict, noProjectPolicy: opts.noProjectPolicy, schemaVersion: opts.schemaVersion, sync, trigger: "install:bun",
   });
   if (report.sync?.error) warn(`fastvuln: sync failed (${report.sync.error}); checked against the installed database`);
   const failOnStale = opts.failOnStale ?? true;
@@ -115,7 +124,7 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
       // feed hits before returning the same mandatory OSV failure.
       for (const r of report.results) {
         for (const f of r.findings ?? []) {
-          if (f.ids[0] === "AIKIDO-MALWARE") warn(`fastvuln: ${describeFinding(r, f)}`);
+          if (findingSource(f, report.schema_version) !== "osv") warn(`fastvuln: ${describeFinding(r, f)}`);
         }
       }
     }
@@ -139,7 +148,7 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
     for (const f of r.findings ?? []) {
       const fatal = f.kind === "malware" || (threshold !== "none" && rank[f.severity] >= rank[threshold]);
       const primary = f.ids[0] ?? "unknown";
-      const url = primary === "AIKIDO-MALWARE" ? null : `https://osv.dev/vulnerability/${encodeURIComponent(primary)}`;
+      const url = findingSource(f, report.schema_version) === "osv" ? `https://osv.dev/vulnerability/${encodeURIComponent(primary)}` : null;
       const description = describeFinding(r, f);
       if (!fatal && opts.interactive === false) {
         warn(`fastvuln: ${description}${url ? ` ${url}` : ""}`);

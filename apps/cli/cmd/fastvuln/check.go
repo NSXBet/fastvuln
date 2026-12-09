@@ -149,7 +149,7 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 }
 
 func addSchemaVersionFlag(fs *flag.FlagSet) *int {
-	return fs.Int("schema-version", fastvuln.SchemaVersion, "JSON report version (2 includes policy details and implies --json)")
+	return fs.Int("schema-version", fastvuln.SchemaVersion, "JSON report version (2 includes source coverage and exception details, implies --json)")
 }
 
 func validSchemaVersion(version int, stderr io.Writer) bool {

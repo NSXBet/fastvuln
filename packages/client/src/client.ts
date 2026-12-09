@@ -1,5 +1,5 @@
 import { BinaryNotFoundError, CommandError, DatabaseMissingError, DatabaseStaleError, TimeoutError, UnsupportedOutputError } from "./errors.ts";
-import { type Query, type Report, parseReport } from "./report.ts";
+import { type Query, type Report, type SchemaVersion, parseReport } from "./report.ts";
 
 /** Per-run options a Runner honours. */
 export interface RunOptions {
@@ -73,6 +73,8 @@ export interface ClientOptions {
 }
 
 export interface CheckOptions {
+  /** Select report v2 for source coverage and exception audit. Defaults to v1. */
+  schemaVersion?: SchemaVersion;
   /** A database not confirmed current within this is stale, e.g. "1h"; default fastvuln's (2h). */
   maxAge?: string;
   /** Count an unknown verdict as no answer in exitCode. */
@@ -194,6 +196,7 @@ export class Client {
 
 function reportArgs(opts: CheckOptions): string[] {
   const args = [...(opts.maxAge ? ["--max-age", opts.maxAge] : []), ...(opts.strict ? ["--strict"] : [])];
+  if (opts.schemaVersion !== undefined) args.push("--schema-version", String(opts.schemaVersion));
   if (opts.noProjectPolicy) args.push("--no-project-policy");
   if (opts.trigger) args.push("--trigger", opts.trigger);
   if (opts.sync) {

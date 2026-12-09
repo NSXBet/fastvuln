@@ -63,7 +63,7 @@ describe("parseReport", () => {
   test("rejects what a consumer cannot rely on", () => {
     const base = structuredClone(golden) as Report;
     const cases: [string, (r: Record<string, any>) => void][] = [
-      ["schema_version 2", (r) => (r.schema_version = 2)],
+      ["schema_version 3", (r) => (r.schema_version = 3)],
       ["database", (r) => (r.database.status = "ancient")],
       ["results[0].verdict", (r) => (r.results[0].verdict = "maybe")],
       ["results[0].findings[0]", (r) => (r.results[0].findings[0].kind = "spam")],
@@ -94,6 +94,31 @@ test("exitCode follows fastvuln: findings win, then freshness, then strict", () 
 });
 
 describe("Client", () => {
+  test("check and scan request v2 and expose source coverage", async () => {
+    const report: Report = {
+      schema_version: 2,
+      database: { status: "fresh", max_age_seconds: 7200 },
+      results: [{
+        ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable",
+        findings: [{ ids: ["AIKIDO-MALWARE"], kind: "malware", severity: "unknown", source: "aikido" }],
+      }],
+      summary: { queries: 1, vulnerable: 1, malware: 1, unknown: 0 },
+      sources: [
+        { name: "osv", status: "fresh", answered: true, age_seconds: 1, coverage_reduced: false },
+        { name: "aikido", status: "stale", answered: true, age_seconds: 7500, coverage_reduced: true },
+      ],
+    };
+    const { runner, calls } = recorder(JSON.stringify(report), 1);
+    const client = new Client({ runner });
+    expect(await client.check([], { schemaVersion: 2 })).toEqual(report);
+    expect(calls[0]?.args).toEqual(["check", "--stdin", "--schema-version", "2"]);
+    expect(await client.scan(".", { schemaVersion: 2 })).toEqual(report);
+    expect(calls[1]?.args).toEqual(["scan", "--json", "--schema-version", "2", "."]);
+    expect(() => parseReport({ ...report, sources: [{ name: "aikido", status: "bogus" }] })).toThrow("sources[0]");
+    const result = report.results[0]!;
+    expect(() => parseReport({ ...report, results: [{ ...result, findings: [{ ...result.findings?.[0], source: 2 }] }] })).toThrow("findings[0]");
+  });
+
   test("check sends the queries on stdin with the database and report flags", async () => {
     const { runner, calls } = recorder(JSON.stringify(golden), 1);
     const c = new Client({ runner, cacheDir: "/c", name: "osv" });

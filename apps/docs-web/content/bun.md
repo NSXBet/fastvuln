@@ -62,6 +62,7 @@ This keeps machine policy. Use a runner without machine policy if no exceptions 
 | `FASTVULN_MAX_AGE` | `2h` | how old the publisher's `verified_at` may be |
 | `FASTVULN_STRICT` | off | `1`: refuse unknown verdicts, including after a suppression |
 | `FASTVULN_NO_PROJECT_POLICY` | off | `1`: ignore project exceptions while keeping machine policy |
+| `FASTVULN_SCHEMA_VERSION` | `1` | `2`: use the source-aware report with a fastvuln binary that supports it |
 | `FASTVULN_SYNC` | on | `0` skips the sync in front of the check |
 | `FASTVULN_SYNC_TIMEOUT` | `20s` | give up a slow sync and answer from the installed database |
 | `FASTVULN_BIN` | `fastvuln` on `PATH` | the binary the scanner runs; use an absolute path |

@@ -21,7 +21,7 @@ import (
 // SchemaVersion is the default JSON report version.
 const SchemaVersion = 1
 
-// PolicySchemaVersion includes exception audit fields in the JSON report.
+// PolicySchemaVersion includes exception audit fields and source coverage.
 const PolicySchemaVersion = 2
 
 // DefaultMaxAge is how long a database stays fresh after the publisher last
@@ -149,6 +149,8 @@ type Report struct {
 	// version, but only serialized to JSON in schema v2.
 	Suppressed    []SuppressedFinding `json:"suppressed,omitempty"`
 	ExpiredPolicy []PolicyException   `json:"expired_policy,omitempty"`
+	// Sources describes the coverage of a v2 check.
+	Sources []SourceHealth `json:"sources,omitempty"`
 }
 
 // SuppressedFinding is a matched advisory accepted by an active exception.
@@ -165,6 +167,23 @@ func (r Report) MarshalJSON() ([]byte, error) {
 		r.Suppressed = nil
 		r.ExpiredPolicy = nil
 		r.Summary.Suppressed = 0
+		r.Sources = nil
+		// Copy only results that carry source metadata. Marshaling a v1
+		// report must not clear the provenance in the Go report.
+		copied := false
+		for i, result := range r.Results {
+			if !slices.ContainsFunc(result.Findings, func(f Finding) bool { return f.Source != "" }) {
+				continue
+			}
+			if !copied {
+				r.Results = slices.Clone(r.Results)
+				copied = true
+			}
+			r.Results[i].Findings = slices.Clone(result.Findings)
+			for j := range r.Results[i].Findings {
+				r.Results[i].Findings[j].Source = ""
+			}
+		}
 	}
 	return json.Marshal(wire(r))
 }
@@ -210,7 +229,7 @@ type Finding struct {
 	Kind     vulndb.Kind     `json:"kind"`
 	Severity vulndb.Severity `json:"severity"`
 	Aliases  []string        `json:"aliases,omitempty"`
-	Source   string          `json:"-"`
+	Source   string          `json:"source,omitempty"`
 }
 
 // URL returns the public page for a finding, when its source provides one.
@@ -218,7 +237,7 @@ func (f Finding) URL() string {
 	switch {
 	case f.Source == AikidoName:
 		return AikidoPage
-	case f.Source != "" || len(f.IDs) == 0 || f.IDs[0] == AikidoFindingID:
+	case (f.Source != "" && f.Source != DefaultName) || len(f.IDs) == 0 || f.IDs[0] == AikidoFindingID:
 		return ""
 	default:
 		return "https://osv.dev/vulnerability/" + url.PathEscape(f.IDs[0])
@@ -235,7 +254,7 @@ type Summary struct {
 }
 
 // OSVSummary reports the primary counts for metrics on a live report.
-// JSON reports omit the source metadata used to separate these counts.
+// The separation uses the primary verdict retained in the live Go report.
 func (r *Report) OSVSummary() Summary {
 	s := r.Summary
 	s.Suppressed = 0 // policy audit data does not enter metrics
@@ -564,6 +583,15 @@ func (c *Checker) Check(queries []Query) *Report {
 			}
 		}
 	}
+	withSources := rep.SchemaVersion == PolicySchemaVersion
+	primarySource := ""
+	if withSources {
+		primarySource = rep.Database.Source
+		if primarySource == "" {
+			primarySource = DefaultName
+		}
+	}
+	var primaryAnswered, primaryGap, feedAnswered bool
 	for _, q := range queries {
 		r := Result{Ecosystem: q.Ecosystem, Name: q.Name, Version: q.Version, Verdict: VerdictUnknown}
 		switch {
@@ -571,12 +599,14 @@ func (c *Checker) Check(queries []Query) *Report {
 			r.Reason = ReasonUnsupportedEcosystem
 		case !c.loaded[q.Ecosystem]:
 			r.Reason = ReasonNoDatabase
+			primaryGap = true
 		default:
 			v, matches, uncertain := c.engine.LookupWithUncertainty(q.Ecosystem, q.Name, q.Version)
+			primaryAnswered = primaryAnswered || v != vulndb.VerdictUnknown
 			r.Verdict = Verdict(v.String())
 			switch v {
 			case vulndb.VerdictVulnerable:
-				matches = c.applyPolicy(rep, today, q, matches, "")
+				matches = c.applyPolicy(rep, today, q, matches, primarySource)
 				if len(matches) == 0 {
 					r.Verdict = VerdictNotVulnerable
 					if uncertain {
@@ -585,6 +615,9 @@ func (c *Checker) Check(queries []Query) *Report {
 					break
 				}
 				r.Findings = GroupFindings(matches)
+				for i := range r.Findings {
+					r.Findings[i].Source = primarySource
+				}
 			case vulndb.VerdictUnknown:
 				if vulndb.ValidVersion(q.Ecosystem, q.Version) {
 					r.Reason = ReasonUnevaluableRange
@@ -595,7 +628,8 @@ func (c *Checker) Check(queries []Query) *Report {
 		}
 		r.OSVUnavailable = r.Reason == ReasonNoDatabase
 		if c.aikido != nil {
-			_, matches := c.aikido.Lookup(q.Ecosystem, q.Name, q.Version)
+			v, matches := c.aikido.Lookup(q.Ecosystem, q.Name, q.Version)
+			feedAnswered = feedAnswered || v != vulndb.VerdictUnknown
 			matches = c.applyPolicy(rep, today, q, matches, AikidoName)
 			if len(matches) != 0 {
 				r.osvVerdict = r.Verdict
@@ -620,6 +654,9 @@ func (c *Checker) Check(queries []Query) *Report {
 	}
 	rep.Summary = summarize(rep.Results)
 	rep.Summary.Suppressed = len(rep.Suppressed)
+	if withSources {
+		rep.Sources = c.sourceHealth(now, rep.Database, primarySource, primaryAnswered, primaryGap, feedAnswered)
+	}
 	return rep
 }
 

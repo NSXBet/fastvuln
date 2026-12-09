@@ -52,6 +52,29 @@ function fake(answer: Report | string, code = 1) {
 const packages = [pkg("evil", "1.0.0"), pkg("lodash", "4.17.20"), pkg("left-pad", "1.3.0")];
 
 describe("scan", () => {
+  test("opts into v2 and only links an OSV finding", async () => {
+    const answer = report({
+      schema_version: 2,
+      sources: [
+        { name: "osv", status: "fresh", answered: true, coverage_reduced: false },
+        { name: "aikido", status: "fresh", answered: true, coverage_reduced: false },
+      ],
+      results: [{
+        ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable",
+        findings: [
+          { ids: ["LOCAL-ID"], source: "aikido", kind: "malware", severity: "unknown" },
+          { ids: ["GHSA-fixture"], source: "osv", kind: "vuln", severity: "high" },
+        ],
+      }],
+      summary: { queries: 1, vulnerable: 1, malware: 1, unknown: 0 },
+    });
+    const { runner, calls } = fake(answer);
+    const opts = optionsFromEnv({ FASTVULN_SCHEMA_VERSION: "2" });
+    const advisories = await scan([pkg("fixture", "1.0.0")], { ...opts, runner });
+    expect(calls[0]?.args).toContain("--schema-version");
+    expect(advisories.map((a) => a.url)).toEqual([null, "https://osv.dev/vulnerability/GHSA-fixture"]);
+  });
+
   test("only affirmative no-project settings disable project policy", async () => {
     for (const value of ["1", "true", "yes", "0", "false", "no", "", undefined]) {
       const { runner, calls } = fake(report());
@@ -248,7 +271,7 @@ describe("scan", () => {
 
   test("unreadable output and unknown schema versions fail loudly", async () => {
     expect(scan(packages, { runner: fake("panic: oops", 2).runner })).rejects.toThrow("fastvuln check failed (exit 2): boom");
-    expect(scan(packages, { runner: fake(report({ schema_version: 2 })).runner })).rejects.toThrow("schema_version 2");
+    expect(scan(packages, { runner: fake(report({ schema_version: 3 })).runner })).rejects.toThrow("schema_version 3");
   });
 });
 
