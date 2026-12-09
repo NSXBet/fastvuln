@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,13 +20,13 @@ import (
 // A malformed line gets {"error": "..."} and the session goes on. At end of
 // input it records one check event for the whole session and exits 0: the
 // caller decides from the reports.
-func serve(db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, trigger string, stdin io.Reader, stdout, stderr io.Writer) int {
+func serve(l *cmdLog, db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, stdin io.Reader, stdout, stderr io.Writer) int {
 	start := time.Now()
-	synced := rf.run(db, opts.MaxAge, trigger, stderr)
+	synced, syncErr := rf.sync(context.Background(), db, opts.MaxAge, stderr)
 	c, err := db.NewChecker(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
 	defer c.Close()
 
@@ -57,9 +58,8 @@ func serve(db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, trigger
 			break
 		}
 	}
-	ev := checkEvent(trigger, start, session)
-	ev.DurationUs = busy.Microseconds()
-	record(db, ev, stderr)
+	l.answered(session, syncErr)
+	l.busy = busy
 	return fastvuln.ExitClean
 }
 

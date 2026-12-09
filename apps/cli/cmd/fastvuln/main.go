@@ -32,7 +32,8 @@ commands:
   check     check package versions: <ecosystem> <package> <version>, or --stdin
   scan      check every lockfile under a directory (or one lockfile)
   status    the local database: data age (publisher) and last sync (this machine)
-  stats     metrics of past syncs and checks (--since 24h, --json, --events)
+  stats     metrics of past syncs and checks, per phase (--since 24h, --json, --events)
+  trace     the phases of the last commands (--last 1, --kind check|sync, --json)
   service   install, uninstall or print the background sync (systemd user timer, launchd agent)
   hook      install, uninstall or print a package manager's native install hook (pnpm, poetry)
   shims     install, uninstall or print a directory of npm, uv, pip and pip3 shims
@@ -60,6 +61,7 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
+	exportTrace()
 	switch os.Args[1] {
 	case "sync":
 		runSync(os.Args[2:])
@@ -71,6 +73,8 @@ func main() {
 		os.Exit(status(os.Args[2:], os.Stdout, os.Stderr))
 	case "stats":
 		os.Exit(stats(os.Args[2:], os.Stdout, os.Stderr))
+	case "trace":
+		os.Exit(trace(os.Args[2:], os.Stdout, os.Stderr))
 	case "service":
 		os.Exit(service(os.Args[2:], os.Stdout, os.Stderr))
 	case "hook":

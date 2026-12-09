@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream/oci"
 )
@@ -38,12 +39,23 @@ func addRefreshFlags(fs *flag.FlagSet) refreshFlags {
 // run syncs when due and says what happened, for Report.Sync; nil when
 // --sync is off. A failure is reported, not fatal: the check that follows
 // answers from the installed database and its freshness decides the exit.
-func (f refreshFlags) run(db *fastvuln.DB, maxAge time.Duration, trigger string, stderr io.Writer) *fastvuln.SyncReport {
+// The sync is part of the check's metrics line, not a line of its own.
+func (f refreshFlags) run(db *fastvuln.DB, maxAge time.Duration, _ string, stderr io.Writer) *fastvuln.SyncReport {
+	rep, _ := f.sync(context.Background(), db, maxAge, stderr)
+	return rep
+}
+
+// sync is run under ctx: it records a refresh span into the context's
+// recorder, and returns the error too, for the line's error code.
+func (f refreshFlags) sync(ctx context.Context, db *fastvuln.DB, maxAge time.Duration, stderr io.Writer) (*fastvuln.SyncReport, error) {
 	if !*f.on {
-		return nil
+		return nil, nil
 	}
+	rec := events.FromContext(ctx)
+	sp := rec.Start(events.SpanRefresh)
+	defer rec.End(sp)
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), *f.timeout)
+	ctx, cancel := context.WithTimeout(ctx, *f.timeout)
 	defer cancel()
 	opts := fastvuln.RefreshOptions{PollAfter: *f.pollAfter, MaxAge: maxAge}
 	store, err := f.oci.store()
@@ -52,15 +64,18 @@ func (f refreshFlags) run(db *fastvuln.DB, maxAge time.Duration, trigger string,
 		opts.Store = store
 		res, err = db.Refresh(ctx, opts)
 	}
-	record(db, syncEvent(trigger, start, res, err), stderr)
 	rep := &fastvuln.SyncReport{DurationMs: time.Since(start).Milliseconds()}
 	if err != nil {
+		rec.Set(sp, events.Enum(events.AttrOutcome, events.ValueFailed))
 		rep.Error = err.Error()
 		fmt.Fprintf(stderr, "fastvuln: sync failed, answering from the installed database: %v\n", err)
-		return rep
+		return rep, err
+	}
+	if v, ok := events.ValueOf(string(res.Outcome)); ok {
+		rec.Set(sp, events.Enum(events.AttrOutcome, v))
 	}
 	rep.Outcome = res.Outcome
-	return rep
+	return rep, nil
 }
 
 // store is the OCI stream --oci names, with credentials from the

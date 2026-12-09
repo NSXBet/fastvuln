@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/lockfile"
 )
@@ -20,6 +20,10 @@ func runScan(args []string) {
 }
 
 func scan(args []string, stdout, stderr io.Writer) int {
+	l := startCommand(events.KindCheck, stderr)
+	defer l.finish()
+	rec := l.rec
+	sp := rec.Start(events.SpanFlags)
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dbf := addDBFlags(fs)
@@ -36,9 +40,10 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
+	l.located(*dbf.cacheDir, *trigger)
 	if len(exact) > 0 && fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "scan: --lockfile cannot be combined with a positional path")
-		return fastvuln.ExitNoAnswer
+		return l.usage()
 	}
 	root := "."
 	switch fs.NArg() {
@@ -50,35 +55,45 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		if flagAfterArgs(fs) {
 			fmt.Fprintln(stderr, "scan: flags go before the arguments")
 		}
-		return fastvuln.ExitNoAnswer
+		return l.usage()
+	}
+	rec.End(sp)
+	if abs, err := filepath.Abs(root); err == nil {
+		l.paths = append(l.paths, abs)
 	}
 
-	ctx := context.Background()
+	ctx := events.WithRecorder(context.Background(), rec)
+	sp = rec.Start(events.SpanLockfileParse)
 	found, err := extractScanInputs(ctx, root, exact)
 	if err != nil {
+		rec.End(sp)
 		fmt.Fprintf(stderr, "scan: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
+	rec.Set(sp, events.Int(events.AttrLockfiles, len(found.Lockfiles)), events.Int(events.AttrSkipped, len(found.Skipped)))
+	rec.End(sp)
 	if len(found.Lockfiles) == 0 && len(found.Skipped) == 0 {
 		fmt.Fprintf(stderr, "scan: no lockfile found under %s\n", root)
-		return fastvuln.ExitNoAnswer
+		return l.usage()
 	}
-	db, err := dbf.open()
+	db, err := dbf.locate(rec)
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
-	start := time.Now()
-	synced := rf.run(db, *maxAge, *trigger, stderr)
+	synced, syncErr := rf.sync(ctx, db, *maxAge, stderr)
 	rep, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
 	rep.Sync = synced
 
 	rep.Skipped = found.Skipped
-	record(db, checkEvent(*trigger, start, rep), stderr)
+	l.answered(rep, syncErr)
+	sp = rec.Start(events.SpanReportRender)
+	defer rec.End(sp)
+	rec.Set(sp, events.Bool(events.AttrJSON, *jsonOut))
 	if *jsonOut {
 		writeJSON(stdout, rep)
 	} else {

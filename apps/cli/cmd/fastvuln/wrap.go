@@ -108,6 +108,7 @@ func checkInstall(tool string, plan *installPlan, stderr io.Writer) int {
 	}
 	rep, err := installCheck("install:"+tool, queries, stderr)
 	if err != nil {
+		recordCheckFailure("install:"+tool, err, stderr)
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 		return refuse(fastvuln.ExitNoAnswer)
 	}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 )
 
@@ -37,6 +38,7 @@ func runSync(args []string) {
 	}
 	db, err := dbf.open()
 	if err != nil {
+		recordFailure(events.KindSync, *trigger, err, os.Stderr)
 		fail("%v", err)
 	}
 	ctx := context.Background()
@@ -56,12 +58,14 @@ func runSync(args []string) {
 	} else {
 		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force, Revalidate: *revalidate, ReplaceSource: *replaceSource}
 		if opts.Store, err = of.store(); err != nil {
+			record(db, syncEvent(*trigger, start, nil, err), os.Stderr)
 			fail("%v", err)
 		}
 		res, err = db.Sync(ctx, opts)
 	}
-	record(db, syncEvent(*trigger, start, res, err), os.Stderr)
+	ev := syncEvent(*trigger, start, res, err)
 	if err != nil {
+		record(db, ev, os.Stderr)
 		if st, stErr := db.State(); stErr == nil {
 			_, age := st.Freshness(time.Now(), 0)
 			fail("sync: %v (kept the local database, verified %s ago)", err, age.Round(time.Minute))
@@ -78,6 +82,7 @@ func runSync(args []string) {
 		}{res.Outcome, res.State, downloadOf(res)}, "", "  ")
 		fmt.Println(string(b))
 	}
+	record(db, ev, os.Stderr) // after the answer
 }
 
 // syncDownload is what an installing sync moved, in `sync --json`.

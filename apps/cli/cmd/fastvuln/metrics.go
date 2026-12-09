@@ -27,21 +27,10 @@ func addTriggerFlag(fs *flag.FlagSet) *string {
 	return fs.String("trigger", def, `who runs this, recorded in the metrics log: "cli", "timer", "install:bun", … (default $FASTVULN_TRIGGER, else cli)`)
 }
 
-// record appends ev to the database's metrics log. A failure is reported,
-// never fatal: logging must not change a verdict.
-func record(db *fastvuln.DB, ev events.Event, stderr io.Writer) {
-	if os.Getenv("FASTVULN_NO_EVENTS") == "1" {
-		return
-	}
-	if err := events.Append(db.Dir(), ev); err != nil {
-		fmt.Fprintf(stderr, "fastvuln: metrics log: %v\n", err)
-	}
-}
-
 func syncEvent(trigger string, start time.Time, res *fastvuln.SyncResult, err error) events.Event {
 	ev := events.Event{Kind: events.KindSync, At: start.UTC(), Trigger: trigger, DurationUs: time.Since(start).Microseconds()}
 	if err != nil {
-		ev.Error = clip(err.Error())
+		ev.Error, ev.ErrorCode = redact(err.Error()), errorCode(err)
 		return ev
 	}
 	ev.Outcome, ev.Bytes, ev.Files, ev.Reused = string(res.Outcome), res.Bytes, res.Files, res.Reused
@@ -59,7 +48,10 @@ func checkEvent(trigger string, start time.Time, rep *fastvuln.Report) events.Ev
 	}
 	if rep.Sync != nil {
 		ev.SyncUs = rep.Sync.DurationMs * 1000
-		ev.Outcome, ev.Error = string(rep.Sync.Outcome), clip(rep.Sync.Error)
+		ev.Outcome, ev.Error = string(rep.Sync.Outcome), redact(rep.Sync.Error)
+		if ev.Error != "" {
+			ev.ErrorCode = events.ErrOther // refined by a caller that has the error
+		}
 	}
 	for _, r := range rep.Results {
 		for _, f := range r.Findings {
@@ -106,13 +98,8 @@ func status(args []string, stdout, stderr io.Writer) int {
 	if st != nil {
 		out.Origin, out.Bundle, out.Shards = st.Origin, st.BundleSha256, st.Shards
 	}
-	if evs, _, err := events.Read(db.Dir(), time.Time{}); err == nil {
-		for i := len(evs) - 1; i >= 0; i-- {
-			if evs[i].Kind == events.KindSync {
-				out.LastSync = &evs[i]
-				break
-			}
-		}
+	if evs, _, err := events.Last(db.LogDir(), 1, func(ev events.Event) bool { return lastSync(ev) != nil }); err == nil && len(evs) == 1 {
+		out.LastSync = lastSync(evs[0])
 	}
 	code := fastvuln.ExitClean
 	if rep.Database.Status != localdb.Fresh {
@@ -174,7 +161,7 @@ func stats(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "stats: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
-	evs, bad, err := events.Read(db.Dir(), time.Now().Add(-*since))
+	evs, bad, err := events.Read(db.LogDir(), time.Now().Add(-*since))
 	if err != nil {
 		fmt.Fprintf(stderr, "stats: %v\n", err)
 		return fastvuln.ExitNoAnswer
@@ -203,6 +190,34 @@ type Summary struct {
 	Syncs        []SyncStats    `json:"syncs"`
 	Checks       []CheckStats   `json:"checks"`
 	Advisories   map[string]int `json:"advisories,omitempty"` // finding id -> checks it appeared in
+	// Process is the whole process per kind of command; Phases are where
+	// the time went inside the commands that recorded their phases.
+	Process []ProcessStats `json:"process"`
+	Phases  []PhaseStats   `json:"phases"`
+}
+
+// ProcessStats are the processes of one kind of command (check, sync): wall
+// time from the process's start, CPU (user + system) and peak RSS.
+type ProcessStats struct {
+	Kind     string      `json:"kind"`
+	Count    int         `json:"count"`
+	Wall     Percentiles `json:"wall_us"`
+	Command  Percentiles `json:"command_us"` // the command's own part
+	CPU      Percentiles `json:"cpu_us"`
+	MaxRSSKB Percentiles `json:"max_rss_kb"`
+	Failed   int         `json:"failed"` // ended with no answer: an error before the report
+}
+
+// PhaseStats are one span name within one kind of command. Share is the
+// phase's total time over the total time of the commands of that kind that
+// recorded phases; nested phases count inside their parent's share too.
+type PhaseStats struct {
+	Kind     string      `json:"kind"`
+	Name     string      `json:"name"`
+	Depth    int         `json:"depth"` // nesting, 0 for a root phase
+	Count    int         `json:"count"`
+	Duration Percentiles `json:"duration_us"`
+	Share    float64     `json:"share"`
 }
 
 // SyncStats are the syncs of one trigger.
@@ -289,7 +304,7 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 			c.Queries += ev.Queries
 			smp.dur = append(smp.dur, ev.DurationUs)
 			checkUs[ev.Trigger] += ev.DurationUs - ev.SyncUs
-			if ev.Error != "" {
+			if ev.Error != "" && ev.Database != "" {
 				c.SyncFailed++
 			} else if ev.Outcome != "" && ev.Outcome != string(fastvuln.SyncSkipped) {
 				c.SyncedInline++
@@ -329,6 +344,7 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 		}
 		sum.Checks = append(sum.Checks, *c)
 	}
+	sum.Process, sum.Phases = processStats(evs), phaseStats(evs)
 	sort.Slice(sum.Syncs, func(i, j int) bool { return sum.Syncs[i].Trigger < sum.Syncs[j].Trigger })
 	sort.Slice(sum.Checks, func(i, j int) bool { return sum.Checks[i].Trigger < sum.Checks[j].Trigger })
 	return sum
@@ -369,6 +385,8 @@ func writeStats(w io.Writer, s Summary) {
 				x.Exit[0], x.Exit[1], x.Exit[2], (time.Duration(x.DataAge.P95) * time.Second).String())
 		}
 	}
+	writeProcess(w, s.Process)
+	writePhases(w, s.Phases)
 	if len(s.Advisories) > 0 {
 		ids := make([]string, 0, len(s.Advisories))
 		for id := range s.Advisories {
@@ -387,16 +405,128 @@ func writeStats(w io.Writer, s Summary) {
 	}
 }
 
+// lastSync is the sync ev tells of: a sync line, or the sync a check ran
+// first (check --sync), as a sync; nil for neither.
+func lastSync(ev events.Event) *events.Event {
+	switch {
+	case ev.Kind == events.KindSync:
+		return &ev
+	case ev.Kind == events.KindCheck && ev.Database != "" && (ev.Outcome != "" || ev.Error != ""):
+		return &events.Event{
+			V: ev.V, Kind: events.KindSync, At: ev.At, Trigger: ev.Trigger, DurationUs: ev.SyncUs,
+			Outcome: ev.Outcome, Error: ev.Error, ErrorCode: ev.ErrorCode, TraceID: ev.TraceID, SpanID: ev.SpanID,
+		}
+	}
+	return nil
+}
+
+func processStats(evs []events.Event) []ProcessStats {
+	type samples struct{ wall, cmd, cpu, rss []int64 }
+	by := map[string]*ProcessStats{}
+	smp := map[string]*samples{}
+	var kinds []string
+	for _, ev := range evs {
+		p := by[ev.Kind]
+		if p == nil {
+			p = &ProcessStats{Kind: ev.Kind}
+			by[ev.Kind], smp[ev.Kind] = p, &samples{}
+			kinds = append(kinds, ev.Kind)
+		}
+		x := smp[ev.Kind]
+		p.Count++
+		if ev.ErrorCode != "" && (ev.Kind == events.KindSync || ev.Database == "") {
+			p.Failed++
+		}
+		x.wall = append(x.wall, ev.ProcessUs)
+		x.cmd = append(x.cmd, ev.DurationUs)
+		if ev.CPUUserUs+ev.CPUSysUs > 0 {
+			x.cpu = append(x.cpu, ev.CPUUserUs+ev.CPUSysUs)
+		}
+		if ev.MaxRSSKB > 0 {
+			x.rss = append(x.rss, ev.MaxRSSKB)
+		}
+	}
+	sort.Strings(kinds)
+	out := make([]ProcessStats, 0, len(kinds))
+	for _, k := range kinds {
+		p, x := by[k], smp[k]
+		p.Wall, p.Command, p.CPU, p.MaxRSSKB = percentiles(x.wall), percentiles(x.cmd), percentiles(x.cpu), percentiles(x.rss)
+		out = append(out, *p)
+	}
+	return out
+}
+
+// phaseStats groups spans by kind and name, in the order names first
+// appear, so the table reads as the tree of a typical command.
+func phaseStats(evs []events.Event) []PhaseStats {
+	type acc struct {
+		PhaseStats
+		durs  []int64
+		total int64
+	}
+	var order []*acc
+	by := map[[2]string]*acc{}
+	totals := map[string]int64{} // command time of the commands with phases
+	for _, ev := range evs {
+		if len(ev.Spans) == 0 {
+			continue
+		}
+		totals[ev.Kind] += ev.DurationUs
+		depth := make([]int, len(ev.Spans))
+		for i, sp := range ev.Spans {
+			if p := sp.Parent; p >= 0 && p < i {
+				depth[i] = depth[p] + 1
+			}
+			k := [2]string{ev.Kind, string(sp.Name)}
+			a := by[k]
+			if a == nil {
+				a = &acc{PhaseStats: PhaseStats{Kind: ev.Kind, Name: string(sp.Name), Depth: depth[i]}}
+				by[k] = a
+				order = append(order, a)
+			}
+			a.Count++
+			a.durs = append(a.durs, sp.DurUs)
+			a.total += sp.DurUs
+		}
+	}
+	sort.SliceStable(order, func(i, j int) bool { return order[i].Kind < order[j].Kind })
+	out := make([]PhaseStats, 0, len(order))
+	for _, a := range order {
+		a.Duration = percentiles(a.durs)
+		if t := totals[a.Kind]; t > 0 {
+			a.Share = float64(a.total) / float64(t)
+		}
+		out = append(out, a.PhaseStats)
+	}
+	return out
+}
+
+func writeProcess(w io.Writer, ps []ProcessStats) {
+	if len(ps) == 0 {
+		return
+	}
+	fmt.Fprintln(w, "\nprocess      count  failed  p50 ms  p95 ms  max ms  command p50 ms  cpu p50 ms  rss p95 MB")
+	for _, p := range ps {
+		fmt.Fprintf(w, "%-12s %5d  %6d  %6.2f  %6.2f  %6.2f  %14.3f  %10.2f  %10.1f\n", p.Kind, p.Count, p.Failed,
+			ms(p.Wall.P50), ms(p.Wall.P95), ms(p.Wall.Max), ms(p.Command.P50), ms(p.CPU.P50), float64(p.MaxRSSKB.P95)/1024)
+	}
+}
+
+func writePhases(w io.Writer, ps []PhaseStats) {
+	kind := ""
+	for _, p := range ps {
+		if p.Kind != kind {
+			kind = p.Kind
+			fmt.Fprintf(w, "\nphases of %-18s count  p50 ms  p95 ms  max ms  share\n", kind)
+		}
+		name := strings.Repeat("  ", p.Depth) + p.Name
+		fmt.Fprintf(w, "  %-26s %5d  %6.3f  %6.3f  %6.3f  %4.0f%%\n", name, p.Count,
+			ms(p.Duration.P50), ms(p.Duration.P95), ms(p.Duration.Max), 100*p.Share)
+	}
+}
+
 func writeJSONLine(w io.Writer, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
 func ms(us int64) float64 { return float64(us) / 1000 }
-
-// clip keeps an error short in the log.
-func clip(s string) string {
-	if len(s) > 200 {
-		return s[:200] + "…"
-	}
-	return s
-}

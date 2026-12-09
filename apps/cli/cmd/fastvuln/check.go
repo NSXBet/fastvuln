@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 )
 
@@ -29,11 +30,22 @@ func (f dbFlags) open() (*fastvuln.DB, error) {
 	return fastvuln.Open(fastvuln.Options{CacheDir: *f.cacheDir, Name: *f.name})
 }
 
+// locate is open, recorded as the db.locate span.
+func (f dbFlags) locate(rec *events.Recorder) (*fastvuln.DB, error) {
+	sp := rec.Start(events.SpanDBLocate)
+	defer rec.End(sp)
+	return f.open()
+}
+
 func runCheck(args []string) {
 	os.Exit(check(args, os.Stdin, os.Stdout, os.Stderr))
 }
 
 func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	l := startCommand(events.KindCheck, stderr)
+	defer l.finish()
+	rec := l.rec
+	sp := rec.Start(events.SpanFlags)
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dbf := addDBFlags(fs)
@@ -47,17 +59,19 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
+	l.located(*dbf.cacheDir, *trigger)
 	if *serveMode {
+		rec.End(sp)
 		if fs.NArg() != 0 || *stdinMode {
 			fmt.Fprintln(stderr, "check: --serve takes no arguments and no --stdin")
-			return fastvuln.ExitNoAnswer
+			return l.usage()
 		}
-		db, err := dbf.open()
+		db, err := dbf.locate(rec)
 		if err != nil {
 			fmt.Fprintf(stderr, "check: %v\n", err)
-			return fastvuln.ExitNoAnswer
+			return l.fail(err)
 		}
-		return serve(db, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict}, rf, *trigger, stdin, stdout, stderr)
+		return serve(l, db, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict}, rf, stdin, stdout, stderr)
 	}
 
 	var queries []fastvuln.Query
@@ -65,12 +79,12 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case *stdinMode:
 		if fs.NArg() != 0 {
 			fmt.Fprintln(stderr, "check: --stdin takes no arguments")
-			return fastvuln.ExitNoAnswer
+			return l.usage()
 		}
 		var err error
 		if queries, err = readQueries(stdin); err != nil {
 			fmt.Fprintf(stderr, "check: read queries: %v\n", err)
-			return fastvuln.ExitNoAnswer
+			return l.usage()
 		}
 		*jsonOut = true
 	case fs.NArg() == 3:
@@ -80,23 +94,25 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if flagAfterArgs(fs) {
 			fmt.Fprintln(stderr, "check: flags go before the arguments")
 		}
-		return fastvuln.ExitNoAnswer
+		return l.usage()
 	}
+	rec.End(sp)
 
-	db, err := dbf.open()
+	db, err := dbf.locate(rec)
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
-	start := time.Now()
-	synced := rf.run(db, *maxAge, *trigger, stderr)
-	rep, err := db.Check(context.Background(), queries, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
+	ctx := events.WithRecorder(context.Background(), rec)
+	synced, syncErr := rf.sync(ctx, db, *maxAge, stderr)
+	rep, err := db.Check(ctx, queries, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
 	rep.Sync = synced
-	record(db, checkEvent(*trigger, start, rep), stderr)
+	l.answered(rep, syncErr)
+	sp = rec.Start(events.SpanReportRender)
 	if *jsonOut {
 		writeJSON(stdout, rep)
 	} else {
@@ -105,6 +121,8 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if rep.Database.Status != localdb.Fresh {
 		fmt.Fprintln(stderr, databaseWarning(rep.Database))
 	}
+	rec.Set(sp, events.Bool(events.AttrJSON, *jsonOut))
+	rec.End(sp)
 	return rep.ExitCode()
 }
 
