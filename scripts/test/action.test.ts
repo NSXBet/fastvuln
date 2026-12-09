@@ -197,11 +197,12 @@ describe("prepare-db.sh", () => {
     expect(outputs(r).synced).toBe("true");
   });
 
-  test("a failed sync is a warning and says so: the gate decides", () => {
+  test("a failed sync refuses to use the cached database", () => {
     const r = run("prepare-db.sh", { CACHE_DIR: join(work, "db2"), FAKE_SYNC_FAIL: "1" }, bin);
-    expect(r.code).toBe(0);
+    expect(r.code).toBe(1);
     expect(outputs(r).synced).toBe("false");
-    expect(r.stdout).toContain("::warning");
+    expect(r.stdout).toContain("::error title=fastvuln::database sync failed");
+    expect(r.files.env).toBe("");
   });
 });
 
@@ -372,7 +373,7 @@ describe.skipIf(!hasGo)("with the real CLI", () => {
     const env = { FASTVULN_CACHE_DIR: join(work, "real-db"), FASTVULN_OCI_REPO: "127.0.0.1:1/none", FASTVULN_NO_EVENTS: "1" };
 
     const sync = run("prepare-db.sh", { CACHE_DIR: env.FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO: env.FASTVULN_OCI_REPO }, binDir);
-    expect(sync.code, sync.stderr).toBe(0);
+    expect(sync.code, sync.stderr).toBe(1);
     expect(outputs(sync).synced).toBe("false");
 
     // A lockfile and no database: exit 2, and a report the summary can read.

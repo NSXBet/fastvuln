@@ -13,7 +13,6 @@ dir=${CACHE_DIR:?}
 mkdir -p "$dir"
 FASTVULN_CACHE_DIR=$dir
 export FASTVULN_CACHE_DIR
-printf 'FASTVULN_CACHE_DIR=%s\n' "$dir" >>"${GITHUB_ENV:?}"
 
 if [ "${RESTORED:-}" = true ]; then
   # A cache is only as trustworthy as the jobs that wrote it. A mismatch is
@@ -28,10 +27,10 @@ fi
 
 # --min-interval 0: ask the origin even when the last sync was recent, so the
 # cache cannot stand in for a current database.
-if fastvuln sync --min-interval 0 --trigger ci; then
-  printf 'synced=true\n' >>"${GITHUB_OUTPUT:?}"
-else
-  # The gate decides: a copy that is still fresh answers, a stale one exits 2.
-  printf '::warning title=fastvuln::the sync failed; the scan answers from the database already on disk\n'
+if ! fastvuln sync --min-interval 0 --trigger ci; then
+  printf '::error title=fastvuln::database sync failed; no verdict was produced\n'
   printf 'synced=false\n' >>"${GITHUB_OUTPUT:?}"
+  exit 1
 fi
+printf 'FASTVULN_CACHE_DIR=%s\n' "$dir" >>"${GITHUB_ENV:?}"
+printf 'synced=true\n' >>"${GITHUB_OUTPUT:?}"

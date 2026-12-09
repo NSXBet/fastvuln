@@ -109,8 +109,8 @@ jobs:
   # snapshot archives and their checksums.txt are laid out as a GitHub
   # release, and FASTVULN_RELEASES points install.sh at them. The gate cannot
   # reach a database from here (the origin is an address nothing listens on),
-  # so it must refuse with exit 2; the clean and the finding paths are covered
-  # by scripts/test/action.test.ts.
+  # so the action must fail before the scan or shim installation.
+  # scripts/test/action.test.ts covers the scan and shims separately.
   action:
     strategy:
       fail-fast: false
@@ -149,8 +149,9 @@ jobs:
           EXIT_CODE: ${{ steps.fastvuln.outputs.exit-code }}
           REPORT: ${{ steps.fastvuln.outputs.report }}
         run: |
+          set -o pipefail
           fastvuln version | grep -F "${VERSION#v}"
           test "$OUTCOME" = failure
-          test "$EXIT_CODE" = 2
-          test "$(jq -r .database.status "$REPORT")" = missing
-          case $(command -v npm) in *fastvuln-shims/npm) ;; *) echo "npm is $(command -v npm)"; exit 1 ;; esac
+          test -z "$EXIT_CODE"
+          test -z "$REPORT"
+          case $(command -v npm) in *fastvuln-shims/npm) exit 1 ;; esac
