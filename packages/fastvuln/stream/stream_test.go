@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -73,6 +74,13 @@ func (m *memBackend) PutBlob(_ context.Context, sha string, b []byte) error {
 		m.blobs[sha] = append([]byte(nil), b...)
 	}
 	return nil
+}
+
+func (m *memBackend) HasBlob(_ context.Context, sha string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.blobs[sha]
+	return ok, nil
 }
 
 func (m *memBackend) GetBlob(_ context.Context, sha string) (io.ReadCloser, error) {
@@ -180,6 +188,56 @@ func TestPublishLosesRaceCleanly(t *testing.T) {
 	p, _, _ := st.Current(ctx)
 	if !p.Cursors["npm"].Equal(t0.Add(2 * time.Minute)) {
 		t.Fatalf("live pointer = %+v, want the other publisher's", p)
+	}
+}
+
+// A blob the live pointer names can disappear under it: an S3 lifecycle rule,
+// a registry garbage collection. The next publish stores it again instead of
+// pointing at it, so the stream heals; and Force reuses no blob at all.
+func TestPublishDoesNotReuseAMissingBlob(t *testing.T) {
+	ctx := context.Background()
+	base := bundle(t, "lodash", t0)
+	delta := streamtest.Delta(t, base, "left-pad", t0.Add(time.Minute))
+	for _, tc := range []struct {
+		name   string
+		remove string // the file whose blob disappears
+		force  bool
+		want   []string
+	}{
+		{"a blob that went missing", "npm/fst.bin", false, []string{"manifest.json", "npm/fst.bin", "npm/secondary.bin"}},
+		{"forced", "", true, []string{
+			"manifest.json", "npm/fst.bin", "npm/ranges.bin", "npm/versions.dict", "npm/advisories.dict", "npm/advisories.meta", "npm/secondary.bin",
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, m := newStore()
+			p1, err := st.Publish(ctx, base, stream.PublishOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.remove != "" {
+				delete(m.blobs, file(t, p1, tc.remove).Blob.Sha256)
+			}
+			var stored []string
+			p2, err := st.Publish(ctx, delta, stream.PublishOptions{Force: tc.force, Stored: func(f stream.File) { stored = append(stored, f.Path) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(stored, tc.want) {
+				t.Fatalf("stored %v, want %v", stored, tc.want)
+			}
+			for _, f := range p2.Files {
+				if f.Blob == nil {
+					continue
+				}
+				if _, ok := m.blobs[f.Blob.Sha256]; !ok {
+					t.Fatalf("the pointer names the blob of %s, which the stream does not hold", f.Path)
+				}
+			}
+			if _, got, err := st.Download(ctx); err != nil || !bytes.Equal(got, delta) {
+				t.Fatalf("Download after the publish: %v", err)
+			}
+		})
 	}
 }
 

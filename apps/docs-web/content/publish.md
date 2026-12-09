@@ -47,7 +47,9 @@ Each file of the bundle is stored compressed with Zstandard. `fastvuln-build pub
 | a half-written bundle | the bundle is written before the pointer, and checked by SHA-256 and size against it |
 | the pipeline stops | `verified_at` stops moving, and consumers go stale |
 
-`--force` skips the shrink and cursor checks. It exists for a deliberate rollback; never put it in automation.
+`--force` skips the shrink and cursor checks and reuses no stored file: every file is compressed and uploaded again. It exists for a deliberate rollback; never put it in automation.
+
+A publish reuses a stored file only after the stream confirms it still holds it (one HEAD per file). A file deleted under the stream, by a lifecycle rule or a registry clean-up, makes every sync that needs it fail, and the shrink check of `publish` with it; build a current bundle and run `publish --force` once: it uploads every file again.
 
 ## First run
 

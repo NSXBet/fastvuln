@@ -30,6 +30,7 @@ import (
 type API interface {
 	GetObject(ctx context.Context, in *awss3.GetObjectInput, opts ...func(*awss3.Options)) (*awss3.GetObjectOutput, error)
 	PutObject(ctx context.Context, in *awss3.PutObjectInput, opts ...func(*awss3.Options)) (*awss3.PutObjectOutput, error)
+	HeadObject(ctx context.Context, in *awss3.HeadObjectInput, opts ...func(*awss3.Options)) (*awss3.HeadObjectOutput, error)
 }
 
 // Backend is one bundle stream in one bucket.
@@ -121,6 +122,24 @@ func (b *Backend) PutBlob(ctx context.Context, sha string, blob []byte) error {
 		return fmt.Errorf("s3: put %s: %w", key, err)
 	}
 	return nil
+}
+
+// HasBlob implements stream.Backend with one HEAD.
+func (b *Backend) HasBlob(ctx context.Context, sha string) (bool, error) {
+	key := b.blobKey(sha)
+	_, err := b.API.HeadObject(ctx, &awss3.HeadObjectInput{Bucket: &b.Bucket, Key: &key})
+	switch code := apiCode(err); {
+	case err == nil:
+		return true, nil
+	// A publisher granted s3:GetObject without s3:ListBucket (the documented
+	// role) gets 403, not 404, for a key that does not exist. Answering
+	// "absent" is safe either way: the blob is stored again, and that write
+	// is create-only.
+	case code == "NotFound" || code == "NoSuchKey" || code == "Forbidden" || code == "AccessDenied":
+		return false, nil
+	default:
+		return false, fmt.Errorf("s3: head %s: %w", key, err)
+	}
 }
 
 // GetBlob implements stream.Backend.

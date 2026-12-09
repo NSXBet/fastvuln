@@ -104,7 +104,7 @@ func printPointer(p *stream.Pointer) {
 func runPublish(args []string) {
 	fs := flag.NewFlagSet("publish", flag.ExitOnError)
 	in := fs.String("in", "bundle.tar.gz", "bundle to publish")
-	force := fs.Bool("force", false, "skip the regression and shrink checks (rollback)")
+	force := fs.Bool("force", false, "skip the regression and shrink checks (rollback), and upload every file again")
 	maxShrink := fs.Float64("max-shrink", 0.02, "refuse a bundle with more than this fraction fewer ranges or packages than the live one, per shard (1 = no limit)")
 	zstdCmd := fs.String("zstd", os.Getenv("FASTVULN_ZSTD"), `compress with this command instead of the built-in encoder, e.g. "zstd -19": it reads a file on stdin and writes one Zstandard frame on stdout (default $FASTVULN_ZSTD)`)
 	sf := addStoreFlags(fs)

@@ -68,6 +68,11 @@ func (m *memStream) PutBlob(_ context.Context, sha string, b []byte) error {
 	return nil
 }
 
+func (m *memStream) HasBlob(_ context.Context, sha string) (bool, error) {
+	_, ok := m.blobs[sha]
+	return ok, nil
+}
+
 func (m *memStream) GetBlob(_ context.Context, sha string) (io.ReadCloser, error) {
 	if sha == m.failBlob {
 		return nil, fmt.Errorf("mem: blob %s: 503 service unavailable", sha)

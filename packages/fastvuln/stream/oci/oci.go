@@ -202,6 +202,11 @@ func (b *Backend) PutBlob(ctx context.Context, sha string, blob []byte) error {
 	return b.pushBlob(ctx, "sha256:"+sha, blob)
 }
 
+// HasBlob implements stream.Backend with one HEAD of the blob.
+func (b *Backend) HasBlob(ctx context.Context, sha string) (bool, error) {
+	return b.hasBlob(ctx, "sha256:"+sha)
+}
+
 // GetBlob implements stream.Backend.
 func (b *Backend) GetBlob(ctx context.Context, sha string) (io.ReadCloser, error) {
 	resp, err := b.do(ctx, http.MethodGet, b.url("blobs", "sha256:"+sha), nil, nil)
@@ -326,18 +331,30 @@ func (b *Backend) getBlob(ctx context.Context, digest string, limit int64) ([]by
 	return body, nil
 }
 
+// hasBlob asks the registry whether the repository holds a blob.
+func (b *Backend) hasBlob(ctx context.Context, digest string) (bool, error) {
+	resp, err := b.do(ctx, http.MethodHead, b.url("blobs", digest), nil, nil)
+	if err != nil {
+		return false, err
+	}
+	drain(resp) // a HEAD has no body to report
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, b.statusErr("head blob", resp)
+}
+
 // pushBlob uploads body unless the registry already has it (monolithic
 // upload: POST for a session, then one PUT with the digest).
 func (b *Backend) pushBlob(ctx context.Context, digest string, body []byte) error {
-	resp, err := b.do(ctx, http.MethodHead, b.url("blobs", digest), nil, nil)
-	if err != nil {
-		return err
-	}
-	drain(resp)
-	if resp.StatusCode == http.StatusOK {
+	// Any answer but "present" uploads: the upload reports what is wrong.
+	if ok, _ := b.hasBlob(ctx, digest); ok {
 		return nil
 	}
-	resp, err = b.do(ctx, http.MethodPost, b.url("blobs", "uploads/"), nil, nil)
+	resp, err := b.do(ctx, http.MethodPost, b.url("blobs", "uploads/"), nil, nil)
 	if err != nil {
 		return err
 	}

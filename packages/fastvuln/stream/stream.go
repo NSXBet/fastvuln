@@ -136,6 +136,11 @@ type Backend interface {
 	PutPointer(ctx context.Context, body []byte, p *Pointer, version string) error
 	// PutBlob stores b, whose sha256 is sha, idempotently.
 	PutBlob(ctx context.Context, sha string, b []byte) error
+	// HasBlob reports whether the blob whose sha256 is sha is stored. Publish
+	// asks before it reuses a blob of the live pointer: a lifecycle rule or a
+	// registry garbage collection may have removed it since it was written,
+	// and a pointer naming it would fail every sync.
+	HasBlob(ctx context.Context, sha string) (bool, error)
 	// GetBlob opens the blob whose sha256 is sha. The store checks its bytes.
 	GetBlob(ctx context.Context, sha string) (io.ReadCloser, error)
 	// String names the stream in messages, e.g. "s3://bucket/prefix".
@@ -236,7 +241,9 @@ func (s *Store) PutPointer(ctx context.Context, p *Pointer, version string) erro
 
 // PublishOptions tunes Publish.
 type PublishOptions struct {
-	// Force skips the regression check — for a deliberate rollback.
+	// Force skips the regression check — for a deliberate rollback — and
+	// reuses no blob of the live pointer: every file is compressed and
+	// stored again (a blob the backend still holds is not overwritten).
 	Force bool
 	// Compress, if set, replaces the built-in encoder: it returns data as one
 	// Zstandard frame. The reference encoder at a high level packs the base
@@ -255,7 +262,9 @@ type PublishOptions struct {
 // still the version this call read.
 //
 // Each file is stored as its own blob. A file the live bundle already has
-// keeps its blob: it is neither compressed nor uploaded again.
+// keeps its blob, once the backend confirms it still holds it: it is neither
+// compressed nor uploaded again. A blob that went missing is stored again, so
+// publishing repairs a stream whose blobs were deleted under it.
 func (s *Store) Publish(ctx context.Context, bundle []byte, opts PublishOptions) (*Pointer, error) {
 	manifest, files, err := fst.SplitBundle(bundle)
 	if err != nil {
@@ -271,15 +280,19 @@ func (s *Store) Publish(ctx context.Context, bundle []byte, opts PublishOptions)
 		}
 	}
 
-	// Blobs by the sha256 of the file they hold.
-	stored := map[string]*Blob{}
-	if cur != nil {
+	// The live pointer's blobs by the sha256 of the file they hold: what
+	// this publish may reuse, each only once the backend confirms it is
+	// still there. The pointer says what was stored, not what still is.
+	live := map[string]*Blob{}
+	if cur != nil && !opts.Force {
 		for _, f := range cur.Files {
 			if f.Blob != nil && f.Blob.Encoding == EncodingZstd {
-				stored[f.Sha256] = f.Blob
+				live[f.Sha256] = f.Blob
 			}
 		}
 	}
+	// Blobs this call confirmed or stored, by the same key.
+	stored := map[string]*Blob{}
 	now := s.now()
 	shards := append([]string(nil), manifest.Shards...)
 	sort.Strings(shards)
@@ -299,7 +312,7 @@ func (s *Store) Publish(ctx context.Context, bundle []byte, opts PublishOptions)
 		if len(f.Data) > 0 {
 			blob := stored[f.Sha256]
 			if blob == nil {
-				if blob, err = s.putBlob(ctx, f, opts); err != nil {
+				if blob, err = s.reuseOrPut(ctx, f, live[f.Sha256], opts); err != nil {
 					return nil, err
 				}
 				stored[f.Sha256] = blob
@@ -312,6 +325,21 @@ func (s *Store) Publish(ctx context.Context, bundle []byte, opts PublishOptions)
 		return nil, err
 	}
 	return p, nil
+}
+
+// reuseOrPut returns prev, a blob of the live pointer holding f, if the
+// backend still has it, and otherwise stores f anew.
+func (s *Store) reuseOrPut(ctx context.Context, f fst.File, prev *Blob, opts PublishOptions) (*Blob, error) {
+	if prev != nil {
+		ok, err := s.Backend.HasBlob(ctx, prev.Sha256)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return prev, nil
+		}
+	}
+	return s.putBlob(ctx, f, opts)
 }
 
 // putBlob compresses one file and stores it.

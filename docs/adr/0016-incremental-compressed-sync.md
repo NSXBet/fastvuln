@@ -62,9 +62,19 @@ The tar is still what `build-full`, `apply-delta`, `fetch --out` and `publish
 --in` read and write; `fetch` rebuilds it, byte for byte, from the files.
 
 **Publish** splits the tar, and for each file reuses the blob of the live
-pointer when the file's sha256 is the same. Only the other files are
-compressed and uploaded. Each new blob is decoded and compared with the file
-before it is stored. After a delta tick that is two or three small uploads.
+pointer when the file's sha256 is the same and the backend confirms it still
+holds that blob (one HEAD per reused file: `HeadObject` on S3, a blob HEAD on
+a registry). Only the other files are compressed and uploaded. Each new blob
+is decoded and compared with the file before it is stored. After a delta tick
+that is two or three small uploads. A blob that went missing (a lifecycle
+rule, a registry garbage collection) is uploaded again, so a publish heals a
+stream whose pointer names a deleted blob; `publish --force` reuses no blob
+at all. In the CLI, `publish` first downloads the live bundle for the shrink
+check, which fails on the missing blob as every sync does: the publisher
+sees the error and heals the stream with `publish --force` of a current
+bundle (`fetch` cannot rebuild it). On S3 a publisher without `s3:ListBucket` gets 403, not 404,
+for a missing key; it is read as "missing", which only costs an upload that is
+create-only anyway.
 
 **Sync** (`stream.Reader`, `localdb.InstallFiles`, `fst.WriteDir`):
 

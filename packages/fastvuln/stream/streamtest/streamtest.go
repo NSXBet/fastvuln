@@ -6,6 +6,8 @@ package streamtest
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"slices"
@@ -213,6 +215,25 @@ func Run(t *testing.T, newBackend func(t *testing.T) stream.Backend) {
 		}
 		if _, after, err := st.Download(ctx); err != nil || !bytes.Equal(after, b) {
 			t.Fatalf("a blob was overwritten: %v", err)
+		}
+	})
+
+	// Publish asks before it reuses a blob of the live pointer, so the answer
+	// must be a real one: no for a blob never stored, yes once stored.
+	t.Run("has blob", func(t *testing.T) {
+		ctx := context.Background()
+		st := newStore(t)
+		z := []byte("has blob " + t.Name())
+		sum := sha256.Sum256(z)
+		sha := hex.EncodeToString(sum[:])
+		if ok, err := st.Backend.HasBlob(ctx, sha); err != nil || ok {
+			t.Fatalf("before it is stored: %v %v, want false", ok, err)
+		}
+		if err := st.Backend.PutBlob(ctx, sha, z); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := st.Backend.HasBlob(ctx, sha); err != nil || !ok {
+			t.Fatalf("once stored: %v %v, want true", ok, err)
 		}
 	})
 

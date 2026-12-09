@@ -63,6 +63,16 @@ func (f *fakeS3) PutObject(_ context.Context, in *awss3.PutObjectInput, _ ...fun
 	return &awss3.PutObjectOutput{ETag: aws.String(etagOf(body))}, nil
 }
 
+func (f *fakeS3) HeadObject(_ context.Context, in *awss3.HeadObjectInput, _ ...func(*awss3.Options)) (*awss3.HeadObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.objects[aws.ToString(in.Key)]
+	if !ok {
+		return nil, apiErr("NotFound")
+	}
+	return &awss3.HeadObjectOutput{ETag: aws.String(etagOf(b))}, nil
+}
+
 func TestConformance(t *testing.T) {
 	streamtest.Run(t, func(*testing.T) stream.Backend {
 		return &Backend{API: newFakeS3(), Bucket: "b", Prefix: "fastvuln/v3"}
