@@ -19,9 +19,11 @@ path=${INPUT_PATH:-.}
 case $path in -*) path=./$path ;; esac
 
 set -- scan --json --trigger ci
-if [ "${INPUT_STRICT:-true}" = true ]; then
-  set -- "$@" --strict
-fi
+case ${INPUT_STRICT-true} in
+  true) set -- "$@" --strict ;;
+  false) ;;
+  *) printf '::error title=fastvuln::strict must be true or false\n'; exit 1 ;;
+esac
 if [ -n "${INPUT_MAX_AGE:-}" ]; then
   set -- "$@" --max-age "$INPUT_MAX_AGE"
 fi

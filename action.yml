@@ -11,15 +11,13 @@ branding:
 inputs:
   version:
     description: >-
-      The fastvuln release to install, such as v1.2.3. Empty: the release
-      named by the tag the action is used at (NSXBet/fastvuln@v1.2.3). When
-      the action is pinned by commit this must be set.
-    default: ""
+      The fastvuln release to install, such as v1.2.3. Always set this input.
+    required: true
   path:
     description: A directory or a lockfile to scan.
     default: "."
   scan:
-    description: Run the gate (fastvuln scan).
+    description: Run the gate. Set false for setup only, without a verdict.
     default: "true"
   strict:
     description: >-
@@ -75,13 +73,25 @@ outputs:
 runs:
   using: composite
   steps:
+    - if: runner.os == 'Windows'
+      shell: cmd
+      run: |
+        echo ::error title=fastvuln::Windows runners are not supported. Use Linux or macOS.
+        exit /b 1
+
     - id: resolve
       shell: sh
       run: sh "$ACTION_PATH/action/resolve.sh"
       env:
         ACTION_PATH: ${{ github.action_path }}
-        ACTION_REF: ${{ github.action_ref }}
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_SCAN: ${{ inputs.scan }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_MAX_AGE: ${{ inputs.max-age }}
+        INPUT_SHIMS: ${{ inputs.shims }}
+        INPUT_FATAL_SEVERITY: ${{ inputs.fatal-severity }}
+        INPUT_CACHE: ${{ inputs.cache }}
 
     - id: install
       shell: sh
@@ -93,7 +103,7 @@ runs:
     # The key is scoped to this workflow, runner and release, and changes
     # daily. Only a cache written under the same scope is restored.
     - id: cache
-      if: inputs.cache == 'true' && (inputs.scan == 'true' || inputs.shims == 'true')
+      if: inputs.cache == 'true'
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/fastvuln-db
@@ -102,7 +112,6 @@ runs:
           fastvuln-db-v1-${{ github.workflow }}-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-
 
     - id: db
-      if: inputs.scan == 'true' || inputs.shims == 'true'
       shell: sh
       run: sh "$ACTION_PATH/action/prepare-db.sh"
       env:

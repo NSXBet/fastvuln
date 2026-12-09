@@ -53,7 +53,7 @@ jobs:
 
 When the gate exits non-zero the step fails, the job stops, and the install step is skipped.
 
-Pin the action by commit, as you do the others: a tag can be moved, a commit cannot. The action installs the release that matches the tag it is used at (`NSXBet/fastvuln@v1.2.3` installs `v1.2.3`); a commit names no release, so with a commit you set `version`, and the job fails with a message that says so when you do not. The action never installs "the latest release". It runs the `install.sh` of its own checkout, which checks the archive against the `checksums.txt` of the release, and puts the binary on `PATH` for the steps that follow.
+Pin the action by commit, as you do the others: a tag can be moved, a commit cannot. Set `version` explicitly, even when using a tag in `uses`: a branch can have the same name. The action never installs "the latest release". It runs the `install.sh` of its own checkout, which checks the archive against the `checksums.txt` of the release, and puts the binary on `PATH` for the steps that follow.
 
 ### The shims
 
@@ -78,14 +78,18 @@ Put the action after `setup-node` and `setup-python`: each of them adds its own 
 
 | Input | Default | What it does |
 |---|---|---|
-| `version` | the release tag the action is used at | the release to install, such as `v1.2.3`; required when the action is pinned by commit |
+| `version` | required | the release to install, such as `v1.2.3` |
 | `path` | `.` | a directory or a lockfile to scan |
-| `scan` | `true` | run the gate; `false` installs fastvuln, the database and the shims only |
+| `scan` | `true` | run the gate; `false` is setup-only and produces no verdict |
 | `strict` | `true` | pass `--strict` |
 | `max-age` | the CLI default, `2h` | pass `--max-age`; do not raise it to pass |
 | `shims` | `false` | install the shims and put them first on `PATH` |
 | `fatal-severity` | `high` | with `shims`: `critical`, `high`, `medium`, `low` or `none`, the lowest severity of a vulnerability that refuses an install. The scan does not use it: it fails on any finding |
 | `cache` | `true` | keep the database directory in the Actions cache |
+
+Boolean inputs accept only `true` or `false`. With `scan: false`, the action installs fastvuln, syncs the database and optionally installs the shims. It is not a gate, and the job summary records that no verdict was produced.
+
+The action supports Linux and macOS runners.
 
 ### Outputs
 

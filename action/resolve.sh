@@ -1,12 +1,5 @@
 #!/bin/sh
-# Decides which fastvuln release the action installs, and names the day of
-# the cache key.
-#
-# Environment:
-#   INPUT_VERSION  the `version` input; empty to follow the action's own ref
-#   ACTION_REF     github.action_ref: the tag, branch or commit of NSXBet/fastvuln
-#                  that the workflow named in `uses:`
-#   GITHUB_OUTPUT  where the outputs go (version, day)
+# Validate inputs before any other step consumes them.
 set -eu
 
 fail() {
@@ -14,25 +7,44 @@ fail() {
   exit 1
 }
 
-is_release() {
-  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+cr=$(printf '\r')
+lf='
+'
+single_line() {
+  case $2 in
+    *"$cr"* | *"$lf"*) fail "$1 must not contain CR or LF" ;;
+  esac
 }
+single_line version "${INPUT_VERSION:-}"
+single_line path "${INPUT_PATH:-}"
+single_line scan "${INPUT_SCAN:-}"
+single_line strict "${INPUT_STRICT:-}"
+single_line max-age "${INPUT_MAX_AGE:-}"
+single_line shims "${INPUT_SHIMS:-}"
+single_line fatal-severity "${INPUT_FATAL_SEVERITY:-}"
+single_line cache "${INPUT_CACHE:-}"
 
+boolean() {
+  case $2 in
+    true | false) ;;
+    *) fail "$1 must be true or false" ;;
+  esac
+}
+boolean scan "${INPUT_SCAN-true}"
+boolean strict "${INPUT_STRICT-true}"
+boolean shims "${INPUT_SHIMS-false}"
+boolean cache "${INPUT_CACHE-true}"
+
+# github.action_ref does not distinguish branches from tags.
 version=${INPUT_VERSION:-}
-if [ -z "$version" ]; then
-  # Only a release tag names a release. A commit, a branch or a floating tag
-  # such as v1 does not, and "the latest release" would change the binary
-  # under a pinned action.
-  if is_release "${ACTION_REF:-}"; then
-    version=$ACTION_REF
-  fi
-  if [ -z "$version" ]; then
-    fail "the action is pinned to ${ACTION_REF:-a local path}, which is not a release tag, so it cannot tell which release to install: set the version input (for example version: v1.2.3)"
-  fi
-fi
+[ -n "$version" ] || fail "set the version input (for example version: v1.2.3)"
 case $version in v*) ;; *) version=v$version ;; esac
-if ! is_release "$version"; then
-  fail "\"$version\" is not a release tag such as v1.2.3"
+if ! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
+  fail "version must name a release tag such as v1.2.3"
+fi
+
+if [ "${INPUT_SCAN-true}" = false ]; then
+  printf '## fastvuln: setup only\n\nNo verdict was produced (scan: false).\n' >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 fi
 
 printf 'version=%s\n' "$version" >>"${GITHUB_OUTPUT:?}"

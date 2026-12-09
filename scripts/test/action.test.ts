@@ -113,8 +113,8 @@ function release(name: string, binary: string | Uint8Array, opts: { badSum?: boo
 describe("resolve.sh", () => {
   const resolve = (env: Record<string, string>) => run("resolve.sh", env);
 
-  test("follows the tag the action is used at", () => {
-    const r = resolve({ ACTION_REF: "v1.2.3" });
+  test("an explicit release is required even for a tag-shaped ref", () => {
+    const r = resolve({ ACTION_REF: "v1.2.3", INPUT_VERSION: "v1.2.3" });
     expect(r.code).toBe(0);
     expect(outputs(r).version).toBe("v1.2.3");
     expect(outputs(r).day).toMatch(/^\d{4}-\d{2}-\d{2}$/);
@@ -126,12 +126,44 @@ describe("resolve.sh", () => {
   });
 
   test("a commit, a branch or a floating tag is not a release: it asks for the version", () => {
-    for (const ref of ["0123456789abcdef0123456789abcdef01234567", "main", "v1", ""]) {
+    for (const ref of ["0123456789abcdef0123456789abcdef01234567", "main", "v1", "v1.2.3", ""]) {
       const r = resolve({ ACTION_REF: ref });
       expect(r.code, ref).toBe(1);
       expect(r.stdout, ref).toContain("set the version input");
       expect(r.files.output, ref).toBe("");
     }
+  });
+
+  test("rejects line breaks in all inputs before emitting any value", () => {
+    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_STRICT", "INPUT_MAX_AGE",
+      "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE"]) {
+      for (const newline of ["\r", "\n"]) {
+        const r = resolve({ INPUT_VERSION: "v1.2.3", [name]: `v1.2.3${newline}injected=true` });
+        expect(r.code, name).toBe(1);
+        expect(r.stdout, name).toContain("must not contain CR or LF");
+        expect(r.stdout, name).not.toContain("injected");
+        expect(r.files.output, name).toBe("");
+      }
+    }
+  });
+
+  test("all four booleans require the exact strings true or false", () => {
+    for (const name of ["INPUT_SCAN", "INPUT_STRICT", "INPUT_SHIMS", "INPUT_CACHE"]) {
+      for (const invalid of ["", "True", "FALSE", "yes", " true"]) {
+        const r = resolve({ INPUT_VERSION: "v1.2.3", [name]: invalid });
+        expect(r.code, name).toBe(1);
+        expect(r.stdout, name).toContain("must be true or false");
+        expect(r.files.output, name).toBe("");
+      }
+    }
+  });
+
+  test("setup-only writes a summary without scan outputs", () => {
+    const r = resolve({ INPUT_VERSION: "v1.2.3", INPUT_SCAN: "false" });
+    expect(r.code).toBe(0);
+    expect(r.files.summary).toContain("No verdict was produced");
+    expect(outputs(r).report).toBeUndefined();
+    expect(outputs(r)["exit-code"]).toBeUndefined();
   });
 
   test("refuses a version that is not a release tag", () => {
@@ -257,6 +289,12 @@ describe("gate.sh", () => {
     expect(r.files.log).toBe("scan --json --trigger ci --max-age 1h services/api\n");
   });
 
+  test("an invalid strict value does not call the CLI", () => {
+    const r = run("gate.sh", { INPUT_STRICT: "False" }, bin);
+    expect(r.code).toBe(1);
+    expect(r.files.log).toBe("");
+  });
+
   test("a path that looks like a flag is not one", () => {
     const r = run("gate.sh", { FAKE_REPORT: reportFile("c3.json", FINDINGS), FAKE_EXIT: "1", INPUT_PATH: "--version" }, bin);
     expect(r.files.log).toContain("--strict ./--version\n");
@@ -336,6 +374,14 @@ describe("shims.sh", () => {
 describe("action.yml", () => {
   const text = readFileSync(join(root, "action.yml"), "utf8");
 
+  test("Windows gets a native preflight before any POSIX script", () => {
+    expect(text.indexOf("if: runner.os == 'Windows'")).toBeGreaterThan(0);
+    expect(text.indexOf("shell: cmd")).toBeGreaterThan(0);
+    expect(text.indexOf("shell: cmd")).toBeLessThan(text.indexOf("shell: sh"));
+    expect(text).toContain("Windows runners are not supported");
+    expect(text).toContain("exit /b 1");
+  });
+
   test("every output reads a step that exists", () => {
     const ids = new Set([...text.matchAll(/^\s+- id: (\S+)/gm)].map((m) => m[1]));
     for (const m of text.matchAll(/\$\{\{ steps\.([\w-]+)\.outputs\./g)) expect(ids.has(m[1]), m[1]).toBe(true);
@@ -346,7 +392,7 @@ describe("action.yml", () => {
   });
 
   test("every input a script reads is passed to it", () => {
-    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_FATAL_SEVERITY", "ACTION_REF"]) {
+    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE"]) {
       expect(text, name).toContain(`${name}: \${{`);
     }
   });
