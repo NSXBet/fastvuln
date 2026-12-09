@@ -68,7 +68,7 @@ func standaloneYarn(dir, bin, home string) (string, error) {
 }
 
 // The outermost marked ancestor covers all the enclosing projects.
-// Only Yarn project markers count at the home directory.
+// At home, only a manifest or lockfile marks a project.
 func yarnLauncherRoot(dir, home string) string {
 	var project string
 	for _, base := range ancestors(dir) {
@@ -80,6 +80,9 @@ func yarnLauncherRoot(dir, home string) string {
 			continue
 		}
 		for _, marker := range []string{"package.json", ".yarnrc.yml", "yarn.lock"} {
+			if base == home && marker == ".yarnrc.yml" {
+				continue // The home RC is global, not a project marker.
+			}
 			if _, err := os.Stat(filepath.Join(base, marker)); !errors.Is(err, os.ErrNotExist) {
 				project = base
 				break
