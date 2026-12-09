@@ -52,31 +52,31 @@ func TestPinBinKeepsTheHomebrewLink(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	real := filepath.Join(dir, "Cellar", "fastvuln", "1.2.3", "bin", "fastvuln")
+	cellar := filepath.Join(dir, "Cellar", "fastvuln", "1.2.3", "bin", "fastvuln")
 	link := filepath.Join(dir, "bin", "fastvuln")
-	for _, d := range []string{filepath.Dir(real), filepath.Dir(link)} {
+	for _, d := range []string{filepath.Dir(cellar), filepath.Dir(link)} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(real, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(cellar, []byte("binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(cellar, link); err != nil {
 		t.Fatal(err)
 	}
 	var stderr bytes.Buffer
 	// macOS: started by the link.
-	if got, err := pinBin(link, real, dir, noLookPath, &stderr); err != nil || got != link {
+	if got, err := pinBin(link, cellar, dir, noLookPath, &stderr); err != nil || got != link {
 		t.Fatalf("started by the link: %s %v", got, err)
 	}
 	// Linux: the executable is already resolved; PATH has the link.
 	onPath := func(string) (string, error) { return link, nil }
-	if got, err := pinBin(real, real, dir, onPath, &stderr); err != nil || got != link {
+	if got, err := pinBin(cellar, cellar, dir, onPath, &stderr); err != nil || got != link {
 		t.Fatalf("link on PATH: %s %v", got, err)
 	}
 	// No link anywhere: the versioned path, with a warning.
-	if got, err := pinBin(real, real, dir, noLookPath, &stderr); err != nil || got != real {
+	if got, err := pinBin(cellar, cellar, dir, noLookPath, &stderr); err != nil || got != cellar {
 		t.Fatalf("no link: %s %v", got, err)
 	}
 	if !strings.Contains(stderr.String(), "brew upgrade") {
