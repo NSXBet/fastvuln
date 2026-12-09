@@ -153,6 +153,42 @@ Everything lands in `dist/` (git-ignored): archives, `checksums.txt`, the
 generated cask under `dist/homebrew/Casks/`, and the npm directories. Keep the
 version in the commands equal to `GORELEASER_VERSION` in the workflow.
 
+## Publishing the documentation site
+
+The site in `apps/docs-web` is published with GitHub Pages by the workflow
+`pages.yml`, which only runs by hand (Actions, pages, Run workflow) until
+the owner adds a `push` trigger. Pages must first be enabled once:
+Settings, Pages, Source "GitHub Actions". Nothing else is needed for the
+workflow to deploy.
+
+The site lives at one of two addresses, and each needs one setting, a
+repository variable (Settings, Secrets and variables, Actions, Variables):
+
+| Address | Variable | Notes |
+| --- | --- | --- |
+| `https://nsxbet.github.io/fastvuln/` | none (`DOCS_BASE` defaults to `/fastvuln/`) | the project address |
+| a custom domain, for example `https://docs.example.com/` | `DOCS_BASE` = `/` and `DOCS_DOMAIN` = the domain | the site lives at the root |
+
+For a custom domain, also:
+
+1. Create a DNS `CNAME` record from the domain to `nsxbet.github.io`.
+2. Enter the domain in Settings, Pages, Custom domain, and turn on
+   "Enforce HTTPS" once the certificate is issued.
+3. Verify the domain at the organisation level (organisation Settings,
+   Pages, Add a domain), so nobody else can claim it.
+
+The site serves `install.sh`, copied from the root of the repository at
+build time, so `curl -fsSL https://<site>/install.sh | sh` works. The docs
+still show the `raw.githubusercontent.com` URL.
+
+A Pages site is public, even when the repository is private (unless the
+organisation is on GitHub Enterprise Cloud and limits the visibility of
+the site). Publish only what may be read by anyone.
+
+Try a base locally: `mise run docs-preview` builds under `/fastvuln/` and
+serves it at `http://localhost:4321/fastvuln/`; `DOCS_BASE=/ mise run
+docs-preview` serves it at the root.
+
 ## Not done yet
 
 - The macOS binaries are **not signed or notarized**. The cask removes the
