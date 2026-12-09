@@ -94,8 +94,10 @@ export async function build(out = dist): Promise<string[]> {
   const faces = FONTS.map(([pkg, family, weight]) => {
     const file = `${pkg}-latin-${weight}-normal.woff2`;
     copyFileSync(Bun.resolveSync(`@fontsource/${pkg}/files/${file}`, root), join(out, "fonts", file));
-    return `@font-face{font-family:"${family}";font-style:normal;font-display:swap;font-weight:${weight};src:url(fonts/${file}) format("woff2")}`;
+    return `@font-face{font-family:"${family}";font-style:normal;font-display:block;font-weight:${weight};src:url(fonts/${file}) format("woff2")}`;
   });
+  // Preloaded from every page, so the text is drawn once, in its own font.
+  const fonts = FONTS.map(([pkg, , weight]) => `fonts/${pkg}-latin-${weight}-normal.woff2`);
   writeFileSync(join(out, "site.css"), faces.join("") + readFileSync(join(out, "site.css"), "utf8"));
 
   const docs = loadDocs();
@@ -113,10 +115,11 @@ export async function build(out = dist): Promise<string[]> {
       current: "index.html",
       body: landing,
       index,
+      fonts,
     }),
   );
   for (const d of docs) {
-    write(`${d.slug}.html`, page({ title: d.title, description: d.description, current: `${d.slug}.html`, body: docsBody(d, docs, d.html), index }));
+    write(`${d.slug}.html`, page({ title: d.title, description: d.description, current: `${d.slug}.html`, body: docsBody(d, docs, d.html), index, fonts }));
   }
   writeFileSync(join(out, "favicon.svg"), readFileSync(join(root, "src/favicon.svg")));
   return written;

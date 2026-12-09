@@ -78,7 +78,7 @@ function footer(): string {
 </footer>`;
 }
 
-export function page(opts: { title: string; description: string; current: string; body: string; index: string }): string {
+export function page(opts: { title: string; description: string; current: string; body: string; index: string; fonts?: string[] }): string {
   const title = opts.current === "index.html" ? opts.title : `${opts.title} · fastvuln`;
   return `<!doctype html>
 <html lang="en">
@@ -90,6 +90,7 @@ export function page(opts: { title: string; description: string; current: string
 <title>${esc(title)}</title>
 <meta name="description" content="${esc(opts.description)}">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+${(opts.fonts ?? []).map((f) => `<link rel="preload" href="${f}" as="font" type="font/woff2" crossorigin>`).join("\n")}
 <link rel="stylesheet" href="site.css">
 <script src="client.js" defer></script>
 </head>
