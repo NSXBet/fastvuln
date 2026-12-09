@@ -1,0 +1,172 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"testing"
+
+	"github.com/NSXBet/fastvuln/packages/fastvuln"
+)
+
+func writeRunnerFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestNpmRunnerChecksInstalledRequiredEdges(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("npm .bin symlink fixture")
+	}
+	for _, variant := range []string{"missing required", "unlocked required", "locked hoisted", "unlocked nested", "missing optional"} {
+		t.Run(variant, func(t *testing.T) {
+			root := t.TempDir()
+			app := filepath.Join(root, "node_modules", "demo")
+			key := "dependencies"
+			if variant == "missing optional" {
+				key = "optionalDependencies"
+			}
+			writeRunnerFile(t, filepath.Join(app, "package.json"), fmt.Sprintf(`{"name":"demo","version":"1.0.0","bin":{"demo":"cli.js"},"%s":{"dep":"1.0.0"}}`, key))
+			writeRunnerFile(t, filepath.Join(app, "cli.js"), "// harmless test fixture")
+			bin := filepath.Join(root, "node_modules", ".bin")
+			if err := os.MkdirAll(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../demo/cli.js", filepath.Join(bin, "demo")); err != nil {
+				t.Fatal(err)
+			}
+			lock := map[string]npmRunPackage{"node_modules/demo": {Version: "1.0.0"}}
+			switch variant {
+			case "unlocked required", "locked hoisted", "unlocked nested":
+				writeRunnerFile(t, filepath.Join(root, "node_modules", "dep", "package.json"), `{"name":"dep","version":"1.0.0"}`)
+			}
+			if variant == "locked hoisted" || variant == "unlocked nested" {
+				lock["node_modules/dep"] = npmRunPackage{Version: "1.0.0"}
+			}
+			if variant == "unlocked nested" {
+				writeRunnerFile(t, filepath.Join(app, "node_modules", "dep", "package.json"), `{"name":"dep","version":"1.0.0"}`)
+			}
+			input := npmRunnerArgs{specs: []string{"demo@1.0.0"}}
+			tree, err := npmRunnerInstalled(root, input, lock, true)
+			if variant == "locked hoisted" || variant == "missing optional" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				dep := fastvuln.Query{Ecosystem: "npm", Name: "dep", Version: "1.0.0"}
+				if slices.Contains(tree.queries, dep) != (variant == "locked hoisted") {
+					t.Fatalf("checked closure = %+v", tree.queries)
+				}
+			} else if err == nil {
+				t.Fatal("unverified required dependency was accepted")
+			}
+		})
+	}
+}
+
+func uvTestInstalledTool(t *testing.T, root, contents string) (dist, bin string) {
+	t.Helper()
+	dist = filepath.Join(root, "lib", "python3.14", "site-packages", "demo-1.0.0.dist-info")
+	bin = filepath.Join(root, "bin", "demo")
+	writeRunnerFile(t, filepath.Join(dist, "METADATA"), "Name: demo\nVersion: 1.0.0\n\n")
+	writeRunnerFile(t, filepath.Join(dist, "entry_points.txt"), "[console_scripts]\ndemo = demo:main\n")
+	writeRunnerFile(t, bin, contents)
+	return dist, bin
+}
+
+func uvTestLauncherRecord(path, contents string) string {
+	digest := sha256.Sum256([]byte(contents))
+	return fmt.Sprintf("%s,sha256=%s,%d\n", path, base64.RawURLEncoding.EncodeToString(digest[:]), len(contents))
+}
+
+func TestUvRunnerVerifiesLauncherRecord(t *testing.T) {
+	const contents = "# fixture launcher\n"
+	for _, variant := range []string{"verified", "missing record", "different path", "modified launcher", "duplicate row"} {
+		t.Run(variant, func(t *testing.T) {
+			root := t.TempDir()
+			dist, _ := uvTestInstalledTool(t, root, contents)
+			record := uvTestLauncherRecord("../../../bin/demo", contents)
+			switch variant {
+			case "different path":
+				record = uvTestLauncherRecord("../../../bin/other", contents)
+			case "modified launcher":
+				record = uvTestLauncherRecord("../../../bin/demo", "# another launcher\n")
+			case "duplicate row":
+				record += record
+			}
+			if variant != "missing record" {
+				writeRunnerFile(t, filepath.Join(dist, "RECORD"), record)
+			}
+			tree, err := uvRunnerTree(root, uvRunnerArgs{bin: "demo"}, nil)
+			if variant == "verified" {
+				if err != nil || tree.bin == "" {
+					t.Fatalf("verified launcher refused: %+v, %v", tree, err)
+				}
+			} else if err == nil {
+				t.Fatalf("unverified launcher accepted: %+v", tree)
+			}
+		})
+	}
+}
+
+func TestUvRunnerDoesNotGuessEphemeralCacheIdentity(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uv shell and symlink fixture")
+	}
+	root := t.TempDir()
+	cache := filepath.Join(root, "cache")
+	venv := filepath.Join(cache, "environments-v2", "interpreter-key", "other-request")
+	dist, _ := uvTestInstalledTool(t, venv, "# fixture launcher\n")
+	writeRunnerFile(t, filepath.Join(dist, "RECORD"), uvTestLauncherRecord("../../../bin/demo", "# fixture launcher\n"))
+	python := filepath.Join(root, "python")
+	writeRunnerFile(t, python, "not executed")
+	if err := os.Symlink(python, filepath.Join(venv, "bin", "python")); err != nil {
+		t.Fatal(err)
+	}
+	writeRunnerFile(t, filepath.Join(venv, "pyvenv.cfg"), "include-system-site-packages = false\n")
+	uv := filepath.Join(root, "uv")
+	writeRunnerFile(t, uv, "#!/bin/sh\ncase \" $* \" in\n *' tool dir '*) printf '%s\\n' \"$TEST_UV_TOOLS\" ;;\n *' cache dir '*) printf '%s\\n' \"$TEST_UV_CACHE\" ;;\n *) exit 2 ;;\nesac\n")
+	env := []string{"TEST_UV_CACHE=" + cache, "TEST_UV_TOOLS=" + filepath.Join(root, "tools")}
+	tree, err := uvExistingRunner(context.Background(), uv, uvRunnerArgs{bin: "demo", specs: []string{"demo==1.0.0"}}, python, env)
+	if err != nil || tree.bin != "" {
+		t.Fatalf("want fresh resolution, got %+v, %v", tree, err)
+	}
+}
+
+func TestUvRunnerIgnoresOnlyNonResolvingSettings(t *testing.T) {
+	for _, tc := range []struct {
+		file, body string
+		allowed    bool
+	}{
+		{"pyproject.toml", "[tool.uv]\nconcurrent-downloads = 2\npackage = false\n", true},
+		{"uv.toml", "concurrent-installs = 3\nno-progress = true\n", true},
+		{"user", "color = 'never'\n", true},
+		{"pyproject.toml", "[tool.uv]\nindex-url = 'http://127.0.0.1:1/simple'\n", false},
+		{"pyproject.toml", "[tool.uv.sources]\ndemo = { path = '../demo' }\n", false},
+		{"uv.toml", "find-links = ['../wheels']\n", false},
+		{"user", "override-dependencies = ['demo==1']\n", false},
+	} {
+		t.Run(tc.file+" "+tc.body, func(t *testing.T) {
+			root, config := t.TempDir(), t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", config)
+			file := filepath.Join(root, tc.file)
+			if tc.file == "user" {
+				file = filepath.Join(config, "uv", "uv.toml")
+			}
+			writeRunnerFile(t, file, tc.body)
+			_, err := uvRunnerIndexes(root, uvRunnerArgs{}, []string{"UV_DEFAULT_INDEX=http://127.0.0.1:1/simple"})
+			if (err == nil) != tc.allowed {
+				t.Fatalf("allowed=%t, got %v", tc.allowed, err)
+			}
+		})
+	}
+}

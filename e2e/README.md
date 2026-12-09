@@ -182,7 +182,10 @@ installed interpreters, and a second loopback origin that must never
 receive a connection for a refused source.
 
 Set `E2E_RUNCHECK_PYTHON_313` or `E2E_RUNCHECK_PYTHON_314` to an installed
-interpreter when it is not on PATH. The fixture never installs Python.
+interpreter when it is not on PATH. If either interpreter is unavailable
+or cannot start, the marker probe warns and skips it. With `E2E_REQUIRE=1`
+the probe fails instead. CI supplies and requires both interpreters.
+The fixture never installs Python.
 
 To collect paired wall-clock measurements against the same loopback
 fixtures, run:
@@ -194,6 +197,8 @@ E2E_ONLY=npx,uvx E2E_RUNCHECK_BENCH=1 bun e2e/run.ts
 The harness alternates checked-first and hook-off-first over 30 pairs per
 manager and cache condition. It disables database sync and the install
 proxy, creates separate cold state per sample and seeds warm state
-outside timing. The benchmark binaries do not make network requests.
-The request and artifact counts therefore measure preview, staging
-and native package-manager traffic, not package code at execution.
+outside timing. The output records tool versions. Total request and
+artifact counters list checked then hook-off traffic. The phase counters
+list requests and artifact responses during preview, staging, execution
+and native handoff. The E2E binary marks the phase boundaries. The
+fixture executables do not make network requests.

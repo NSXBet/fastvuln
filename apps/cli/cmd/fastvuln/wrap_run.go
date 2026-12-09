@@ -25,6 +25,8 @@ type runnerCommand struct {
 	args, env []string
 }
 
+var runnerBenchmarkPhase func(string) // only set by the E2E build
+
 func (r *checkedRunner) close() {
 	if r.dir != "" {
 		_ = os.RemoveAll(r.dir)
@@ -35,10 +37,16 @@ func (r *checkedRunner) run(ctx context.Context, env []string, stdin io.Reader, 
 	if env == nil {
 		env = packageManagerEnv()
 	}
+	if runnerBenchmarkPhase != nil {
+		runnerBenchmarkPhase("staging")
+	}
 	cmd, err := r.launch(ctx, env)
 	if err != nil {
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 		return fastvuln.ExitNoAnswer, nil
+	}
+	if runnerBenchmarkPhase != nil {
+		runnerBenchmarkPhase("execution")
 	}
 	return runTool(ctx, cmd.path, cmd.path, cmd.args, cmd.env, stdin, stdout, stderr)
 }

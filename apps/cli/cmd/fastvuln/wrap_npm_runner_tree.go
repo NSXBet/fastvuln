@@ -18,6 +18,7 @@ type npmRunPackage struct {
 	Link, InBundle, HasInstallScript, Optional           bool
 	Bin                                                  json.RawMessage
 	Dependencies, OptionalDependencies, PeerDependencies map[string]string
+	PeerDependenciesMeta                                 map[string]struct{ Optional bool }
 }
 
 type npmRunTree struct {
@@ -183,25 +184,15 @@ func npmRunnerInstalled(root string, input npmRunnerArgs, lock map[string]npmRun
 		name, _, _ := npmRunnerSpec(spec)
 		selected[name] = true
 	}
-	if !input.implicit && input.bin != "" || requireRequested {
-		lock = npmRunnerClosure(lock, selected)
+	installed, err := npmRunnerInstalledClosure(root, lock, selected, !input.implicit && input.bin != "" || requireRequested)
+	if err != nil {
+		return result, err
 	}
 	binDir := filepath.Join(root, "node_modules", ".bin")
 	bin := input.bin
-	for key, record := range lock {
+	for key, p := range installed {
 		name := npmTreeName(key)
-		dir := filepath.Join(root, filepath.FromSlash(key))
-		p, err := npmReadManifest(dir)
-		if errors.Is(err, os.ErrNotExist) && (record.Optional || !requireRequested && !selected[name]) {
-			continue
-		}
-		if err != nil || p.Name != name || p.Version != record.Version {
-			return result, runnerRefusal("the installed npm runner tree differs from its lock")
-		}
-		if _, err := runnerLocalPath(root, dir); err != nil {
-			return result, err
-		}
-		result.packages = append(result.packages, record)
+		result.packages = append(result.packages, lock[key])
 		result.queries = append(result.queries, fastvuln.Query{Ecosystem: "npm", Name: name, Version: p.Version})
 		bins, err := npmManifestBins(p)
 		if err != nil {
@@ -224,12 +215,8 @@ func npmRunnerInstalled(root string, input npmRunnerArgs, lock map[string]npmRun
 		return result, runnerRefusal("npm executable is not linked to a checked package")
 	}
 	matches := 0
-	for key := range lock {
+	for key, p := range installed {
 		dir := filepath.Join(root, filepath.FromSlash(key))
-		p, err := npmReadManifest(dir)
-		if err != nil {
-			continue
-		}
 		bins, err := npmManifestBins(p)
 		if err != nil {
 			return result, err
@@ -253,47 +240,96 @@ func npmRunnerInstalled(root string, input npmRunnerArgs, lock map[string]npmRun
 	return result, nil
 }
 
-func npmRunnerClosure(lock map[string]npmRunPackage, roots map[string]bool) map[string]npmRunPackage {
+func npmRunnerInstalledClosure(root string, lock map[string]npmRunPackage, roots map[string]bool, restrict bool) (map[string]npmRunPackage, error) {
 	out := make(map[string]npmRunPackage)
-	var visit func(key string)
-	visit = func(key string) {
+	var visit func(string) error
+	visit = func(key string) error {
 		if _, visited := out[key]; visited {
-			return
+			return nil
 		}
-		p, ok := lock[key]
-		if !ok {
-			return
+		record, ok := lock[key]
+		if !ok || npmTreeName(key) == "" {
+			return runnerRefusal("an installed npm runner dependency is missing from the lock")
+		}
+		dir := filepath.Join(root, filepath.FromSlash(key))
+		p, err := npmReadManifest(dir)
+		if err != nil || p.Name != npmTreeName(key) || p.Version != record.Version {
+			return runnerRefusal("the installed npm runner tree differs from its lock")
+		}
+		if resolved, err := runnerLocalPath(root, dir); err != nil {
+			return err
+		} else if base, err := filepath.EvalSymlinks(root); err != nil || resolved != filepath.Join(base, filepath.FromSlash(key)) {
+			return runnerRefusal("cannot verify an npm runner package reached through a link")
 		}
 		out[key] = p
-		for _, deps := range []map[string]string{p.Dependencies, p.OptionalDependencies, p.PeerDependencies} {
-			for name := range deps {
-				base := key
-				for {
-					candidate := "node_modules/" + name
-					if base != "" {
-						candidate = base + "/" + candidate
+		for i, deps := range []map[string]string{p.Dependencies, p.OptionalDependencies, p.PeerDependencies} {
+			for name, spec := range deps {
+				if i == 0 {
+					if _, overridden := p.OptionalDependencies[name]; overridden {
+						continue
 					}
-					if _, ok := lock[candidate]; ok {
-						visit(candidate)
-						break
+				}
+				if _, _, err := npmRunnerSpec(name + "@" + spec); err != nil {
+					return err
+				}
+				key, err := npmRunnerInstalledMatch(root, key, name)
+				if err != nil {
+					return err
+				}
+				if key == "" {
+					if i == 1 || i == 2 && p.PeerDependenciesMeta[name].Optional {
+						continue
 					}
-					i := strings.LastIndex(base, "/node_modules/")
-					if i < 0 {
-						if base == "" {
-							break
-						}
-						base = ""
-					} else {
-						base = base[:i]
-					}
+					return runnerRefusal(fmt.Sprintf("cannot resolve required npm runner dependency %s from %s", name, p.Name))
+				}
+				if err := visit(key); err != nil {
+					return err
 				}
 			}
 		}
+		return nil
 	}
-	for name := range roots {
-		visit("node_modules/" + name)
+	if restrict {
+		for name := range roots {
+			if err := visit("node_modules/" + name); err != nil {
+				return nil, err
+			}
+		}
+	} else {
+		for key := range lock {
+			path := filepath.Join(root, filepath.FromSlash(key))
+			if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err := visit(key); err != nil {
+				return nil, err
+			}
+		}
 	}
-	return out
+	return out, nil
+}
+
+// Follow the installed search path, not the lockfile's preferred edge.
+// An unlocked nested candidate can shadow a locked hoisted package.
+func npmRunnerInstalledMatch(root, owner, name string) (string, error) {
+	for base := filepath.FromSlash(owner); ; base = filepath.Dir(base) {
+		if filepath.Base(base) != "node_modules" {
+			key := filepath.Join(base, "node_modules", name)
+			for _, suffix := range []string{"", ".js", ".json", ".node"} {
+				info, err := os.Lstat(filepath.Join(root, key+suffix))
+				if errors.Is(err, os.ErrNotExist) {
+					continue
+				}
+				if err != nil || !info.IsDir() {
+					return "", runnerRefusal("cannot verify the installed npm runner dependency " + name)
+				}
+				return filepath.ToSlash(key), nil
+			}
+		}
+		if base == "." {
+			return "", nil
+		}
+	}
 }
 
 func npmManifestBins(p npmRunPackage) (map[string]string, error) {

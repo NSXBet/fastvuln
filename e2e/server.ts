@@ -40,6 +40,7 @@ export const RUNNER_GIT = "fv-runner-git";
 export const RUNNER_MARKER = "fv-runner-marker";
 export const RUNNER_LIFECYCLE = "FV_E2E_RUNNER_LIFECYCLE";
 export const RUNNER_UPGRADE = "fv-runner-upgrade";
+export const RUNNER_PROJECT_TOOL = "fv-runner-project-tool";
 export const RUNNER_NPM_ROLLOVER = "fv-runner-npm-rollover";
 export const RUNNER_TRANSITIVE = "fv-runner-transitive";
 const RUNNER_TRANSITIVE_DEP = "fv-runner-transitive-dep";
@@ -94,11 +95,11 @@ if (marker) require("node:fs").appendFileSync(marker, "install\n");
   ]);
 }
 
-export function wheel(name: string, version = VERSION, dependencies: string[] = []): { file: string; data: Uint8Array } {
+export function wheel(name: string, version = VERSION, dependencies: string[] = [], main = '    print("ran " + NAME)\n'): { file: string; data: Uint8Array } {
   const mod = name.replaceAll("-", "_");
   const info = `${mod}-${version}.dist-info`;
   const files: Record<string, string> = {
-    [`${mod}/__init__.py`]: `NAME = ${JSON.stringify(name)}\n\n\ndef main():\n    print("ran " + NAME)\n`,
+    [`${mod}/__init__.py`]: `NAME = ${JSON.stringify(name)}\n\n\ndef main():\n${main}`,
     [`${info}/METADATA`]: `Metadata-Version: 2.1\nName: ${name}\nVersion: ${version}\n` +
       dependencies.map((dep) => `Requires-Dist: ${dep}\n`).join(""),
     [`${info}/WHEEL`]: "Wheel-Version: 1.0\nGenerator: fastvuln-e2e\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
@@ -227,6 +228,7 @@ export type Server = {
   // Package files actually handed out by the fixture registry.
   served: () => string[];
   requests: () => number;
+  observeRequests: (observer?: () => ((artifact: boolean) => void)) => void;
   runnerGit: (url: string) => void;
   runnerTransitiveUpgrade: () => void;
   redirects: () => number;
@@ -269,6 +271,8 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   }
   const distributions = new Map<string, { file: string; data: Uint8Array }>(Object.values(PACKAGES).map((n) => [n, wheel(n)]));
   distributions.set(RUNNER_MARKER, wheel(RUNNER_MARKER, VERSION, [`${PACKAGES.evil}==${VERSION}; python_version < '3.14'`]));
+  distributions.set(RUNNER_PROJECT_TOOL, wheel(RUNNER_PROJECT_TOOL, VERSION, [],
+    '    from fv_clean import NAME as overlay\n    print(f"ran {NAME} with {overlay}")\n'));
   const runnerUpgrade = [wheel(RUNNER_UPGRADE), wheel(RUNNER_UPGRADE, "2.0.0", [`${PACKAGES.evil}==${VERSION}`])];
   const transitive = { [RUNNER_TRANSITIVE_DEP]: "*" };
   npm.set(RUNNER_TRANSITIVE, new Map([[VERSION, {
@@ -321,6 +325,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   let feedRequests = 0;
   const served: string[] = [];
   let requests = 0;
+  let observeRequest: (() => ((artifact: boolean) => void)) | undefined;
   let redirects = 0;
   let redirectMetadata = false;
 
@@ -330,6 +335,8 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     tls: tls ? { cert: Bun.file(tls.cert), key: Bun.file(tls.key) } : undefined,
     async fetch(req) {
       requests++;
+      const observed = observeRequest?.();
+      observed?.(false);
       const url = new URL(req.url);
       const path = decodeURIComponent(url.pathname)
         .replace(/^\/redirected\//, "/")
@@ -416,7 +423,10 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       }
       if ((m = match(/^\/npm\/((?:@[^/]+\/)?[^/]+)\/-\/(.+)-(\d+\.\d+\.\d+)\.tgz$/))) {
         const v = npm.get(m[1])?.get(m[3]);
-        if (v) served.push(path.split("/").pop()!);
+        if (v) {
+          served.push(path.split("/").pop()!);
+          observed?.(true);
+        }
         return v ? new Response(v.tarball) : new Response("not found", { status: 404 });
       }
       if ((m = match(/^\/npm\/((?:@[^/]+\/)?[^/]+)\/?$/))) {
@@ -458,6 +468,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
         const f = files.get(m[1]) ?? runnerUpgrade.find((w) => w.file === m![1])?.data;
         if (!f) return new Response("not found", { status: 404 });
         served.push(m[1]);
+        observed?.(true);
         // As files.pythonhosted.org answers: pip keeps a file in its cache
         // only when the response says it may.
         return new Response(f, { headers: { "Cache-Control": "max-age=365000000, immutable, public" } });
@@ -474,6 +485,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     sourceRequests: () => ({ ...sourceRequests }),
     served: () => [...served],
     requests: () => requests,
+    observeRequests: (observer) => { observeRequest = observer; },
     runnerGit: (url) => {
       const deps = { "fv-runner-source": url };
       npm.set(RUNNER_GIT, new Map([[VERSION, {

@@ -20,7 +20,7 @@ type uvRunnerArgs struct {
 	specs, args, globals, resolver                []string
 	bin, python                                   string
 	overlay, noProject, noSync, refresh, isolated bool
-	allowSource, noBuild                          bool
+	allowSource, noBuild, noConfig                bool
 }
 
 func pairedUv(bin string) string {
@@ -108,7 +108,9 @@ func parseUvRunner(global, args []string, overlay bool) (uvRunnerArgs, error) {
 					p.globals = append(p.globals, a)
 				case "--no-build":
 					p.noBuild = true
-				case "--no-config", "--no-python-downloads":
+				case "--no-config":
+					p.noConfig = true
+				case "--no-python-downloads":
 					// Applied unconditionally by the preview/replay.
 				default:
 					p.resolver = append(p.resolver, a)
@@ -366,9 +368,11 @@ func planUvRunner(uv string, globals, args []string, overlay bool) (*installPlan
 				return runnerCommand{}, err
 			}
 			tree, err := uvRunnerTree(venv, p, packages)
-			if err != nil {
+			baseLauncher := project != "" && errors.Is(err, errUvRunnerNoLauncher)
+			if err != nil && !baseLauncher {
 				return runnerCommand{}, err
 			}
+			bin, args := tree.bin, p.args
 			if project != "" {
 				baseVenv, err := uvRunnerSyncBase(ctx, uv, p, project, interpreter, env, indexes, base)
 				if err != nil {
@@ -377,8 +381,19 @@ func planUvRunner(uv string, globals, args []string, overlay bool) (*installPlan
 				if err := uvRunnerLayerBase(venv, baseVenv); err != nil {
 					return runnerCommand{}, err
 				}
+				if baseLauncher {
+					baseTree, err := uvRunnerTree(baseVenv, p, nil)
+					if err != nil {
+						return runnerCommand{}, err
+					}
+					// Executing the base script directly would use its base
+					// shebang. Run the verified script on the overlay Python.
+					bin = filepath.Join(venv, "bin", "python")
+					args = append([]string{baseTree.bin}, args...)
+				}
+				env = runnerPath(env, filepath.Join(baseVenv, "bin"))
 			}
-			return uvRunnerLaunch(tree.bin, venv, p.args)(ctx, env)
+			return uvRunnerLaunch(bin, venv, args)(ctx, env)
 		}
 		return append(base, queries...), nil
 	}
@@ -417,16 +432,9 @@ func uvRunnerIndexes(cwd string, p uvRunnerArgs, env []string) ([]string, error)
 			return nil, runnerRefusal("cannot verify uv runner input supplied by " + key)
 		}
 	}
-	if !on(e.Get("UV_NO_CONFIG")) {
-		configDir, _ := os.UserConfigDir()
-		if findUp(cwd, "uv.toml") != "" || exists(filepath.Join(configDir, "uv", "uv.toml")) || exists("/etc/uv/uv.toml") {
-			return nil, runnerRefusal("cannot verify uv runner indexes from config files; pass them explicitly with UV_NO_CONFIG=1")
-		}
-		if project := findUp(cwd, "pyproject.toml"); project != "" {
-			var config struct{ Tool struct{ Uv map[string]any } }
-			if _, err := toml.DecodeFile(filepath.Join(project, "pyproject.toml"), &config); err != nil || len(config.Tool.Uv) != 0 {
-				return nil, runnerRefusal("cannot verify uv runner settings from pyproject.toml")
-			}
+	if !p.noConfig && !on(e.Get("UV_NO_CONFIG")) {
+		if err := checkUvRunnerConfig(cwd, p.overlay); err != nil {
+			return nil, err
 		}
 	}
 	def := e.Get("UV_DEFAULT_INDEX")
@@ -457,10 +465,57 @@ func uvRunnerIndexes(cwd string, p uvRunnerArgs, env []string) ([]string, error)
 	return indexes, nil
 }
 
+func checkUvRunnerConfig(cwd string, overlay bool) error {
+	configDir, _ := os.UserConfigDir()
+	files := []string{"/etc/uv/uv.toml"}
+	if configDir != "" {
+		files = append(files, filepath.Join(configDir, "uv", "uv.toml"))
+	}
+	if dir := findUp(cwd, "uv.toml"); dir != "" {
+		files = append(files, filepath.Join(dir, "uv.toml"))
+	}
+	for _, file := range files {
+		var config map[string]any
+		if _, err := toml.DecodeFile(file, &config); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return runnerRefusal("cannot read uv runner settings from uv.toml")
+		}
+		if err := checkUvRunnerConfigKeys(config, overlay); err != nil {
+			return err
+		}
+	}
+	if dir := findUp(cwd, "pyproject.toml"); dir != "" {
+		var config struct{ Tool struct{ Uv map[string]any } }
+		if _, err := toml.DecodeFile(filepath.Join(dir, "pyproject.toml"), &config); err != nil {
+			return runnerRefusal("cannot read uv runner settings from pyproject.toml")
+		}
+		return checkUvRunnerConfigKeys(config.Tool.Uv, overlay)
+	}
+	return nil
+}
+
+func checkUvRunnerConfigKeys(config map[string]any, overlay bool) error {
+	for key := range config {
+		switch key {
+		case "color", "no-progress", "concurrent-downloads", "concurrent-builds", "concurrent-installs", "link-mode", "compile-bytecode":
+			continue // Presentation and installation mechanics don't change the selection.
+		case "package", "managed", "dev-dependencies", "default-groups":
+			if !overlay {
+				continue // Project-only settings don't select an isolated tool.
+			}
+		}
+		return runnerRefusal("cannot verify uv runner configuration for " + key + "; pass supported options explicitly with --no-config")
+	}
+	return nil
+}
+
 type uvRunTree struct {
 	bin, env string
 	queries  []fastvuln.Query
 }
+
+var errUvRunnerNoLauncher = runnerRefusal("cannot find a uv console script owner")
 
 func uvRunnerLaunch(bin, venv string, args []string) func(context.Context, []string) (runnerCommand, error) {
 	return func(_ context.Context, env []string) (runnerCommand, error) {
@@ -480,7 +535,7 @@ func uvRunnerTree(root string, p uvRunnerArgs, locked []uvRunnerPackage) (uvRunT
 	if err != nil || len(dists) == 0 {
 		return result, runnerRefusal("cannot identify packages in the selected uv environment")
 	}
-	owners := 0
+	var owner string
 	for _, dist := range dists {
 		if _, err := runnerLocalPath(root, dist); err != nil {
 			return result, err
@@ -493,7 +548,10 @@ func uvRunnerTree(root string, p uvRunnerArgs, locked []uvRunnerPackage) (uvRunT
 		seen[key] = true
 		result.queries = append(result.queries, fastvuln.Query{Ecosystem: "PyPI", Name: name, Version: version})
 		if uvEntryPoint(dist, p.bin) {
-			owners++
+			if owner != "" {
+				return result, runnerRefusal("cannot verify a unique uv console script owner")
+			}
+			owner = dist
 		}
 	}
 	if locked != nil && len(seen) != len(selected) {
@@ -509,10 +567,13 @@ func uvRunnerTree(root string, p uvRunnerArgs, locked []uvRunnerPackage) (uvRunT
 		result.bin = bin
 		return result, nil
 	}
-	if owners != 1 {
+	if owner == "" {
+		if _, err := os.Lstat(bin); errors.Is(err, os.ErrNotExist) {
+			return result, errUvRunnerNoLauncher
+		}
 		return result, runnerRefusal("cannot verify a unique uv console script owner")
 	}
-	result.bin, err = runnerLocalPath(root, bin)
+	result.bin, err = uvVerifyLauncher(root, owner, bin)
 	return result, err
 }
 

@@ -127,6 +127,7 @@ const env: Record<string, string | undefined> = {
   FASTVULN_PROXY_HOSTS: undefined,
   FASTVULN_PROXY_DEBUG: undefined,
   FASTVULN_PROXY_ACTIVE: undefined,
+  FASTVULN_E2E_RUNNER_PHASE_FILE: undefined,
   HTTP_PROXY: undefined,
   http_proxy: undefined,
   HTTPS_PROXY: undefined,

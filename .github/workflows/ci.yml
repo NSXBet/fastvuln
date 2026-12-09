@@ -48,6 +48,11 @@ jobs:
         with:
           node-version: 24.22.3
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        id: python314
+        with:
+          python-version: "3.14.10"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        id: python313
         with:
           python-version: "3.13.17"
       - run: npm install -g pnpm@10.34.9 @yarnpkg/cli-dist@4.12.0 && pipx install uv==0.13.12 && pipx install poetry==2.5.3
@@ -63,6 +68,8 @@ jobs:
         env:
           E2E_REQUIRE: "1"
           E2E_POETRY_WHEELHOUSE: ${{ runner.temp }}/poetry-wheels
+          E2E_RUNCHECK_PYTHON_313: ${{ steps.python313.outputs.python-path }}
+          E2E_RUNCHECK_PYTHON_314: ${{ steps.python314.outputs.python-path }}
 
   # Both bundle stores and the publish → fetch → delta → verified pipeline
   # against real servers: LocalStack's S3 emulation (the conditional-request

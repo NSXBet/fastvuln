@@ -56,33 +56,10 @@ func uvExistingRunner(ctx context.Context, uv string, p uvRunnerArgs, interprete
 			return tree, err
 		}
 	}
-	if slices.Contains(p.globals, "--no-cache") || slices.Contains(p.globals, "-n") {
-		return noMatch, nil
-	}
-	cache, err := uvRunnerDir(ctx, uv, p, env, "cache")
-	if err != nil {
-		return noMatch, err
-	}
-	dirs, err := filepath.Glob(filepath.Join(cache, "environments-v2", "*", "*", "pyvenv.cfg"))
-	if err != nil {
-		return noMatch, err
-	}
-	var chosen uvRunTree
-	for _, config := range dirs {
-		root := filepath.Dir(config)
-		warm, match, err := uvWarmCandidate(root, p, name, specifier, interpreter, true)
-		if err != nil {
-			return noMatch, err
-		}
-		if !match {
-			continue
-		}
-		if chosen.bin != "" {
-			return noMatch, runnerRefusal("cannot identify which matching cached uv tool environment will run")
-		}
-		chosen = warm
-	}
-	return chosen, nil
+	// An ephemeral venv's package names and interpreter don't identify
+	// uv's cache key. Resolve again rather than guessing the request that
+	// created it. uv can still reuse cached registry metadata and wheels.
+	return noMatch, nil
 }
 
 func uvWarmCandidate(root string, p uvRunnerArgs, name, specifier, interpreter string, strictPython bool) (uvRunTree, bool, error) {

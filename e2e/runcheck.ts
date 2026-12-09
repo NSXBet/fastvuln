@@ -1,13 +1,30 @@
-import { mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
-import { BUILD_MARKER, MARKER_ENV, PACKAGES, RUNNER_GIT, RUNNER_LIFECYCLE, RUNNER_MARKER, RUNNER_NPM_ROLLOVER, RUNNER_TRANSITIVE, RUNNER_UPGRADE, VERSION, type Server } from "./server";
+import { isAbsolute, join } from "node:path";
+import { BUILD_MARKER, MARKER_ENV, PACKAGES, RUNNER_GIT, RUNNER_LIFECYCLE, RUNNER_MARKER, RUNNER_NPM_ROLLOVER, RUNNER_PROJECT_TOOL, RUNNER_TRANSITIVE, RUNNER_UPGRADE, startServer, VERSION, type Server } from "./server";
 
 type Env = Record<string, string | undefined>;
 type Run = { code: number; out: string; stdout: string; ms: number };
 type Runner = (args: string[], opts: { cwd: string; env: Env }) => Promise<Run>;
 type Result = { manager: string; case: string; ok: boolean; detail: string; ms: number; code: number; out: string };
+
+export async function probeRunnerPython(run: Runner, options: Parameters<Runner>[1], minor: string, interpreter: string | null | undefined, required: boolean) {
+  if (interpreter) {
+    try {
+      const python = await run([interpreter, "-c",
+        'import sys; print(sys.executable); print(".".join(map(str, sys.version_info[:2])))'], options);
+      const [path, version] = python.stdout.trim().split(/\r?\n/);
+      if (python.code === 0 && path && isAbsolute(path) && version === minor) return path;
+    } catch (error) {
+      if (!(error && typeof error === "object" && "code" in error &&
+        ["ENOENT", "EACCES", "ENOEXEC"].includes(String(error.code)))) throw error;
+    }
+  }
+  const message = `runner marker test needs a working preinstalled Python ${minor}`;
+  if (required) throw new Error(message);
+  console.warn(`skip: ${message}`);
+}
 
 export async function runcheck(opts: { server: Server; work: string; db: string; env: Env; only?: string[]; run: Runner }): Promise<Result[]> {
   const { server, work, db, env, only, run } = opts;
@@ -20,11 +37,13 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
     { tool: "npx", label: "warm bare name", args: (p: string) => ["npx", "--yes", p], warm: true },
     { tool: "npx", label: "explicit package and different binary", args: (p: string) => ["npx", "--yes", "-p", npm(p), `${p}-alternate`] },
     { tool: "npm", label: "exec positional", args: (p: string) => ["npm", "exec", "--yes", "--", npm(p), "child"] },
+    { tool: "npm", label: "exec after parseable shorthand", args: (p: string) => ["npm", "-p", "exec", "--yes", "--", npm(p)] },
     { tool: "npm", label: "exec with different binary", args: (p: string) => ["npm", "exec", "--yes", `--package=${npm(p)}`, "--", `${p}-alternate`] },
     { tool: "npm", label: "create initializer", args: (p: string) => ["npm", "create", "--yes", npm(p)], init: true },
     { tool: "npm", label: "init initializer", args: (p: string) => ["npm", "init", "--yes", npm(p)], init: true },
     { tool: "uvx", label: "cold", args: (p: string) => ["uvx", "--from", uv(p), p] },
     { tool: "uvx", label: "warm", args: (p: string) => ["uvx", "--from", uv(p), p], warm: true },
+    { tool: "uvx", label: "harmless project config", args: (p: string) => ["uvx", "--from", uv(p), p], harmlessConfig: true },
     { tool: "uv", label: "tool run", args: (p: string) => ["uv", "tool", "run", `${p}@${VERSION}`] },
     { tool: "uv", label: "run with overlay", args: (p: string) => ["uv", "run", "--no-project", "--with", uv(p), "python", "-c", `import ${p.replaceAll("-", "_")}; print("ran ${p}")`] },
   ];
@@ -43,6 +62,10 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
       const dir = join(work, "runcheck", `${i}-${pkg}`);
       mkdirSync(dir, { recursive: true });
       const pkgEnv = state(dir);
+      if (c.harmlessConfig) {
+        writeFileSync(join(dir, "pyproject.toml"), '[project]\nname = "runner-project"\nversion = "0.0.0"\n[tool.uv]\npackage = false\nconcurrent-downloads = 2\n');
+        pkgEnv.UV_NO_CONFIG = "0";
+      }
       const marker = join(dir, "marker");
       const npmTool = c.tool === "npm" || c.tool === "npx";
       const name = c.init ? `create-${pkg}` : pkg;
@@ -141,6 +164,26 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
         r, r.code === want && (want === 0 ? r.stdout.includes(`ran ${RUNNER_UPGRADE}`) : /MAL-2026-e2e/.test(r.out)),
         `exit ${r.code}`);
     }
+    appendFileSync(join(dir, "uv-tools", RUNNER_UPGRADE, "bin", RUNNER_UPGRADE), "\n# changed fixture launcher\n");
+    const changed = await run(["fastvuln", "uvx", "--from", uv(RUNNER_UPGRADE), RUNNER_UPGRADE], { cwd: dir, env: state(dir) });
+    append("uvx", "refuses an installed launcher that differs from RECORD", changed,
+      changed.code === 2 && /does not match its owner's RECORD/.test(changed.out) && !changed.stdout.includes("ran "),
+      `exit ${changed.code}`);
+    const cross = join(work, "runcheck", "uv-cross-index");
+    mkdirSync(cross, { recursive: true });
+    const cachedArgs = ["uvx", "--from", uv(PACKAGES.clean), PACKAGES.clean];
+    const cached = await run(cachedArgs, { cwd: cross, env: state(cross) });
+    if (cached.code !== 0) throw new Error(`uv ephemeral cache seed exit ${cached.code}:\n${cached.out}`);
+    const index = startServer();
+    try {
+      const fresh = await run(["fastvuln", ...cachedArgs],
+        { cwd: cross, env: { ...state(cross), UV_DEFAULT_INDEX: index.url + "/simple/" } });
+      append("uvx", "resolves against a new index instead of guessing cache identity", fresh,
+        fresh.code === 0 && fresh.stdout.includes(`ran ${PACKAGES.clean}`) && index.requests() > 0,
+        `exit ${fresh.code}, new index requests ${index.requests()}`);
+    } finally {
+      index.stop();
+    }
     const missing = await run(["fastvuln", "uvx", "--python", "97.0", "--from", uv(PACKAGES.clean), PACKAGES.clean],
       { cwd: dir, env: { ...state(dir), UV_PYTHON_DOWNLOADS: "automatic" } });
     append("uvx", "unavailable interpreter refused", missing,
@@ -149,13 +192,9 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
       const dir = join(work, "runcheck", `python-${minor}`);
       mkdirSync(dir, { recursive: true });
       const interpreter = process.env[`E2E_RUNCHECK_PYTHON_${minor.replace(".", "")}`] ?? Bun.which(`python${minor}`);
-      if (!interpreter) {
-        console.warn(`runner marker test needs preinstalled python${minor}`);
-        continue;
-      }
-      const python = await run([interpreter, "-c", "import sys; print(sys.executable)"], { cwd: dir, env: state(dir) });
-      if (python.code !== 0) throw new Error(`cannot find Python ${minor}: ${python.out}`);
-      const args = ["uvx", "--python", python.stdout.trim(), "--from", uv(RUNNER_MARKER), RUNNER_MARKER];
+      const python = await probeRunnerPython(run, { cwd: dir, env: state(dir) }, minor, interpreter, process.env.E2E_REQUIRE === "1");
+      if (!python) continue;
+      const args = ["uvx", "--python", python, "--from", uv(RUNNER_MARKER), RUNNER_MARKER];
       const r = await run(["fastvuln", ...args], { cwd: dir, env: state(dir) });
       const valid = blocked ? r.code === 1 && /MAL-2026-e2e/.test(r.out) : r.code === 0 && r.out.includes(`ran ${RUNNER_MARKER}`);
       append("uvx", `Python ${minor} marker closure`, r, valid, `exit ${r.code}`);
@@ -188,6 +227,14 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
         r, blocked ? r.code === 1 && /MAL-2026-e2e/.test(r.out) && !r.stdout.includes("ran project")
           : r.code === 0 && r.stdout.includes("ran project"), `exit ${r.code}`);
     }
+    const dir = join(work, "runcheck", "uv-project-executable");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "runner-project"\nversion = "0.0.0"\nrequires-python = ">=3.12"\ndependencies = ["${uv(RUNNER_PROJECT_TOOL)}"]\n`);
+    const seed = await run(["uv", "lock"], { cwd: dir, env: state(dir) });
+    if (seed.code !== 0) throw new Error(`uv project executable seed exit ${seed.code}:\n${seed.out}`);
+    const r = await run(["fastvuln", "uv", "run", "--with", uv(PACKAGES.clean), RUNNER_PROJECT_TOOL], { cwd: dir, env: state(dir) });
+    append("uv", "verified base executable can import from the overlay", r,
+      r.code === 0 && r.stdout.includes(`ran ${RUNNER_PROJECT_TOOL} with ${PACKAGES.clean}`), `exit ${r.code}`);
   }
   return results;
 }
@@ -200,12 +247,20 @@ function median(xs: number[]): number {
 
 export async function runcheckBenchmark(opts: { server: Server; work: string; db: string; env: Env; run: Runner }) {
   const { server, work, db, env, run } = opts;
+  const versions = [];
+  for (const tool of ["node", "npm", "uv"]) {
+    const version = await run([tool, "--version"], { cwd: work, env });
+    if (version.code !== 0) throw new Error(`benchmark version probe ${tool} exit ${version.code}`);
+    versions.push(`${tool}=${version.stdout.trim().replace(/^(uv )/, "")}`);
+  }
+  console.log(`runcheck-bench versions ${versions.join(" ")} bun=${Bun.version} host=${process.platform}/${process.arch}`);
   for (const tool of ["npx", "uvx"]) {
     const pkg = PACKAGES.clean;
     const args = tool === "npx" ? [tool, "--yes", pkg] : [tool, "--from", `${pkg}==${VERSION}`, pkg];
     for (const warm of [false, true]) {
       const checked: number[] = [], unchecked: number[] = [];
       const requests = [0, 0], files = [0, 0];
+      const phases = { preview: [0, 0], staging: [0, 0], execution: [0, 0], native: [0, 0] };
       for (let pair = 0; pair < 30; pair++) {
         for (const enabled of pair % 2 ? [false, true] : [true, false]) {
           const dir = join(work, "bench-runcheck", tool, warm ? "warm" : "cold", `${pair}-${enabled}`);
@@ -220,15 +275,32 @@ export async function runcheckBenchmark(opts: { server: Server; work: string; db
             if (seeded.code !== 0) throw new Error(`warm seed exit ${seeded.code}:\n${seeded.out}`);
           }
           const before = server.requests(), servedBefore = server.served().length;
-          const r = await run(["fastvuln", ...args], { cwd: dir, env: { ...local, FASTVULN_HOOK: enabled ? undefined : "0" } });
+          const phaseFile = join(dir, "phase");
+          server.observeRequests(() => {
+            const phase = !enabled ? "native" : existsSync(phaseFile) ? readFileSync(phaseFile, "utf8") : "preview";
+            if (!Object.hasOwn(phases, phase)) throw new Error("unknown runner benchmark phase");
+            const counts = phases[phase as keyof typeof phases];
+            return (artifact) => { counts[artifact ? 1 : 0]!++; };
+          });
+          let r: Run;
+          try {
+            r = await run(["fastvuln", ...args], { cwd: dir, env: {
+              ...local, FASTVULN_HOOK: enabled ? undefined : "0",
+              FASTVULN_E2E_RUNNER_PHASE_FILE: enabled ? phaseFile : undefined,
+            } });
+          } finally {
+            server.observeRequests();
+          }
           if (r.code !== 0 || !r.stdout.includes(`ran ${pkg}\n`)) throw new Error(`benchmark ${tool} exit ${r.code}:\n${r.out}`);
+          if (enabled && readFileSync(phaseFile, "utf8") !== "execution") throw new Error("missing checked runner execution phase");
           (enabled ? checked : unchecked).push(r.ms);
           requests[enabled ? 0 : 1]! += server.requests() - before;
           files[enabled ? 0 : 1]! += server.served().length - servedBefore;
         }
       }
       const delta = median(checked.map((x, i) => x - unchecked[i]!));
-      console.log(`runcheck-bench ${tool} ${warm ? "warm" : "cold"} n=30 checked=${median(checked).toFixed(1)}ms hook-off=${median(unchecked).toFixed(1)}ms paired-delta=${delta.toFixed(1)}ms fixture-requests=${requests.join("/")} artifacts=${files.join("/")}`);
+      const traffic = Object.entries(phases).map(([key, counts]) => `${key}=${counts.join("/")}`).join(" ");
+      console.log(`runcheck-bench ${tool} ${warm ? "warm" : "cold"} n=30 checked=${median(checked).toFixed(1)}ms hook-off=${median(unchecked).toFixed(1)}ms paired-delta=${delta.toFixed(1)}ms total-requests=${requests.join("/")} total-artifact-responses=${files.join("/")} ${traffic}`);
     }
   }
 }

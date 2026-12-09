@@ -6,7 +6,8 @@ import (
 	"strings"
 )
 
-var npmRunnerValues = strings.Fields("--registry --cache --userconfig --globalconfig --tag --before --loglevel --omit --include --install-strategy --package -p --call -c --prefix -C --workspace -w --location --script-shell --proxy --https-proxy --noproxy --cafile")
+var npmRunnerValues = strings.Fields("--registry --cache --userconfig --globalconfig --tag --before --loglevel --omit --include --install-strategy --package --call -c --prefix -C --workspace -w --location --script-shell --proxy --https-proxy --noproxy --cafile")
+var npxRunnerValues = append(slices.Clone(npmRunnerValues), "-p")
 var npmRunnerForwardValues = strings.Fields("--registry --cache --userconfig --globalconfig --tag --before --loglevel --omit --include --install-strategy --cafile")
 var npmRunnerForwardSwitches = strings.Fields("--offline --prefer-offline --prefer-online --legacy-peer-deps --strict-peer-deps --engine-strict --no-audit --no-fund --ignore-scripts --no-ignore-scripts --quiet -q --silent -s --verbose -d")
 
@@ -37,8 +38,10 @@ func npmRunnerCommand(args []string) string {
 			if !inline {
 				i++
 			}
+		case !inline && npmRunnerSplitBoolean(key, args[i+1:]):
+			i++
 		case strings.HasPrefix(arg, "-"):
-			unknown = unknown || (!npmRunnerBoolean(key) && !slices.Contains(npmRunnerForwardSwitches, key))
+			unknown = unknown || (!npmRunnerBoolean(key) && !npmParseable(key) && !slices.Contains(npmRunnerForwardSwitches, key))
 		default:
 			if kind := npmRunnerAlias(arg); kind != "" || !unknown {
 				return kind
@@ -50,6 +53,22 @@ func npmRunnerCommand(args []string) string {
 
 func npmRunnerBoolean(key string) bool {
 	return slices.Contains([]string{"-y", "--yes", "--no-yes", "--no-install", "--version", "-v", "--help", "-h"}, key)
+}
+
+func npmParseable(key string) bool {
+	return key == "-p" || key == "--parseable" || key == "--no-parseable"
+}
+
+func npmRunnerSplitBoolean(key string, following []string) bool {
+	if len(following) == 0 || following[0] != "true" && following[0] != "false" {
+		return false
+	}
+	switch key {
+	case "--offline", "--prefer-offline", "--prefer-online", "--legacy-peer-deps",
+		"--strict-peer-deps", "--engine-strict", "--no-audit", "--no-fund", "--ignore-scripts", "--no-ignore-scripts":
+		return true
+	}
+	return npmRunnerBoolean(key) || npmParseable(key)
 }
 
 type npmRunnerArgs struct {
@@ -65,6 +84,10 @@ func parseNpmRunner(kind string, args []string) (npmRunnerArgs, error) {
 	var out npmRunnerArgs
 	var positionals []string
 	command := kind == "npx"
+	values := npmRunnerValues
+	if kind == "npx" {
+		values = npxRunnerValues
+	}
 	printOnly := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -91,24 +114,34 @@ func parseNpmRunner(kind string, args []string) (npmRunnerArgs, error) {
 			}
 			continue
 		}
-		if slices.Contains(npmRunnerValues, key) && !inline {
+		if slices.Contains(values, key) && !inline {
 			i++
 			if i >= len(args) {
 				return out, runnerRefusal("missing npm runner option value for " + key)
 			}
 			value = args[i]
+		} else if kind != "npx" && !inline && npmRunnerSplitBoolean(key, args[i+1:]) {
+			i++
+			value = args[i]
+			arg = key + "=" + value
 		}
 		switch {
 		case key == "--call" || key == "-c":
 			return out, runnerRefusal("npm runner shell strings (--call) are not checked")
 		case key == "--package" || key == "-p" && kind == "npx":
 			out.specs = append(out.specs, value)
+		case kind != "npx" && npmParseable(key):
+			// npm's boolean shorthand affects npm's own listing format.
+			// npx uses the same spelling for a package spec instead.
 		case npmRunnerBoolean(key):
 			switch key {
 			case "--version", "-v", "--help", "-h":
 				printOnly = true
 			default:
-				yes := key != "--no-install" && key != "--no-yes" && value != "false"
+				yes := value != "false"
+				if key == "--no-install" || key == "--no-yes" {
+					yes = kind != "npx" && value == "false"
+				}
 				out.yes = &yes
 			}
 		case slices.Contains(npmRunnerForwardValues, key):

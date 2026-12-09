@@ -205,11 +205,18 @@ if it cannot verify the owner. Shell strings (`--call` or `-c`),
 ambiguous workspaces and unverified global binaries are refused.
 
 uv uses prebuilt wheels for the selected installed Python and does not
-download a new interpreter. It verifies a reused tool environment or
-installs the checked, hashed wheel selection. A project `uv run --with`
-requires a current registry-backed project lock it can verify. With
-`--no-sync` the wrapper checks the already-installed project packages
-as well as the overlay.
+download a new interpreter. It verifies the launcher against its owning
+distribution's installed record. It can reuse a verified installed
+tool. It resolves again instead of guessing which ephemeral environment
+belongs to the request, but uv can still reuse cached metadata and wheels.
+
+A project `uv run --with` requires a current registry-backed project
+lock it can verify. With `--no-sync` the wrapper checks the already-installed
+project packages as well as the overlay. A launcher from the checked base
+project runs with the overlay interpreter so it can import both sets.
+Harmless uv configuration, such as download concurrency, does not block
+the wrapper. It refuses settings that can change the closure unless it
+can carry them into the checked resolution.
 
 Registry-only previews restrict package manager requests to configured
 registry origins. The wrapper refuses explicit Git, URL and local
@@ -220,7 +227,8 @@ checks recognized downloads. Neither check is a sandbox.
 
 #### Measured runner overhead
 
-Linux x86-64, Ryzen 9 9950X, Node 26.14.0, npm 11.21.3 and uv 0.13.12.
+Linux x86-64, Ryzen 9 9950X, Node 26.14.0, npm 11.21.3, uv 0.13.12
+and Bun 1.4.5.
 The loopback benchmark used 30 balanced pairs per row, a fresh local
 database, and sync and install proxy off. Warm caches were seeded
 outside the timed commands. Added time is the median of the paired
@@ -228,16 +236,22 @@ differences, not the difference of the two medians.
 
 | Runner | Cache | Hook off | Checked | Added |
 | --- | --- | ---: | ---: | ---: |
-| npx | Cold | 186.1 ms | 426.4 ms | 238.7 ms |
-| npx | Warm | 155.6 ms | 187.7 ms | 30.7 ms |
-| uvx | Cold | 93.1 ms | 111.5 ms | 19.6 ms |
-| uvx | Warm | 22.0 ms | 28.2 ms | 5.9 ms |
+| npx | Cold | 175.3 ms | 405.2 ms | 229.5 ms |
+| npx | Warm | 146.0 ms | 175.9 ms | 30.7 ms |
+| uvx | Cold | 87.1 ms | 101.4 ms | 14.5 ms |
+| uvx | Warm | 20.6 ms | 59.6 ms | 38.8 ms |
 
-Across the 30 checked warm runs, npx made 30 metadata requests and
-uvx made none. Neither received package artifacts. For cold runs,
-the checked npx preview and staging made 60 requests with 30 artifact
-responses. The checked uvx preview and staging made 120 requests with
-90 artifact responses. The fixture executables made no requests.
+Each traffic cell is total requests / artifact responses across 30
+timed samples. Preview and staging are the checked phases. With the
+hook off, the native runner owns the entire invocation. The fixture
+executables made no requests.
+
+| Runner | Cache | Preview | Staging | Checked total | Hook-off total |
+| --- | --- | ---: | ---: | ---: | ---: |
+| npx | Cold | 30 / 0 | 30 / 30 | 60 / 30 | 90 / 30 |
+| npx | Warm | 30 / 0 | 0 / 0 | 30 / 0 | 30 / 0 |
+| uvx | Cold | 90 / 60 | 30 / 30 | 120 / 90 | 120 / 90 |
+| uvx | Warm | 30 / 0 | 30 / 30 | 60 / 30 | 30 / 0 |
 
 ### Python source builds
 
