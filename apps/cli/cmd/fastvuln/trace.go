@@ -18,11 +18,12 @@ func trace(args []string, stdout, stderr io.Writer) int {
 	last := fs.Int("last", 1, "how many of the most recent commands to print")
 	kind := fs.String("kind", "", `only commands of this kind: "check" (check and scan) or "sync"`)
 	jsonOut := fs.Bool("json", false, "print the lines as a JSON array")
+	otlpOut := fs.Bool("otlp", false, "write OTLP trace JSON to stdout (no upload)")
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	if fs.NArg() != 0 || *last < 1 || (*kind != "" && *kind != events.KindCheck && *kind != events.KindSync) {
-		fmt.Fprintln(stderr, "usage: fastvuln trace [--last N] [--kind check|sync] [--json]")
+	if fs.NArg() != 0 || *last < 1 || (*kind != "" && *kind != events.KindCheck && *kind != events.KindSync) || (*jsonOut && *otlpOut) {
+		fmt.Fprintln(stderr, "usage: fastvuln trace [--last N] [--kind check|sync] [--json|--otlp]")
 		if flagAfterArgs(fs) {
 			fmt.Fprintln(stderr, "trace: flags go before the arguments")
 		}
@@ -40,6 +41,17 @@ func trace(args []string, stdout, stderr io.Writer) int {
 	}
 	if bad > 0 {
 		fmt.Fprintf(stderr, "trace: skipped %d lines of another format version, or torn\n", bad)
+	}
+	if *otlpOut {
+		skipped, err := writeOTLP(stdout, evs)
+		if err != nil {
+			fmt.Fprintf(stderr, "trace: write OTLP: %v\n", err)
+			return fastvuln.ExitNoAnswer
+		}
+		if skipped > 0 {
+			fmt.Fprintf(stderr, "trace: skipped %d events without valid OTLP identity or time\n", skipped)
+		}
+		return fastvuln.ExitClean
 	}
 	if *jsonOut {
 		if evs == nil {
