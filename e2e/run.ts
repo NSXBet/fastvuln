@@ -4,6 +4,7 @@
 //
 //   bun e2e/run.ts                 every manager on PATH
 //   E2E_ONLY=npm,uv bun e2e/run.ts some of them
+//   E2E_SHOW=1 bun e2e/run.ts      print what each tool printed
 //   E2E_REQUIRE=1                  a manager missing from PATH fails the run (CI)
 //   E2E_POETRY=1                   run Poetry (installs the plugin into the poetry on PATH;
 //                                  set in CI, or locally against a throwaway poetry)
@@ -17,6 +18,7 @@ const WORK = mkdtempSync(join(tmpdir(), "fastvuln-e2e-"));
 const BIN = join(WORK, "bin");
 const exe = process.platform === "win32" ? ".exe" : "";
 const keep = process.env.E2E_KEEP === "1";
+const show = process.env.E2E_SHOW === "1";
 
 type Run = { code: number; out: string; ms: number };
 
@@ -228,7 +230,7 @@ const cases: Case[] = [
 ];
 
 const only = process.env.E2E_ONLY?.split(",").filter(Boolean);
-const results: { manager: string; case: string; ok: boolean; detail: string; ms: number }[] = [];
+const results: { manager: string; case: string; ok: boolean; detail: string; ms: number; out?: string }[] = [];
 let failed = false;
 
 for (const m of managers) {
@@ -265,7 +267,7 @@ for (const m of managers) {
     const got = r.code === 0 && installed ? "installed" : r.code !== 0 && !installed ? "refused" : `exit ${r.code}, ${installed ? "" : "not "}installed`;
     const ok = got === c.want && (!c.why || c.why.test(r.out));
     if (!ok) failed = true;
-    results.push({ manager: m.name, case: c.name, ok, detail: ok ? got : `want ${c.want}, got ${got}\n${indent(r.out)}`, ms: r.ms });
+    results.push({ manager: m.name, case: c.name, ok, detail: ok ? got : `want ${c.want}, got ${got}\n${indent(r.out)}`, ms: r.ms, out: r.out });
   }
 }
 
@@ -273,6 +275,7 @@ server.stop();
 for (const r of results) {
   console.log(`${r.ok ? "ok  " : "FAIL"} ${r.manager.padEnd(7)} ${r.case.padEnd(55)} ${r.ms ? `${Math.round(r.ms)} ms`.padStart(8) : "".padStart(8)}  ${r.ok ? r.detail : ""}`);
   if (!r.ok) console.log(r.detail);
+  else if (show && r.out) console.log(indent(r.out));
 }
 const ran = results.filter((r) => r.case !== "-");
 console.log(`\n${ran.filter((r) => r.ok).length} of ${ran.length} cases passed across ${new Set(ran.map((r) => r.manager)).size} managers${keep ? `; work dir ${WORK}` : ""}`);
