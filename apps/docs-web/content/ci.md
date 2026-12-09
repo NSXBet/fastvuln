@@ -29,12 +29,13 @@ jobs:
   fastvuln:
     runs-on: ubuntu-latest
     env:
-      FASTVULN_VERSION: <release tag>   # a release you reviewed, such as v1.2.3
+      FASTVULN_VERSION: <release tag> # one you reviewed, such as v1.2.3
     steps:
       - uses: actions/checkout@v4
       - name: Install fastvuln
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/NSXBet/fastvuln/$FASTVULN_VERSION/install.sh" | sh
+          base=https://raw.githubusercontent.com/NSXBet/fastvuln
+          curl -fsSL "$base/$FASTVULN_VERSION/install.sh" | sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Scan
         run: fastvuln scan --strict --sync --json . > fastvuln.json

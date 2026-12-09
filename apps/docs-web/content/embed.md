@@ -29,7 +29,8 @@ import (
 
 func main() {
     ctx := context.Background()
-    db, err := fastvuln.Open(fastvuln.Options{}) // ~/.cache/fastvuln, or Options.CacheDir
+    // The local database: ~/.cache/fastvuln, or Options.CacheDir.
+    db, err := fastvuln.Open(fastvuln.Options{})
     if err != nil {
         panic(err)
     }
@@ -43,7 +44,9 @@ func main() {
     if err != nil {
         panic(err)
     }
-    report, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{Strict: true}) // MaxAge: 2h by default
+    // MaxAge is 2 hours unless the options set it.
+    opts := fastvuln.CheckOptions{Strict: true}
+    report, err := db.Check(ctx, found.Queries(), opts)
     if err != nil {
         panic(err)
     }
@@ -94,9 +97,14 @@ engine, err := vulndb.Open(ctx, vulndb.Config{
 ```ts
 import { Client, exitCode, requireDatabase } from "fastvuln-client";
 
-const fastvuln = new Client({ bin: "/usr/local/bin/fastvuln", timeoutMs: 30_000 });
-const report = await fastvuln.scan(".", { strict: true, sync: true }); // sync first when due
-requireDatabase(report, { failOnStale: true }); // throws when there is no answer to give
+const fastvuln = new Client({
+  bin: "/usr/local/bin/fastvuln",
+  timeoutMs: 30_000,
+});
+// Syncs first when the database is due.
+const report = await fastvuln.scan(".", { strict: true, sync: true });
+// Throws when there is no answer to give.
+requireDatabase(report, { failOnStale: true });
 if (exitCode(report) !== 0) process.exit(exitCode(report));
 ```
 

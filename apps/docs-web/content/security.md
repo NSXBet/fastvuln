@@ -87,7 +87,9 @@ Consumers do not verify a signature on the bundle. Integrity comes from the dige
 In Go, the report carries the same decision as the CLI:
 
 ```go
-report, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{Strict: true}) // MaxAge: 2h by default
+// MaxAge is 2 hours unless the options set it.
+opts := fastvuln.CheckOptions{Strict: true}
+report, err := db.Check(ctx, found.Queries(), opts)
 if err != nil {
     return err // the check did not run: fail
 }

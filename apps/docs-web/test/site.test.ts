@@ -86,6 +86,21 @@ describe("the built site", () => {
     }
   });
 
+  test("no line of a code block is wider than the block", () => {
+    // 76 columns fit the text column; a longer line is cut off at the edge.
+    const wide: string[] = [];
+    for (const name of readdirSync(join(root, "content")).filter((f) => f.endsWith(".md"))) {
+      let inside = false;
+      readFileSync(join(root, "content", name), "utf8")
+        .split("\n")
+        .forEach((line, i) => {
+          if (line.startsWith("```")) inside = !inside;
+          else if (inside && line.length > 76) wide.push(`${name}:${i + 1} (${line.length})`);
+        });
+    }
+    expect(wide).toEqual([]);
+  });
+
   test("serves the install script of the repository", () => {
     expect(readFileSync(join(dist, "install.sh"), "utf8")).toBe(readFileSync(join(root, "..", "..", "install.sh"), "utf8"));
   });

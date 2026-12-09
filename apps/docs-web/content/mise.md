@@ -40,11 +40,11 @@ uv = "latest"
 poetry = "latest"
 
 [env]
-# Before the directories of the tools above, so `npm` is the shim, not mise's npm.
+# Ahead of the tools above, so `npm` is the shim and not mise's npm.
 _.path = ["~/.local/share/fastvuln/shims"]
 
 [hooks]
-# Runs after `mise install`, with the installed tools on PATH. Safe to repeat.
+# Runs after `mise install`, with the tools on PATH. Safe to repeat.
 postinstall = [
   "fastvuln shims install --dir ~/.local/share/fastvuln/shims",
   "fastvuln hook install pnpm",

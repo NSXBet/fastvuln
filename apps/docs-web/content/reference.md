@@ -1,12 +1,12 @@
 ---
-title: Reference
+title: CLI reference
 description: Commands, flags, environment variables, exit codes and the JSON report.
 group: Reference
 order: 1
 icon: square-terminal
 ---
 
-# Reference
+# CLI reference
 
 Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . --strict`.
 
@@ -105,17 +105,23 @@ Supported ecosystems: npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagis
   "schema_version": 1,
   "database": {
     "status": "fresh", "source": "osv",
-    "built_at": "2026-12-08T18:42:04Z", "verified_at": "2026-12-08T18:41:44Z",
-    "age_seconds": 111, "checked_at": "2026-12-08T18:43:20Z", "max_age_seconds": 7200
+    "built_at": "2026-12-08T18:42:04Z",
+    "verified_at": "2026-12-08T18:41:44Z",
+    "checked_at": "2026-12-08T18:43:20Z",
+    "age_seconds": 111, "max_age_seconds": 7200
   },
   "sync": { "outcome": "unchanged", "duration_ms": 38 },
   "results": [
     {
-      "ecosystem": "npm", "name": "flatmap-stream", "version": "0.1.1", "verdict": "vulnerable",
+      "ecosystem": "npm", "name": "flatmap-stream", "version": "0.1.1",
+      "verdict": "vulnerable",
       "findings": [
-        { "ids": ["MAL-2025-20690"], "kind": "malware", "severity": "unknown" },
-        { "ids": ["GHSA-mh6f-8j2x-4483"], "kind": "vuln", "severity": "critical" },
-        { "ids": ["GHSA-9x64-5r7x-2q53"], "kind": "vuln", "severity": "critical" }
+        { "ids": ["MAL-2025-20690"],
+          "kind": "malware", "severity": "unknown" },
+        { "ids": ["GHSA-mh6f-8j2x-4483"],
+          "kind": "vuln", "severity": "critical" },
+        { "ids": ["GHSA-9x64-5r7x-2q53"],
+          "kind": "vuln", "severity": "critical" }
       ]
     }
   ],

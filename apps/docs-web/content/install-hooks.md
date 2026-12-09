@@ -78,7 +78,8 @@ An alias covers only your interactive shell. A directory of shims covers scripts
 
 ```sh
 fastvuln shims install
-export PATH="$HOME/.config/fastvuln/shims:$PATH"   # the line `shims install` prints; the directory differs on macOS
+# the line `shims install` prints; the directory differs on macOS
+export PATH="$HOME/.config/fastvuln/shims:$PATH"
 ```
 
 `fastvuln shims install` links `npm`, `pip`, `pip3` and `uv` in that directory to the fastvuln binary. Run as one of them, fastvuln checks, then runs the real tool found further down `PATH`. `fastvuln shims uninstall` removes the links, and `fastvuln shims print` shows the directory and the snippets. To set it up for a whole project, see [Use it with mise](mise.md). Not on Windows yet.

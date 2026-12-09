@@ -64,7 +64,7 @@ A sync never moves the database backwards: a pointer older than the installed bu
 ## Sync in the background
 
 ```sh
-fastvuln service install            # every 10 minutes; --interval 5m to change it
+fastvuln service install   # every 10 minutes; --interval 5m changes it
 ```
 
 On Linux this writes a systemd user timer (`fastvuln-sync.timer`), on macOS a launchd agent (`dev.fastvuln.sync`), that runs `fastvuln sync` on the interval and catches up after boot or sleep; on Linux a random delay of up to a fifth of the interval keeps a fleet from hitting the stream at once. `fastvuln service print` shows the files without installing them, and `fastvuln service uninstall` removes them. With it, installs almost never wait for a download: the database is current before they start.

@@ -17,7 +17,8 @@ Pick one way to get the `fastvuln` binary.
 The install script, for Linux and macOS. It downloads the release binary for your machine, checks it against the `checksums.txt` of the release and puts it in `~/.local/bin`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/NSXBet/fastvuln/main/install.sh | sh
+curl -fsSL \
+  https://raw.githubusercontent.com/NSXBet/fastvuln/main/install.sh | sh
 ```
 
 Homebrew:
@@ -56,11 +57,11 @@ fastvuln sync
 
 The first run downloads the bundle from the public stream (`ghcr.io/nsxbet/fastvuln-bundle:current`) into your user cache directory; `FASTVULN_CACHE_DIR` or `--cache-dir` moves it. Later runs ask the stream at most once an hour, and only download when the bundle changed. If a sync fails, the previous database keeps answering.
 
-A database the publisher has not confirmed for 2 hours is stale, and a stale database is no answer. To keep it current without thinking about it, sync in the background:
+A database the publisher has not confirmed for 2 hours is stale, and a stale database is no answer. To keep it current without thinking about it, sync in the background, with a systemd user timer on Linux and a launchd agent on macOS:
 
 ```sh
-fastvuln service install   # a systemd user timer or a launchd agent, every 10 minutes
-fastvuln status            # how old the data is, and when this machine last synced
+fastvuln service install   # a sync every 10 minutes
+fastvuln status            # how old the data is, and the last sync
 ```
 
 Without a stream, build the database yourself from the public OSV dumps (about 20 seconds for npm, PyPI and Go):
