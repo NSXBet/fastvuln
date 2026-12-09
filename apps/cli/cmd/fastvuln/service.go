@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,6 +24,8 @@ import (
 const (
 	unitName    = "fastvuln-sync"
 	launchLabel = "dev.fastvuln.sync"
+	systemdOSV  = "Environment=FASTVULN_SOURCES=osv"
+	launchdOSV  = "<key>FASTVULN_SOURCES</key><string>osv</string>"
 )
 
 type serviceFiles struct {
@@ -58,19 +61,33 @@ func service(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "service: --interval must be at least 1m")
 		return 2
 	}
-	withAikido := true
-	if action != "uninstall" {
-		var err error
-		withAikido, err = enabledAikido(os.Getenv("FASTVULN_SOURCES"))
-		if err != nil {
-			fmt.Fprintf(stderr, "service: %v\n", err)
-			return 2
-		}
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(stderr, "service: %v\n", err)
 		return 1
+	}
+	var osvOnly bool
+	if action != "uninstall" {
+		if names, set := os.LookupEnv("FASTVULN_SOURCES"); set {
+			withAikido, err := enabledAikido(names)
+			if err != nil {
+				fmt.Fprintf(stderr, "service: %v\n", err)
+				return 2
+			}
+			osvOnly = !withAikido
+		} else if path := serviceUnitPath(runtime.GOOS, home); path != "" {
+			data, err := os.ReadFile(path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(stderr, "service: could not read installed source settings: %v\n", err)
+				return 1
+			}
+			for line := range strings.SplitSeq(string(data), "\n") {
+				if line = strings.TrimSpace(line); line == systemdOSV || line == launchdOSV {
+					osvOnly = true
+					break
+				}
+			}
+		}
 	}
 	cfg, err := os.UserConfigDir()
 	if err != nil {
@@ -84,7 +101,7 @@ func service(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	p := serviceParams{
-		Bin: bin, CacheDir: *cacheDir, OCI: *ociRef, Home: home, OSVOnly: !withAikido,
+		Bin: bin, CacheDir: *cacheDir, OCI: *ociRef, Home: home, OSVOnly: osvOnly,
 		Interval: systemdSpan(*interval), Jitter: systemdSpan(*interval / 5), IntervalSeconds: int(interval.Seconds()),
 	}
 	sf, err := serviceFor(runtime.GOOS, p)
@@ -170,6 +187,17 @@ func systemdSpan(d time.Duration) string {
 	return strconv.Itoa(int(d/time.Second)) + "s"
 }
 
+func serviceUnitPath(goos, home string) string {
+	switch goos {
+	case "linux":
+		return filepath.Join(home, ".config", "systemd", "user", unitName+".service")
+	case "darwin":
+		return filepath.Join(home, "Library", "LaunchAgents", launchLabel+".plist")
+	default:
+		return ""
+	}
+}
+
 func serviceFor(goos string, p serviceParams) (*serviceFiles, error) {
 	render := func(t string) string {
 		var b bytes.Buffer
@@ -178,17 +206,17 @@ func serviceFor(goos string, p serviceParams) (*serviceFiles, error) {
 	}
 	switch goos {
 	case "linux":
-		dir := filepath.Join(p.Home, ".config", "systemd", "user")
+		unit := serviceUnitPath(goos, p.Home)
 		return &serviceFiles{
 			files: map[string]string{
-				filepath.Join(dir, unitName+".service"): render(systemdService),
-				filepath.Join(dir, unitName+".timer"):   render(systemdTimer),
+				unit: render(systemdService),
+				filepath.Join(filepath.Dir(unit), unitName+".timer"): render(systemdTimer),
 			},
 			start: [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", unitName + ".timer"}},
 			stop:  [][]string{{"systemctl", "--user", "disable", "--now", unitName + ".timer"}},
 		}, nil
 	case "darwin":
-		plist := filepath.Join(p.Home, "Library", "LaunchAgents", launchLabel+".plist")
+		plist := serviceUnitPath(goos, p.Home)
 		domain := "gui/" + strconv.Itoa(os.Getuid())
 		return &serviceFiles{
 			files: map[string]string{plist: render(launchdPlist)},
@@ -208,7 +236,7 @@ After=network-online.target
 Type=oneshot
 {{if .CacheDir}}Environment=FASTVULN_CACHE_DIR={{.CacheDir}}
 {{end}}{{if .OCI}}Environment=FASTVULN_OCI_REPO={{.OCI}}
-{{end}}{{if .OSVOnly}}Environment=FASTVULN_SOURCES=osv
+{{end}}{{if .OSVOnly}}` + systemdOSV + `
 {{end}}ExecStart={{.Bin}} sync --min-interval 0 --trigger timer
 Nice=10
 `
@@ -239,7 +267,7 @@ const launchdPlist = `<?xml version="1.0" encoding="UTF-8"?>
   <dict>
 {{if .CacheDir}}    <key>FASTVULN_CACHE_DIR</key><string>{{.CacheDir}}</string>
 {{end}}{{if .OCI}}    <key>FASTVULN_OCI_REPO</key><string>{{.OCI}}</string>
-{{end}}{{if .OSVOnly}}    <key>FASTVULN_SOURCES</key><string>osv</string>
+{{end}}{{if .OSVOnly}}    ` + launchdOSV + `
 {{end}}  </dict>
 {{end}}  <key>StartInterval</key><integer>{{.IntervalSeconds}}</integer>
   <key>RunAtLoad</key><true/>

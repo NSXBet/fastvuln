@@ -6,6 +6,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -99,4 +101,51 @@ func TestServicePrintPreservesSourceOptOut(t *testing.T) {
 	if !strings.Contains(out.String(), want) {
 		t.Fatalf("printed scheduler does not preserve opt-out: %s", &out)
 	}
+}
+
+func TestServiceReinstallKeepsSourceOptOut(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no background service on this system")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	fakeBin := t.TempDir()
+	for _, tool := range []string{"systemctl", "launchctl"} {
+		if err := os.WriteFile(filepath.Join(fakeBin, tool), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", fakeBin)
+	t.Setenv("FASTVULN_SOURCES", "osv")
+	sf, err := serviceFor(runtime.GOOS, serviceParams{Home: home, OSVOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	install := func(want bool) {
+		t.Helper()
+		var stderr bytes.Buffer
+		if code := service([]string{"install"}, io.Discard, &stderr); code != 0 {
+			t.Fatalf("install exit %d: %s", code, &stderr)
+		}
+		for file, template := range sf.files {
+			if !strings.Contains(template, "FASTVULN_SOURCES") {
+				continue
+			}
+			b, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), "FASTVULN_SOURCES") != want {
+				t.Fatalf("opt-out wanted %t: %s", want, b)
+			}
+		}
+	}
+	install(true)
+	if err := os.Unsetenv("FASTVULN_SOURCES"); err != nil {
+		t.Fatal(err)
+	}
+	install(true)
+	t.Setenv("FASTVULN_SOURCES", "")
+	install(false)
 }
