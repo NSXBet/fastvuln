@@ -10,6 +10,7 @@ import (
 	"io"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,6 +150,26 @@ func TestPublishRefusesInvalidBundle(t *testing.T) {
 	}
 	if len(m.blobs) != 0 || m.pointer != nil {
 		t.Fatal("wrote objects for a rejected bundle")
+	}
+}
+
+func TestPublishRefusesLocalFeed(t *testing.T) {
+	manifest, shards, err := fst.UnpackBundleForUpdate(bytes.NewReader(bundle(t, "a", t0)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest.Source = "fake-feed"
+	var local bytes.Buffer
+	if err := fst.PackBundleFromResults(&local, manifest, shards); err != nil {
+		t.Fatal(err)
+	}
+	st, m := newStore()
+	_, err = st.Publish(t.Context(), local.Bytes(), stream.PublishOptions{Force: true})
+	if err == nil || !strings.Contains(err.Error(), "not approved for redistribution") {
+		t.Fatalf("publish local feed: %v", err)
+	}
+	if len(m.blobs) != 0 || m.pointer != nil {
+		t.Fatal("wrote objects for a local-only feed")
 	}
 }
 

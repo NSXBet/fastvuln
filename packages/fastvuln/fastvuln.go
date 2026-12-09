@@ -4,12 +4,13 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
 
 // DefaultName is the local database name used when Options.Name is empty.
-const DefaultName = "osv"
+const DefaultName = datasource.OSVName
 
 // Options configures Open.
 type Options struct {
@@ -17,7 +18,7 @@ type Options struct {
 	// $FASTVULN_CACHE_DIR, else the user cache directory + /fastvuln.
 	CacheDir string
 	// Name of the local database under CacheDir; empty means DefaultName.
-	// One name holds one stream.
+	// One name holds one advisory database.
 	Name string
 	// Logger receives progress and diagnostics; nil means slog.Default().
 	Logger *slog.Logger

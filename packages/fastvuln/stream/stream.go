@@ -36,6 +36,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 )
 
@@ -269,6 +270,16 @@ func (s *Store) Publish(ctx context.Context, bundle []byte, opts PublishOptions)
 	manifest, files, err := fst.SplitBundle(bundle)
 	if err != nil {
 		return nil, fmt.Errorf("stream: refusing to publish a bundle that does not unpack: %w", err)
+	}
+	// Unnamed bundles predate source names and used OSV. Named sources
+	// need an explicit redistribution policy before any upload.
+	osv := datasource.OSV()
+	name := manifest.Source
+	if name == "" {
+		name = osv.Name
+	}
+	if name != osv.Name || !osv.Redistributable {
+		return nil, fmt.Errorf("stream: source %q is not approved for redistribution", name)
 	}
 	cur, version, err := s.Current(ctx)
 	if err != nil && !errors.Is(err, ErrNoPointer) {
