@@ -21,6 +21,7 @@ with a new one rather than rewriting it.
 | [0014](0014-sdk-layout.md) | fastvuln is an SDK first; the CLI is a thin shell over it | Proposed |
 | [0015](0015-monorepo-layout.md) | A Turborepo monorepo: Go in packages/ and apps/, joined by go.work | Proposed |
 | [0016](0016-incremental-compressed-sync.md) | A stream stores each file of the bundle compressed, and a sync downloads only what changed | Proposed |
+| [0019](0019-data-sources.md) | One local database per advisory source | Proposed |
 
 ## Template
 
