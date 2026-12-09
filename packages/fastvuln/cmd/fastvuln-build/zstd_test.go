@@ -26,6 +26,7 @@ func TestExternalZstd(t *testing.T) {
 		{name: "a long window the decoder accepts", command: "zstd -19 --long=25", needs: "zstd"},
 		{name: "a level that does not exist", command: "zstd --no-such-flag", needs: "zstd", wantErr: "zstd --no-such-flag"},
 		{name: "a command that is not there", command: "fastvuln-no-such-encoder -19", wantErr: "fastvuln-no-such-encoder"},
+		{name: "no command at all", command: " \t ", wantErr: "names no command"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -34,7 +35,11 @@ func TestExternalZstd(t *testing.T) {
 					t.Skipf("no %s on PATH", tc.needs)
 				}
 			}
-			out, err := externalZstd(tc.command)(context.Background(), data)
+			compress, err := externalZstd(tc.command)
+			var out []byte
+			if err == nil {
+				out, err = compress(context.Background(), data)
+			}
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("err = %v, want %q", err, tc.wantErr)

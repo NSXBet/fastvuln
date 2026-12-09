@@ -110,6 +110,15 @@ func runPublish(args []string) {
 	sf := addStoreFlags(fs)
 	_ = fs.Parse(args)
 
+	// Before any network: a bad --zstd would otherwise fail on the first
+	// file, after the shrink check downloaded the live bundle.
+	var compress func(ctx context.Context, data []byte) ([]byte, error)
+	if *zstdCmd != "" {
+		var err error
+		if compress, err = externalZstd(*zstdCmd); err != nil {
+			fail("publish: %v", err)
+		}
+	}
 	ctx := context.Background()
 	b, err := os.ReadFile(*in)
 	if err != nil {
@@ -127,9 +136,7 @@ func runPublish(args []string) {
 		uploaded++
 		uploadedBytes += f.Blob.Size
 	}}
-	if *zstdCmd != "" {
-		opts.Compress = externalZstd(*zstdCmd)
-	}
+	opts.Compress = compress
 	p, err := st.Publish(ctx, b, opts)
 	if err != nil {
 		fail("publish: %v", err)
@@ -149,8 +156,13 @@ func runPublish(args []string) {
 // encoder at a high level finds matches the built-in one does not (it packs
 // the base files about a third smaller), and any decoder reads its frames.
 // Publish checks that the output decodes back to the file before storing it.
-func externalZstd(command string) func(ctx context.Context, data []byte) ([]byte, error) {
+// A command line with no words (FASTVULN_ZSTD set to blanks) is an error, not
+// a fall back to the built-in encoder the publisher did not ask for.
+func externalZstd(command string) (func(ctx context.Context, data []byte) ([]byte, error), error) {
 	argv := strings.Fields(command)
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("--zstd (or $FASTVULN_ZSTD) is %q: it names no command; unset it for the built-in encoder", command)
+	}
 	return func(ctx context.Context, data []byte) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], "--quiet", "--stdout")...)
 		cmd.Stdin = bytes.NewReader(data)
@@ -160,7 +172,7 @@ func externalZstd(command string) func(ctx context.Context, data []byte) ([]byte
 			return nil, fmt.Errorf("%s: %w: %s", command, err, strings.TrimSpace(errOut.String()))
 		}
 		return out.Bytes(), nil
-	}
+	}, nil
 }
 
 // fetch downloads the live bundle (every file, verified against
