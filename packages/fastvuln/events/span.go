@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"sync"
 	"time"
 )
 
@@ -194,20 +196,25 @@ func (s *Span) UnmarshalJSON(b []byte) error {
 }
 
 // Recorder collects a command's spans in memory: starting and ending one
-// reads the monotonic clock and appends to a preallocated slice, no
-// syscall, no allocation. Spans nest: one started while another is open is
-// its child. Not safe for concurrent use: one command, one goroutine.
+// reads the monotonic clock, takes an uncontended mutex and appends to a
+// preallocated slice, no syscall, no allocation. Spans started with Start
+// nest: one started while another is open is its child. It is safe for
+// concurrent use; goroutines that record side by side (one per request)
+// name their parent with StartIn, since "the innermost open span" means
+// nothing across goroutines.
 //
 // Every method of a nil *Recorder does nothing, so code can be instrumented
 // unconditionally and a caller that records nothing pays a nil check.
 type Recorder struct {
 	t0      time.Time
+	mu      sync.Mutex
 	spans   []Span
-	open    int // the innermost open span, -1 for none
+	open    int // the innermost span open through Start, -1 for none
 	dropped int // spans past MaxSpans
 }
 
-// Ref names a span started by Start; End and Set take it.
+// Ref names a span started by Start or StartIn; End and Set take it. A
+// negative Ref is no span, and every method ignores it.
 type Ref int
 
 // MaxSpans caps the spans of one line; past it Start records nothing and
@@ -221,34 +228,72 @@ func NewRecorder(t0 time.Time) *Recorder {
 	return &Recorder{t0: t0, spans: make([]Span, 0, 32), open: -1}
 }
 
-// Start opens a span, a child of the innermost open one.
+// Start opens a span, a child of the innermost span open through Start.
 func (r *Recorder) Start(name Name) Ref {
 	if r == nil {
 		return -1
 	}
+	d := time.Since(r.t0)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	ref := r.add(name, r.open, d)
+	if ref >= 0 {
+		r.open = int(ref)
+	}
+	return ref
+}
+
+// StartIn opens a span, a child of parent (-1 for a root), without making
+// it the innermost open span: for a goroutine recording beside others.
+func (r *Recorder) StartIn(parent Ref, name Name) Ref {
+	if r == nil {
+		return -1
+	}
+	d := time.Since(r.t0)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.add(name, int(parent), d)
+}
+
+func (r *Recorder) add(name Name, parent int, d time.Duration) Ref {
 	if len(r.spans) == MaxSpans {
 		r.dropped++
 		return -1
 	}
-	d := time.Since(r.t0)
-	r.spans = append(r.spans, Span{Name: name, Parent: r.open, start: d, StartUs: d.Microseconds()})
-	r.open = len(r.spans) - 1
-	return Ref(r.open)
+	if parent >= len(r.spans) {
+		parent = -1
+	}
+	r.spans = append(r.spans, Span{Name: name, Parent: parent, start: d, StartUs: d.Microseconds()})
+	return Ref(len(r.spans) - 1)
 }
 
-// End closes the span ref, and any still open inside it.
+// End closes the span ref; when it was the innermost open span, its parent
+// becomes that.
 func (r *Recorder) End(ref Ref) {
-	if r == nil || ref < 0 || int(ref) >= len(r.spans) {
+	if r == nil || ref < 0 {
+		return
+	}
+	d := time.Since(r.t0)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if int(ref) >= len(r.spans) {
 		return
 	}
 	s := &r.spans[ref]
-	s.DurUs = (time.Since(r.t0) - s.start).Microseconds()
-	r.open = s.Parent
+	s.DurUs = (d - s.start).Microseconds()
+	if r.open == int(ref) {
+		r.open = s.Parent
+	}
 }
 
 // Set adds attributes to the span ref; past MaxAttrs they are dropped.
 func (r *Recorder) Set(ref Ref, attrs ...Attr) {
-	if r == nil || ref < 0 || int(ref) >= len(r.spans) {
+	if r == nil || ref < 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if int(ref) >= len(r.spans) {
 		return
 	}
 	s := &r.spans[ref]
@@ -263,26 +308,35 @@ func (r *Recorder) Set(ref Ref, attrs ...Attr) {
 
 // Dur is the span ref's duration, zero while open.
 func (r *Recorder) Dur(ref Ref) time.Duration {
-	if r == nil || ref < 0 || int(ref) >= len(r.spans) {
+	if r == nil || ref < 0 {
+		return 0
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if int(ref) >= len(r.spans) {
 		return 0
 	}
 	return time.Duration(r.spans[ref].DurUs) * time.Microsecond
 }
 
-// Dropped is how many spans Start did not record, past MaxSpans.
+// Dropped is how many spans were not recorded, past MaxSpans.
 func (r *Recorder) Dropped() int {
 	if r == nil {
 		return 0
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return r.dropped
 }
 
-// Spans are the spans recorded so far, for Event.Spans.
+// Spans are a copy of the spans recorded so far, for Event.Spans.
 func (r *Recorder) Spans() []Span {
 	if r == nil {
 		return nil
 	}
-	return r.spans
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.spans)
 }
 
 type ctxKey struct{}

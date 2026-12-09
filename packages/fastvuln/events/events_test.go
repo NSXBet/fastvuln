@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,7 +91,8 @@ func TestPrune(t *testing.T) {
 	}
 
 	// Past the size cap the oldest files go first, young or not; today's
-	// stays even alone over the cap, and so does a file from tomorrow.
+	// and yesterday's stay even over the cap, and so does a file from
+	// tomorrow.
 	dir = t.TempDir()
 	for name, size := range map[string]int{"events-2026-12-28.jsonl": 100, "events-2026-12-29.jsonl": 100, "events-2026-12-30.jsonl": 100, "events-2026-12-31.jsonl": 150, "events-2027-01-01.jsonl": 10} {
 		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, size), 0o600); err != nil {
@@ -106,8 +108,8 @@ func TestPrune(t *testing.T) {
 	if err := events.Prune(dir, now, 30*24*time.Hour, 1); err != nil {
 		t.Fatal(err)
 	}
-	if left := ls(dir); left != "events-2026-12-31.jsonl events-2027-01-01.jsonl" {
-		t.Fatalf("today went: left %v", left)
+	if left := ls(dir); left != "events-2026-12-30.jsonl events-2026-12-31.jsonl events-2027-01-01.jsonl" {
+		t.Fatalf("today or yesterday went: left %v", left)
 	}
 	if fi, _ := os.Stat(filepath.Join(dir, "events-2026-12-31.jsonl")); fi.Size() != 150 {
 		t.Fatal("today's file was truncated")
@@ -130,6 +132,49 @@ func ls(dir string) string {
 		names = append(names, e.Name())
 	}
 	return strings.Join(names, " ")
+}
+
+// Goroutines record side by side, each span under its own parent; run
+// under -race.
+func TestRecorderConcurrent(t *testing.T) {
+	r := events.NewRecorder(time.Now())
+	root := r.Start(events.SpanCheck)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 20 {
+				sp := r.StartIn(root, events.SpanCheckLookup)
+				r.Set(sp, events.Int(events.AttrQueries, 1))
+				_ = r.Dur(sp)
+				r.End(sp)
+				_ = r.Spans()
+			}
+		}()
+	}
+	wg.Wait()
+	r.End(root)
+	spans := r.Spans()
+	if len(spans) != events.MaxSpans || r.Dropped() != 8*20+1-events.MaxSpans {
+		t.Fatalf("%d spans, %d dropped", len(spans), r.Dropped())
+	}
+	for _, s := range spans[1:] {
+		if s.Parent != 0 || len(s.Attrs()) != 1 {
+			t.Fatalf("span %+v", s)
+		}
+	}
+	// StartIn does not move the nesting of Start.
+	r = events.NewRecorder(time.Now())
+	outer := r.Start(events.SpanCheck)
+	side := r.StartIn(-1, events.SpanCheckLookup)
+	inner := r.Start(events.SpanDBOpen)
+	r.End(side)
+	r.End(inner)
+	after := r.Start(events.SpanDBClose)
+	if s := r.Spans(); s[inner].Parent != int(outer) || s[after].Parent != int(outer) || s[side].Parent != -1 {
+		t.Fatalf("nesting %+v", s)
+	}
 }
 
 // Past MaxSpans a span is counted, not recorded; past MaxLineBytes the
@@ -158,17 +203,6 @@ func TestCaps(t *testing.T) {
 	}
 	if len(line) > events.MaxLineBytes || back.Spans != nil || back.DroppedSpans != events.MaxSpans+5 || !back.Truncated || len(back.Advisories) == 0 {
 		t.Fatalf("capped line: %d bytes, %d spans, %d dropped, truncated %v, %d advisories", len(line), len(back.Spans), back.DroppedSpans, back.Truncated, len(back.Advisories))
-	}
-}
-
-func TestDir(t *testing.T) {
-	t.Setenv("FASTVULN_LOG_DIR", "")
-	if got := events.Dir(filepath.Join("root")); got != filepath.Join("root", "logs") {
-		t.Fatalf("dir %s", got)
-	}
-	t.Setenv("FASTVULN_LOG_DIR", "elsewhere")
-	if got := events.Dir("root"); got != "elsewhere" {
-		t.Fatalf("FASTVULN_LOG_DIR: dir %s", got)
 	}
 }
 

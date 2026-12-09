@@ -100,6 +100,7 @@ func pipeline(t *testing.T, st *stream.Store) {
 	before, _ := e.Snapshot()
 
 	// A developer machine: sync into a local database and query it mapped.
+	t.Setenv("FASTVULN_LOG_DIR", t.TempDir()) // a sync prunes the log: not the real one
 	db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir()})
 	if err != nil {
 		t.Fatal(err)

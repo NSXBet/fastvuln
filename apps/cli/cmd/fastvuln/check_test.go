@@ -139,13 +139,13 @@ func TestCheckSyncFirst(t *testing.T) {
 // Every check is recorded (counts and ids, no package names); stats sums
 // them per trigger and status shows the two clocks.
 func TestMetricsStatsStatus(t *testing.T) {
-	logEnv(t)
+	logs := logEnv(t)
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	var out, errOut bytes.Buffer
 	check([]string{"--cache-dir", root, "npm", "evil", "1.0.0"}, nil, &out, &errOut)
 	check([]string{"--cache-dir", root, "--trigger", "install:bun", "npm", "lodash", "4.17.21"}, nil, &out, &errOut)
 
-	log := readLogs(t, root)
+	log := readLogs(t, logs)
 	if strings.Contains(log, "lodash") || strings.Contains(log, "evil") {
 		t.Fatalf("log names a package:\n%s", log)
 	}

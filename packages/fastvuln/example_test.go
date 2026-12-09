@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -101,6 +102,8 @@ func TestMain(m *testing.M) {
 		log.Fatal(err)
 	}
 	exampleRoot = dir
+	// A sync prunes the metrics log: the tests', not the user's.
+	_ = os.Setenv("FASTVULN_LOG_DIR", filepath.Join(dir, "logs"))
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

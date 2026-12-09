@@ -87,6 +87,8 @@ const env: Record<string, string | undefined> = {
   FASTVULN_FATAL_SEVERITY: undefined,
   FASTVULN_HOOK: undefined,
   FASTVULN_TRIGGER: undefined,
+  // The metrics log lives in the user state directory, not the cache.
+  FASTVULN_LOG_DIR: join(WORK, "logs"),
   npm_config_registry: `${server.url}/npm/`,
   pnpm_config_registry: `${server.url}/npm/`,
   npm_config_cache: join(WORK, "npm-cache"),

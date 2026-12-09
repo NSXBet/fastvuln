@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,7 +37,7 @@ const Version = 2
 const DefaultRetention = 30 * 24 * time.Hour
 
 // MaxLogBytes caps the log directory: past it Prune deletes the oldest
-// daily files, whatever their age, but never today's.
+// daily files, whatever their age, but never today's nor yesterday's.
 const MaxLogBytes = 32 << 20
 
 // MaxLineBytes caps one line. Past it Marshal drops the spans (counted in
@@ -150,13 +151,43 @@ func ErrorText(s string) string {
 	return s
 }
 
-// Dir is the log directory for a cache root: $FASTVULN_LOG_DIR, else
-// root/logs. One log serves every database under the root.
-func Dir(cacheRoot string) string {
-	if d := os.Getenv("FASTVULN_LOG_DIR"); d != "" {
-		return d
+// Dir is the log directory: $FASTVULN_LOG_DIR, else the user's state
+// directory, never the cache. One log serves every database of the user. A
+// cache is what CI jobs save and restore and cleaners wipe; a log there
+// would travel between machines and vanish with it.
+//
+//	Linux, BSD  $XDG_STATE_HOME/fastvuln/logs, else ~/.local/state/fastvuln/logs
+//	macOS       ~/Library/Logs/fastvuln
+//	Windows     %LOCALAPPDATA%\fastvuln\logs
+func Dir() (string, error) {
+	return dirFor(runtime.GOOS, os.Getenv, os.UserHomeDir)
+}
+
+func dirFor(goos string, getenv func(string) string, home func() (string, error)) (string, error) {
+	if d := getenv("FASTVULN_LOG_DIR"); d != "" {
+		return d, nil
 	}
-	return filepath.Join(cacheRoot, "logs")
+	switch goos {
+	case "windows":
+		if d := getenv("LOCALAPPDATA"); d != "" {
+			return filepath.Join(d, "fastvuln", "logs"), nil
+		}
+		return "", errors.New("events: %LOCALAPPDATA% is not set (set FASTVULN_LOG_DIR)")
+	case "darwin", "ios":
+		h, err := home()
+		if err != nil {
+			return "", fmt.Errorf("events: %w (set FASTVULN_LOG_DIR)", err)
+		}
+		return filepath.Join(h, "Library", "Logs", "fastvuln"), nil
+	}
+	if d := getenv("XDG_STATE_HOME"); filepath.IsAbs(d) { // the spec ignores a relative one
+		return filepath.Join(d, "fastvuln", "logs"), nil
+	}
+	h, err := home()
+	if err != nil {
+		return "", fmt.Errorf("events: %w (set FASTVULN_LOG_DIR)", err)
+	}
+	return filepath.Join(h, ".local", "state", "fastvuln", "logs"), nil
 }
 
 // Retention is how long Prune keeps daily files: $FASTVULN_LOG_DAYS days,
@@ -246,15 +277,24 @@ func Append(dir string, ev Event) error {
 
 // Prune deletes the daily files in dir whose day ended more than keep
 // before now, then the oldest ones while the files total more than
-// maxBytes. Today's file (and a later one, from a clock that moved) is
-// never deleted nor truncated: a process may be appending to it. A
-// missing directory is not an error.
+// maxBytes. Today's and yesterday's files (and later ones, from a clock
+// that moved) are never deleted nor truncated: a process may be appending
+// to them, yesterday's included around midnight UTC. A missing directory
+// is not an error.
+//
+// It takes no lock: two processes pruning at once (two databases' syncs
+// share the log) list the same files and delete them in the same order,
+// oldest first, so together they delete what one would, and a file the
+// other removed first is skipped.
 func Prune(dir string, now time.Time, keep time.Duration, maxBytes int64) error {
+	if dir == "" {
+		return nil
+	}
 	names, err := files(dir, time.Time{}) // oldest first
 	if err != nil {
 		return err
 	}
-	today := now.UTC().Truncate(24 * time.Hour)
+	spared := now.UTC().Truncate(24*time.Hour).Add(-24 * time.Hour) // yesterday and later stay
 	type file struct {
 		name string
 		size int64
@@ -264,7 +304,7 @@ func Prune(dir string, now time.Time, keep time.Duration, maxBytes int64) error 
 	var total int64
 	for _, name := range names {
 		day, _ := fileDate(name)
-		if !day.Before(today) {
+		if !day.Before(spared) {
 			continue
 		}
 		var size int64
@@ -274,8 +314,8 @@ func Prune(dir string, now time.Time, keep time.Duration, maxBytes int64) error 
 		all = append(all, file{name, size, now.Sub(day.Add(24*time.Hour)) > keep})
 		total += size
 	}
-	for _, name := range names { // today's and later count, never go
-		if day, _ := fileDate(name); !day.Before(today) {
+	for _, name := range names { // the spared files count, never go
+		if day, _ := fileDate(name); !day.Before(spared) {
 			if fi, err := os.Stat(filepath.Join(dir, name)); err == nil {
 				total += fi.Size()
 			}

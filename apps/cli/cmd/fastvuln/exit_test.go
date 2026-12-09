@@ -28,10 +28,20 @@ func TestMain(m *testing.M) {
 		main()
 		os.Exit(0)
 	}
-	os.Exit(m.Run())
+	// The metrics log of every test goes to a directory of the tests'
+	// own, never the user's; a test that reads it sets its own (logEnv).
+	dir, err := os.MkdirTemp("", "fastvuln-logs-")
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("FASTVULN_LOG_DIR", dir)
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
 }
 
 type proc struct {
+	logs  string // FASTVULN_LOG_DIR
 	args  []string
 	env   []string
 	dir   string
@@ -42,7 +52,7 @@ func (p proc) run(t *testing.T) (code int, stderr string) {
 	t.Helper()
 	raw, _ := json.Marshal(p.args)
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "FASTVULN_TEST_ARGS="+string(raw), "FASTVULN_NO_EVENTS=", "FASTVULN_LOG_DIR=", "FASTVULN_TIMINGS=", "TRACEPARENT=")
+	cmd.Env = append(os.Environ(), "FASTVULN_TEST_ARGS="+string(raw), "FASTVULN_NO_EVENTS=", "FASTVULN_LOG_DIR="+p.logs, "FASTVULN_TIMINGS=", "TRACEPARENT=")
 	cmd.Env = append(cmd.Env, p.env...)
 	cmd.Dir, cmd.Stdin = p.dir, strings.NewReader(p.stdin)
 	var errb strings.Builder
@@ -92,7 +102,7 @@ func TestOneLinePerProcess(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(bad, fastvuln.DefaultName), nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			return proc{args: []string{"check", "--cache-dir", bad, "npm", "lodash", "4.17.21"}, env: []string{"FASTVULN_LOG_DIR=" + filepath.Join(root, "logs")}}
+			return proc{args: []string{"check", "--cache-dir", bad, "npm", "lodash", "4.17.21"}}
 		}, want{2, "check", events.ErrDisk, 2}, false},
 		{"check serve", func(t *testing.T, root string) proc {
 			return proc{args: []string{"check", "--cache-dir", root, "--serve"}, stdin: `[{"ecosystem":"npm","name":"lodash","version":"4.17.21"}]` + "\n"}
@@ -132,11 +142,15 @@ func TestOneLinePerProcess(t *testing.T) {
 			}
 			root := cacheRoot(t, time.Now().Add(-time.Hour))
 			p := c.setup(t, root)
+			p.logs = filepath.Join(t.TempDir(), "logs")
 			code, stderr := p.run(t)
 			if code != c.want.code {
 				t.Fatalf("exit %d, want %d; stderr:\n%s", code, c.want.code, stderr)
 			}
-			evs := logLines(t, root)
+			evs := logLines(t, p.logs)
+			if strings.HasPrefix(p.logs, root) {
+				t.Fatal("the log is under the cache")
+			}
 			if len(evs) != 1 {
 				t.Fatalf("%d lines, want 1; stderr:\n%s", len(evs), stderr)
 			}
@@ -160,22 +174,21 @@ func TestOneLinePerProcess(t *testing.T) {
 	// A process started with a TRACEPARENT joins that trace.
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	const parent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
-	p := proc{args: []string{"check", "--cache-dir", root, "npm", "lodash", "4.17.21"}, env: []string{"TRACEPARENT=" + parent}}
+	p := proc{logs: filepath.Join(t.TempDir(), "logs"), args: []string{"check", "--cache-dir", root, "npm", "lodash", "4.17.21"}, env: []string{"TRACEPARENT=" + parent}}
 	if code, stderr := p.run(t); code != 0 {
 		t.Fatal(stderr)
 	}
-	if ev := logLines(t, root)[0]; ev.TraceID != "4bf92f3577b34da6a3ce929d0e0e4736" || ev.ParentSpanID != "00f067aa0ba902b7" || ev.SpanID == "00f067aa0ba902b7" {
+	if ev := logLines(t, p.logs)[0]; ev.TraceID != "4bf92f3577b34da6a3ce929d0e0e4736" || ev.ParentSpanID != "00f067aa0ba902b7" || ev.SpanID == "00f067aa0ba902b7" {
 		t.Fatalf("line %+v", ev)
 	}
 
 	// FASTVULN_NO_EVENTS=1: no line, no directory.
 	p.env = []string{"FASTVULN_NO_EVENTS=1"}
-	root = cacheRoot(t, time.Now().Add(-time.Hour))
-	p.args[2] = root
+	p.logs = filepath.Join(t.TempDir(), "logs")
 	if code, _ := p.run(t); code != 0 {
 		t.Fatal("exit")
 	}
-	if _, err := os.Stat(filepath.Join(root, "logs")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(p.logs); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("logs with FASTVULN_NO_EVENTS=1: %v", err)
 	}
 }

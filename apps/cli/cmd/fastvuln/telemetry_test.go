@@ -23,21 +23,23 @@ import (
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream/oci"
 )
 
-// logEnv turns the log on, in its default place, whatever the
-// environment running the tests says.
-func logEnv(t *testing.T) {
+// logEnv turns the log on, in a directory of the test's own, whatever the
+// environment running the tests says, and returns the directory.
+func logEnv(t *testing.T) string {
 	t.Helper()
+	dir := filepath.Join(t.TempDir(), "logs")
 	t.Setenv("FASTVULN_NO_EVENTS", "")
-	t.Setenv("FASTVULN_LOG_DIR", "")
+	t.Setenv("FASTVULN_LOG_DIR", dir)
 	t.Setenv("FASTVULN_TIMINGS", "")
+	return dir
 }
 
-// readLogs is every byte of the metrics log under a cache root.
-func readLogs(t *testing.T, root string) string {
+// readLogs is every byte of the metrics log in dir.
+func readLogs(t *testing.T, dir string) string {
 	t.Helper()
-	names, err := filepath.Glob(filepath.Join(root, "logs", "events-*.jsonl"))
+	names, err := filepath.Glob(filepath.Join(dir, "events-*.jsonl"))
 	if err != nil || len(names) == 0 {
-		t.Fatalf("no log under %s: %v", root, err)
+		t.Fatalf("no log in %s: %v", dir, err)
 	}
 	var b strings.Builder
 	for _, n := range names {
@@ -50,9 +52,9 @@ func readLogs(t *testing.T, root string) string {
 	return b.String()
 }
 
-func logLines(t *testing.T, root string) []events.Event {
+func logLines(t *testing.T, dir string) []events.Event {
 	t.Helper()
-	evs, bad, err := events.Read(filepath.Join(root, "logs"), time.Time{})
+	evs, bad, err := events.Read(dir, time.Time{})
 	if err != nil || bad != 0 {
 		t.Fatalf("read log: %v, %d bad", err, bad)
 	}
@@ -62,20 +64,20 @@ func logLines(t *testing.T, root string) []events.Event {
 // The log of a check for a named package holds neither the package, nor
 // its version, nor the cache directory, nor the home directory.
 func TestLogPrivacy(t *testing.T) {
-	logEnv(t)
+	logs := logEnv(t)
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	var out, errOut bytes.Buffer
 	if code := check([]string{"--cache-dir", root, "npm", "lodash", "4.17.20"}, nil, &out, &errOut); code != fastvuln.ExitFindings {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	log := readLogs(t, root)
+	log := readLogs(t, logs)
 	home, _ := os.UserHomeDir()
 	for _, secret := range []string{"lodash", "4.17.20", root, filepath.Base(root), home} {
 		if secret != "" && strings.Contains(log, secret) {
 			t.Errorf("log contains %q:\n%s", secret, log)
 		}
 	}
-	evs := logLines(t, root)
+	evs := logLines(t, logs)
 	if len(evs) != 1 {
 		t.Fatalf("%d lines, want 1", len(evs))
 	}
@@ -93,7 +95,7 @@ func TestLogPrivacy(t *testing.T) {
 	if got := strings.Join(names, " "); got != "flags db.locate check db.open check.lookup db.close report.render" {
 		t.Fatalf("spans %s", got)
 	}
-	if fi, err := os.Stat(filepath.Join(root, "logs")); err != nil || (fi.Mode().Perm() != 0o700 && os.PathSeparator == '/') {
+	if fi, err := os.Stat(logs); err != nil || (fi.Mode().Perm() != 0o700 && os.PathSeparator == '/') {
 		t.Fatalf("logs dir %v %v", fi.Mode(), err)
 	}
 }
@@ -101,7 +103,7 @@ func TestLogPrivacy(t *testing.T) {
 // A command that fails before it has an answer still writes its line, with
 // an error code; a usage error keeps no text, since it may quote input.
 func TestLogEarlyFailure(t *testing.T) {
-	logEnv(t)
+	logs := logEnv(t)
 	root := t.TempDir()
 	// The database directory is a file: reading its state fails.
 	if err := os.WriteFile(filepath.Join(root, fastvuln.DefaultName), []byte("x"), 0o600); err != nil {
@@ -117,7 +119,7 @@ func TestLogEarlyFailure(t *testing.T) {
 	if code := scan([]string{"--cache-dir", root, filepath.Join(root, "none")}, &out, &errOut); code != fastvuln.ExitNoAnswer {
 		t.Fatalf("scan: exit %d", code)
 	}
-	evs := logLines(t, root)
+	evs := logLines(t, logs)
 	if len(evs) != 3 {
 		t.Fatalf("%d lines, want 3", len(evs))
 	}
@@ -130,7 +132,7 @@ func TestLogEarlyFailure(t *testing.T) {
 	if ev := evs[2]; ev.ErrorCode == "" || strings.Contains(ev.Error, root) {
 		t.Fatalf("failed scan: %+v", ev)
 	}
-	if strings.Contains(readLogs(t, root), "lodash") {
+	if strings.Contains(readLogs(t, logs), "lodash") {
 		t.Fatal("a failure line names the package")
 	}
 
@@ -138,7 +140,7 @@ func TestLogEarlyFailure(t *testing.T) {
 	before := len(evs)
 	check([]string{"--cache-dir", root, "-h"}, nil, &out, &errOut)
 	check([]string{"--cache-dir", root, "--nope"}, nil, &out, &errOut)
-	if n := len(logLines(t, root)); n != before {
+	if n := len(logLines(t, logs)); n != before {
 		t.Fatalf("help wrote %d lines", n-before)
 	}
 
@@ -157,12 +159,12 @@ func TestLogEarlyFailure(t *testing.T) {
 
 // FASTVULN_NO_EVENTS=1 writes nothing, not even the directory.
 func TestLogOff(t *testing.T) {
-	logEnv(t)
+	logs := logEnv(t)
 	t.Setenv("FASTVULN_NO_EVENTS", "1")
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	var out, errOut bytes.Buffer
 	check([]string{"--cache-dir", root, "npm", "lodash", "4.17.20"}, nil, &out, &errOut)
-	if _, err := os.Stat(filepath.Join(root, "logs")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(logs); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("logs dir exists: %v", err)
 	}
 }
@@ -172,8 +174,6 @@ func TestLogOff(t *testing.T) {
 func TestTimingsStatsTrace(t *testing.T) {
 	logEnv(t)
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
-	logs := filepath.Join(t.TempDir(), "elsewhere")
-	t.Setenv("FASTVULN_LOG_DIR", logs)
 	t.Setenv("FASTVULN_TIMINGS", "1")
 	var out, errOut bytes.Buffer
 	if code := check([]string{"--cache-dir", root, "npm", "lodash", "4.17.21"}, nil, &out, &errOut); code != 0 {
@@ -187,7 +187,7 @@ func TestTimingsStatsTrace(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	if _, err := os.Stat(filepath.Join(root, "logs")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("FASTVULN_LOG_DIR ignored")
+		t.Fatal("a log under the cache root")
 	}
 
 	out.Reset()
@@ -240,14 +240,14 @@ func TestTimingsStatsTrace(t *testing.T) {
 // A check --sync is one line: the sync is its refresh phase, its failure
 // the line's error code.
 func TestLogInlineSync(t *testing.T) {
-	logEnv(t)
+	logs := logEnv(t)
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	var out, errOut bytes.Buffer
 	args := []string{"--cache-dir", root, "--sync", "--sync-timeout", "5s", "--oci", "127.0.0.1:1/none/bundle:current", "npm", "lodash", "4.17.21"}
 	if code := check(args, nil, &out, &errOut); code != 0 {
 		t.Fatalf("exit %d: %s", code, errOut.String())
 	}
-	evs := logLines(t, root)
+	evs := logLines(t, logs)
 	if len(evs) != 1 || evs[0].ErrorCode != events.ErrNetwork || evs[0].Database != "fresh" || evs[0].Spans[2].Name != events.SpanRefresh {
 		t.Fatalf("lines %+v", evs)
 	}

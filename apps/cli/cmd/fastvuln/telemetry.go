@@ -50,14 +50,11 @@ func exportTrace() {
 	}
 }
 
-// logDirFor is the metrics log's directory for a --cache-dir value, as
-// DB.LogDir would say; "" when there is none to find.
-func logDirFor(cacheDir string) string {
-	root, err := resolveRoot(cacheDir)
-	if err != nil {
-		return os.Getenv("FASTVULN_LOG_DIR")
-	}
-	return events.Dir(root)
+// logDir is the metrics log's directory, as DB.LogDir would say: the
+// user's state directory, whatever the cache; "" when there is none.
+func logDir() string {
+	d, _ := events.Dir()
+	return d
 }
 
 func resolveRoot(cacheDir string) (string, error) {
@@ -91,7 +88,7 @@ func startCommand(kind string, stderr io.Writer) *cmdLog {
 // located says where the log goes, once the flags are parsed.
 func (l *cmdLog) located(cacheDir, trigger string) {
 	l.ev.Trigger = trigger
-	l.dir = logDirFor(cacheDir)
+	l.dir = logDir()
 	if root, err := resolveRoot(cacheDir); err == nil {
 		l.paths = append(l.paths, root)
 	}
@@ -151,7 +148,7 @@ func record(db *fastvuln.DB, ev events.Event, stderr io.Writer) {
 }
 
 // recordFailure records a command that failed before it had a database to
-// ask where its log is: the log of cacheDir ("" for the default root).
+// open; cacheDir ("" for the default) is left out of the error text.
 func recordFailure(kind, trigger, cacheDir string, err error, stderr io.Writer) {
 	if eventsOff() {
 		return
@@ -179,7 +176,7 @@ func emit(dir string, ev *events.Event, stderr io.Writer) {
 	}
 	t := processTrace()
 	ev.TraceID, ev.SpanID, ev.ParentSpanID = t.TraceID, t.SpanID, t.ParentSpanID
-	ev.FastvulnVersion, ev.OS, ev.Arch = version, runtime.GOOS, runtime.GOARCH
+	ev.FastvulnVersion, ev.OS, ev.Arch = currentVersion(), runtime.GOOS, runtime.GOARCH
 	setRusage(ev)
 	ev.ProcessUs = time.Since(processStart).Microseconds()
 	line, err := events.Marshal(ev)
