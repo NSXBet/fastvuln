@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
@@ -190,21 +191,38 @@ func (r *Report) ExitCode() int {
 // Check answers queries from the local database. A missing database is not
 // an error: every query is unknown with ReasonNoDatabase, and the report's
 // database status is missing. Only the ecosystems the queries name are
-// mapped.
+// mapped. An events.Recorder in ctx (events.WithRecorder) receives the
+// phases: check, and inside it db.open, check.lookup and db.close.
 func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*Report, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	rec := events.FromContext(ctx)
+	whole := rec.Start(events.SpanCheck)
+	defer rec.End(whole)
 	need := map[string]bool{}
 	for _, q := range queries {
 		need[q.Ecosystem] = true
 	}
+	sp := rec.Start(events.SpanDBOpen)
 	c, err := db.newChecker(opts, func(shard string) bool { return need[shard] })
 	if err != nil {
+		rec.End(sp)
 		return nil, err
 	}
-	defer c.Close()
-	return c.Check(queries), nil
+	rec.Set(sp, events.Int(events.AttrEcosystems, len(c.loaded)))
+	rec.End(sp)
+	sp = rec.Start(events.SpanCheckLookup)
+	rep := c.Check(queries)
+	rec.Set(sp, events.Int(events.AttrQueries, rep.Summary.Queries), events.Int(events.AttrVulnerable, rep.Summary.Vulnerable), events.Int(events.AttrUnknown, rep.Summary.Unknown))
+	rec.End(sp)
+	if v, ok := events.ValueOf(string(rep.Database.Status)); ok {
+		rec.Set(whole, events.Enum(events.AttrStatus, v))
+	}
+	sp = rec.Start(events.SpanDBClose)
+	_ = c.Close()
+	rec.End(sp)
+	return rep, nil
 }
 
 // Checker answers many checks from one snapshot of the database, kept open

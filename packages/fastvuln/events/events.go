@@ -1,11 +1,16 @@
-// Package events is fastvuln's local metrics log: one JSON line per sync and
-// per check, appended to a file next to the database, read back by
-// `fastvuln stats`.
+// Package events is fastvuln's local metrics log: one JSON line per
+// command (a sync, a check, a scan), with the phases it went through, in a
+// daily file under the cache root's logs directory, read back by
+// `fastvuln stats` and `fastvuln trace`.
 //
 // It records counts, durations, outcomes and advisory ids, never package
 // names, versions or paths: the log would otherwise be an inventory of a
-// machine's dependencies. The file is created 0600. Writing is best effort:
-// a caller must never turn a failure to log into a different verdict.
+// machine's dependencies. Span attributes are integers, booleans or
+// declared enum values (Value), so no free text reaches the log through
+// them; the one free text field, Error, is clipped and has the home
+// directory replaced by ~. Files are 0600 in a 0700 directory. Nothing is
+// sent anywhere. Writing is best effort: a caller must never turn a failure
+// to log into a different verdict.
 package events
 
 import (
@@ -16,18 +21,19 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
 
-// File is the log's name in a database directory; a rotated log keeps one
-// previous file, File + ".1".
-const File = "events.jsonl"
+// Version is the Event format version. 2 added spans, trace identity,
+// whole-process numbers and error codes, and moved the log to daily files.
+const Version = 2
 
-// MaxSize is the size past which Rotate starts a new file.
-const MaxSize = 4 << 20
-
-// Version is the Event format version.
-const Version = 1
+// DefaultRetention is how long daily files are kept, when
+// $FASTVULN_LOG_DAYS does not say otherwise.
+const DefaultRetention = 30 * 24 * time.Hour
 
 // Kinds of Event.
 const (
@@ -35,18 +41,39 @@ const (
 	KindCheck = "check"
 )
 
-// Event is one line of the log.
+// Event is one line of the log: one command.
 type Event struct {
 	V    int       `json:"v"`
 	Kind string    `json:"kind"`
-	At   time.Time `json:"at"` // when it started
+	At   time.Time `json:"at"` // when the command started
 	// Trigger is who ran it: "cli", "timer", "install:bun", "install:npm", …
-	Trigger    string `json:"trigger"`
-	DurationUs int64  `json:"duration_us"`
+	Trigger string `json:"trigger"`
+	// DurationUs is the command's own time, from its start (At) to its end;
+	// ProcessUs is the whole process's, from its start to just before the
+	// line is written.
+	DurationUs int64 `json:"duration_us"`
 
-	// Sync. Outcome is empty when it failed, Error set.
-	Outcome string `json:"outcome,omitempty"`
-	Error   string `json:"error,omitempty"`
+	// Trace identity, W3C trace context: a line adopts the trace of a
+	// TRACEPARENT it was started with, and names that span its parent.
+	TraceID      string `json:"trace_id,omitempty"`
+	SpanID       string `json:"span_id,omitempty"`
+	ParentSpanID string `json:"parent_span_id,omitempty"`
+
+	// The process. CPU and RSS come from getrusage; absent on Windows.
+	ProcessUs       int64  `json:"process_us,omitempty"`
+	CPUUserUs       int64  `json:"cpu_user_us,omitempty"`
+	CPUSysUs        int64  `json:"cpu_sys_us,omitempty"`
+	MaxRSSKB        int64  `json:"max_rss_kb,omitempty"`
+	FastvulnVersion string `json:"fastvuln_version,omitempty"`
+	OS              string `json:"os,omitempty"`
+	Arch            string `json:"arch,omitempty"`
+
+	// Outcome is a sync's (or a check's inline sync's); empty when it
+	// failed. Error and ErrorCode say why a sync failed, or why a command
+	// failed before it had an answer (then a check has no Database).
+	Outcome   string    `json:"outcome,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	ErrorCode ErrorCode `json:"error_code,omitempty"`
 	// Bytes is what the sync downloaded of the bundle: the compressed size
 	// of the Files it fetched. Reused counts the files it took from the
 	// database it replaced, because they had not changed.
@@ -67,83 +94,240 @@ type Event struct {
 	Advisories []string `json:"advisories,omitempty"` // primary ids of the findings
 	Severities Counts   `json:"severities,omitempty"` // findings by worst severity, malware apart
 	Skipped    int      `json:"skipped,omitempty"`    // lockfile entries a scan could not check
+
+	// Spans are the command's phases, in the order they started.
+	Spans []Span `json:"spans,omitempty"`
 }
 
 // Counts are findings by severity: "malware", "critical", "high", ….
 type Counts map[string]int
 
-// Append writes ev as one line to the log in dir, creating it 0600.
-func Append(dir string, ev Event) error {
+// ErrorCode is the category of a failure: a closed set, so the log can be
+// counted by cause without reading free text.
+type ErrorCode string
+
+// Error codes, in Event.ErrorCode.
+const (
+	ErrTimeout  ErrorCode = "timeout"  // a deadline passed: the network, a --sync-timeout
+	ErrDNS      ErrorCode = "dns"      // a host name did not resolve
+	ErrNetwork  ErrorCode = "network"  // a connection refused, reset or unreachable
+	ErrHTTP4xx  ErrorCode = "http_4xx" // the registry answered 4xx (401/403: credentials)
+	ErrHTTP5xx  ErrorCode = "http_5xx" // the registry answered 5xx
+	ErrChecksum ErrorCode = "checksum" // a download did not match its digest
+	ErrRollback ErrorCode = "rollback" // the stream named an older bundle than the installed one
+	ErrBackoff  ErrorCode = "backoff"  // a recent failure: not retrying yet
+	ErrDisk     ErrorCode = "disk"     // a file could not be read or written
+	ErrLock     ErrorCode = "lock"     // another sync held the lock too long
+	ErrCanceled ErrorCode = "canceled" // the command was interrupted
+	ErrUsage    ErrorCode = "usage"    // bad arguments or input
+	ErrOther    ErrorCode = "other"    // none of the above
+)
+
+// maxErrorText is how many bytes of Error are kept.
+const maxErrorText = 200
+
+// ErrorText is s fit for Error: the home directory replaced by ~, clipped.
+func ErrorText(s string) string {
+	if home, err := os.UserHomeDir(); err == nil && len(home) > 1 {
+		s = strings.ReplaceAll(s, home, "~")
+	}
+	if len(s) > maxErrorText {
+		return s[:maxErrorText] + "…"
+	}
+	return s
+}
+
+// Dir is the log directory for a cache root: $FASTVULN_LOG_DIR, else
+// root/logs. One log serves every database under the root.
+func Dir(cacheRoot string) string {
+	if d := os.Getenv("FASTVULN_LOG_DIR"); d != "" {
+		return d
+	}
+	return filepath.Join(cacheRoot, "logs")
+}
+
+// Retention is how long Prune keeps daily files: $FASTVULN_LOG_DAYS days,
+// else DefaultRetention.
+func Retention() time.Duration {
+	if n, err := strconv.Atoi(os.Getenv("FASTVULN_LOG_DAYS")); err == nil && n > 0 {
+		return time.Duration(n) * 24 * time.Hour
+	}
+	return DefaultRetention
+}
+
+const (
+	filePrefix = "events-"
+	fileSuffix = ".jsonl"
+	dateLayout = "2006-01-02"
+)
+
+// FileName is the daily file for t: events-YYYY-MM-DD.jsonl, by UTC date.
+func FileName(t time.Time) string {
+	return filePrefix + t.UTC().Format(dateLayout) + fileSuffix
+}
+
+// fileDate parses a daily file's name; ok false for any other file.
+func fileDate(name string) (time.Time, bool) {
+	s, ok := strings.CutPrefix(name, filePrefix)
+	if !ok {
+		return time.Time{}, false
+	}
+	if s, ok = strings.CutSuffix(s, fileSuffix); !ok {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(dateLayout, s)
+	return t, err == nil
+}
+
+// Marshal encodes ev as one line, newline included, at the current Version.
+func Marshal(ev *Event) ([]byte, error) {
 	ev.V = Version
-	b, err := json.Marshal(ev)
+	return append(appendEvent(make([]byte, 0, 1024), ev), '\n'), nil
+}
+
+// WriteLine appends line to the daily file of at in dir, creating the
+// directory 0700 and the file 0600. One write per line: appends from
+// concurrent processes do not interleave. No fsync: a line lost to a crash
+// is a metric lost, not data.
+func WriteLine(dir string, at time.Time, line []byte) error {
+	f, err := os.OpenFile(filepath.Join(dir, FileName(at)), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if errors.Is(err, os.ErrNotExist) {
+		if err = os.MkdirAll(dir, 0o700); err == nil {
+			f, err = os.OpenFile(filepath.Join(dir, FileName(at)), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		}
+	}
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	f, err := os.OpenFile(filepath.Join(dir, File), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	// One write per line: appends from concurrent processes do not interleave.
-	_, err = f.Write(append(b, '\n'))
+	_, err = f.Write(line)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	return err
 }
 
-// Rotate moves the log aside once it passes MaxSize, keeping one previous
-// file. Call it with the database's sync lock held, so two processes do not
-// rotate at once; a process appending meanwhile writes to whichever file it
-// opened, and nothing is lost.
-func Rotate(dir string) error {
-	path := filepath.Join(dir, File)
-	fi, err := os.Stat(path)
-	if errors.Is(err, os.ErrNotExist) || (err == nil && fi.Size() < MaxSize) {
+// Append writes ev as one line to its day's file in dir.
+func Append(dir string, ev Event) error {
+	b, err := Marshal(&ev)
+	if err != nil {
+		return err
+	}
+	return WriteLine(dir, ev.At, b)
+}
+
+// Prune deletes the daily files in dir whose day ended more than keep
+// before now. A missing directory is not an error.
+func Prune(dir string, now time.Time, keep time.Duration) error {
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return os.Rename(path, path+".1")
-}
-
-// Read returns the events in dir at or after since, oldest first, from the
-// previous file and the current one. Lines it cannot parse (a newer format,
-// a torn write) are counted in bad and skipped.
-func Read(dir string, since time.Time) (evs []Event, bad int, err error) {
-	for _, name := range []string{File + ".1", File} {
-		f, err := os.Open(filepath.Join(dir, name))
-		if errors.Is(err, os.ErrNotExist) {
+	var errs []error
+	for _, e := range ents {
+		day, ok := fileDate(e.Name())
+		if !ok || now.Sub(day.Add(24*time.Hour)) <= keep {
 			continue
 		}
-		if err != nil {
-			return nil, 0, err
+		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
 		}
-		r := bufio.NewReader(f)
-		for {
-			line, rerr := r.ReadBytes('\n')
-			if len(line) > 0 {
-				var ev Event
-				if json.Unmarshal(line, &ev) != nil || ev.V != Version {
-					bad++
-				} else if !ev.At.Before(since) {
-					evs = append(evs, ev)
-				}
-			}
-			if rerr != nil {
-				if !errors.Is(rerr, io.EOF) {
-					err = rerr
-				}
-				break
-			}
+	}
+	return errors.Join(errs...)
+}
+
+// files are the daily files in dir from the day of since on, oldest first.
+func files(dir string, since time.Time) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	first := since.UTC().Truncate(24 * time.Hour)
+	var names []string
+	for _, e := range ents {
+		if day, ok := fileDate(e.Name()); ok && !day.Before(first) {
+			names = append(names, e.Name())
 		}
-		_ = f.Close()
+	}
+	sort.Strings(names) // the date sorts as text
+	return names, nil
+}
+
+// Read returns the events in dir at or after since, oldest file first.
+// Lines it cannot parse (another format version, a torn write) are counted
+// in bad and skipped.
+func Read(dir string, since time.Time) (evs []Event, bad int, err error) {
+	names, err := files(dir, since)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, name := range names {
+		n, err := readFile(filepath.Join(dir, name), func(ev Event) {
+			if !ev.At.Before(since) {
+				evs = append(evs, ev)
+			}
+		})
+		bad += n
 		if err != nil {
 			return nil, 0, fmt.Errorf("events: %s: %w", name, err)
 		}
 	}
 	return evs, bad, nil
+}
+
+// Last returns the last n events in dir that keep accepts, oldest first,
+// reading the newest files first and stopping once it has n.
+func Last(dir string, n int, keep func(Event) bool) (evs []Event, bad int, err error) {
+	names, err := files(dir, time.Time{})
+	if err != nil {
+		return nil, 0, err
+	}
+	for i := len(names) - 1; i >= 0 && len(evs) < n; i-- {
+		var day []Event
+		b, err := readFile(filepath.Join(dir, names[i]), func(ev Event) {
+			if keep == nil || keep(ev) {
+				day = append(day, ev)
+			}
+		})
+		bad += b
+		if err != nil {
+			return nil, 0, fmt.Errorf("events: %s: %w", names[i], err)
+		}
+		evs = append(day[max(0, len(day)-(n-len(evs))):], evs...)
+	}
+	return evs, bad, nil
+}
+
+func readFile(path string, each func(Event)) (bad int, err error) {
+	f, err := os.Open(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil // pruned meanwhile
+	}
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close() //nolint:errcheck // read only
+	r := bufio.NewReader(f)
+	for {
+		line, rerr := r.ReadBytes('\n')
+		if len(line) > 0 {
+			var ev Event
+			if json.Unmarshal(line, &ev) != nil || ev.V != Version {
+				bad++
+			} else {
+				each(ev)
+			}
+		}
+		if rerr != nil {
+			if errors.Is(rerr, io.EOF) {
+				return bad, nil
+			}
+			return bad, rerr
+		}
+	}
 }

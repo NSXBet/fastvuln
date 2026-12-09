@@ -2,9 +2,11 @@ package fastvuln
 
 import (
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
@@ -67,6 +69,10 @@ func Open(opts Options) (*DB, error) {
 
 // Dir is the directory holding this database.
 func (db *DB) Dir() string { return db.local.Dir }
+
+// LogDir is the metrics log's directory, shared by every database under
+// the same cache root: $FASTVULN_LOG_DIR, else <cache root>/logs.
+func (db *DB) LogDir() string { return events.Dir(filepath.Dir(db.local.Dir)) }
 
 // State describes the installed database: where it came from, when it was
 // built and last confirmed current. It returns an error wrapping

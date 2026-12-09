@@ -132,7 +132,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		return nil, err
 	}
 	defer unlock()
-	_ = events.Rotate(db.local.Dir) // under the lock: one rotation at a time
+	_ = events.Prune(db.LogDir(), db.now(), events.Retention()) // under the lock: one pruner at a time
 	now := db.now().UTC()
 	origin := st.Backend.String()
 	cur, stateErr := db.local.State()
