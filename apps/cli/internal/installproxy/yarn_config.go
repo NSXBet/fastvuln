@@ -15,7 +15,7 @@ import (
 // Accept the direct entry point of an installed @yarnpkg/cli-dist package,
 // not executables that choose Yarn at runtime (Corepack, shell launchers
 // or a checkout's own tool). As with other tools, PATH itself is trusted.
-func standaloneYarn(dir, bin string) (string, error) {
+func standaloneYarn(dir, bin, home string) (string, error) {
 	refused := errors.New("install proxy requires standalone Yarn 4 from @yarnpkg/cli-dist on PATH, not a project launcher or Corepack")
 	if !filepath.IsAbs(bin) {
 		return "", refused
@@ -28,7 +28,11 @@ func standaloneYarn(dir, bin string) (string, error) {
 	if err != nil {
 		return "", refused
 	}
-	if root := yarnLauncherRoot(physical); root != "" {
+	home = filepath.Clean(home)
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+	if root := yarnLauncherRoot(physical, home); root != "" {
 		for _, candidate := range []string{bin, path} {
 			rel, err := filepath.Rel(root, candidate)
 			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
@@ -63,21 +67,19 @@ func standaloneYarn(dir, bin string) (string, error) {
 	return path, nil
 }
 
-// Stop at the nearest checkout, even when that checkout is inside a
-// separate repository such as a Git-managed home directory. Without
-// Git, retain the outermost Yarn project marker as the boundary.
-func yarnLauncherRoot(dir string) string {
+// The outermost marked ancestor covers all the enclosing projects.
+// A Git-managed home directory is not a project boundary.
+func yarnLauncherRoot(dir, home string) string {
 	var project string
 	for _, base := range ancestors(dir) {
-		git := filepath.Join(base, ".git")
-		info, err := os.Stat(git)
-		if err == nil && info.IsDir() {
-			_, err = os.Stat(filepath.Join(git, "HEAD"))
+		if base == home || base == filepath.Dir(base) {
+			break
 		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return base
+		if yarnGitMarker(base) {
+			project = base
+			continue
 		}
-		for _, marker := range []string{"package.json", "yarn.lock"} {
+		for _, marker := range []string{"package.json", ".yarnrc.yml", "yarn.lock"} {
 			if _, err := os.Stat(filepath.Join(base, marker)); !errors.Is(err, os.ErrNotExist) {
 				project = base
 				break
@@ -85,6 +87,27 @@ func yarnLauncherRoot(dir string) string {
 		}
 	}
 	return project
+}
+
+func yarnGitMarker(base string) bool {
+	git := filepath.Join(base, ".git")
+	info, err := os.Stat(git)
+	if err != nil {
+		return false
+	}
+	if !info.IsDir() {
+		data, err := readYarnFile(git, 4096)
+		target, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
+		if err != nil || !ok || target == "" || strings.ContainsAny(target, "\r\n\x00") {
+			return false
+		}
+		git = target
+		if !filepath.IsAbs(git) {
+			git = filepath.Join(base, git)
+		}
+	}
+	head, err := os.Stat(filepath.Join(git, "HEAD"))
+	return err == nil && head.Mode().IsRegular()
 }
 
 func readYarnFile(path string, limit int64) ([]byte, error) {

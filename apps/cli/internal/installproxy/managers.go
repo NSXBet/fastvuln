@@ -186,7 +186,7 @@ func readYarn(ctx context.Context, env Env, dir, bin string) (ToolConfig, error)
 	if err := verifyYarnProbeConfig(env, dir); err != nil {
 		return ToolConfig{}, err
 	}
-	standalone, err := standaloneYarn(dir, bin)
+	standalone, err := standaloneYarn(dir, bin, env.Get("HOME"))
 	if err != nil {
 		return ToolConfig{}, err
 	}

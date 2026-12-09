@@ -282,6 +282,11 @@ func TestStandaloneYarnInDotfilesHome(t *testing.T) {
 		"home/.git/HEAD":                                              "ref: refs/heads/dotfiles\n",
 		"home/src/app/.git/HEAD":                                      "ref: refs/heads/main\n",
 		"home/src/app/packages/ui/package.json":                       "{}",
+		"home/src/app/nested/.git/HEAD":                               "ref: refs/heads/nested\n",
+		"home/src/app/nested/packages/ui/package.json":                "{}",
+		"home/src/app/vendor/lib/.git":                                "gitdir: ../../.git/modules/lib\n",
+		"home/src/app/.git/modules/lib/HEAD":                          "ref: refs/heads/submodule\n",
+		"home/src/app/vendor/lib/packages/ui/package.json":            "{}",
 		"home/.local/lib/node_modules/@yarnpkg/cli-dist/package.json": manifest,
 		"home/src/app/tools/cli-dist/package.json":                    manifest,
 		installed:    bundle,
@@ -293,11 +298,48 @@ func TestStandaloneYarnInDotfilesHome(t *testing.T) {
 		}
 	}
 
-	cwd := filepath.Join(dir, "home/src/app/packages/ui")
-	if _, err := standaloneYarn(cwd, filepath.Join(dir, installed)); err != nil {
-		t.Errorf("standalone Yarn outside the nested checkout was refused: %v", err)
+	for _, tc := range []struct{ name, cwd string }{
+		{"checkout", "home/src/app/packages/ui"},
+		{"nested checkout", "home/src/app/nested/packages/ui"},
+		{"submodule", "home/src/app/vendor/lib/packages/ui"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cwd := filepath.Join(dir, tc.cwd)
+			home := filepath.Join(dir, "home")
+			if _, err := standaloneYarn(cwd, filepath.Join(dir, installed), home); err != nil {
+				t.Errorf("standalone Yarn outside the project was refused: %v", err)
+			}
+			if _, err := standaloneYarn(cwd, filepath.Join(dir, projectLocal), home); err == nil {
+				t.Error("accepted a launcher inside the enclosing project")
+			}
+		})
 	}
-	if _, err := standaloneYarn(cwd, filepath.Join(dir, projectLocal)); err == nil {
-		t.Error("accepted a launcher inside the checkout but outside the current package")
+}
+
+func TestYarnLauncherProjectMarkers(t *testing.T) {
+	dir := writeFiles(t, map[string]string{
+		"home/.git/HEAD":          "ref: refs/heads/dotfiles\n",
+		"home/config/.yarnrc.yml": "{}\n",
+		"home/worktree/.git":      "gitdir: ../metadata\n",
+		"home/metadata/HEAD":      "ref: refs/heads/main\n",
+		"home/invalid/.git":       "not a gitdir\n",
+		"home/missing/.git":       "gitdir: ../does-not-exist\n",
+		"home/empty/.git/keep":    "",
+	})
+	home := filepath.Join(dir, "home")
+	for _, tc := range []struct {
+		dir     string
+		project bool
+	}{
+		{"config", true}, {"worktree", true}, {"invalid", false}, {"missing", false}, {"empty", false},
+	} {
+		cwd := filepath.Join(home, tc.dir)
+		want := ""
+		if tc.project {
+			want = cwd
+		}
+		if got := yarnLauncherRoot(cwd, home); got != want {
+			t.Errorf("%s: project root = %q, want %q", tc.dir, got, want)
+		}
 	}
 }
