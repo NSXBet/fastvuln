@@ -32,7 +32,7 @@ The workflows pick the first that is configured:
 | S3 | `FASTVULN_S3_BUCKET`, `FASTVULN_AWS_ROLE_ARN`, optionally `FASTVULN_S3_PREFIX` (`fastvuln/v3`), `AWS_REGION` | the pointer write is conditional (`If-Match`); enable versioning; never expire `blobs/` by age: a file that has not changed for months is still part of the live bundle |
 | OCI registry | `FASTVULN_OCI_REPO`, e.g. `ghcr.io/your-org/fastvuln-bundle:current` | pushes with `GITHUB_TOKEN` (`packages: write`); a tag write is not conditional, so keep one writer; GHCR creates the package private |
 
-Set `FASTVULN_ECOSYSTEMS` to every ecosystem your consumers install, e.g. `npm,PyPI,Go,Maven,NuGet`. The default is `npm`.
+Set `FASTVULN_ECOSYSTEMS` to every ecosystem your consumers install, e.g. `npm,PyPI,Go,Maven,NuGet`. The default is `npm,PyPI,Go`.
 
 Each file of the bundle is stored compressed with Zstandard. `fastvuln-build publish` has an encoder built in. Set `FASTVULN_ZSTD` to a command line, e.g. `zstd -19`, to compress with the `zstd` program on the runner instead: for npm, PyPI and Go a first sync then downloads 5.4 MB instead of 8.2 MB. `publish` decodes what the command wrote before it stores it.
 

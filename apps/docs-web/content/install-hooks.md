@@ -1,6 +1,6 @@
 ---
 title: Install hooks
-description: Check every package before bun, pnpm, npm, uv, Poetry or pip installs it.
+description: Check packages before bun, pnpm, npm, uv, Poetry or pip installs them, and what each hook does not cover.
 group: Guides
 order: 3
 icon: package-check
@@ -43,6 +43,29 @@ export FASTVULN_FATAL_SEVERITY=low   # or medium, high, critical, none
 `low` refuses every vulnerability that has a severity; `none` refuses only malware. An advisory without a severity score is printed at every setting. The [CI gate](ci.md) is stricter than any of these: `fastvuln scan` exits 1 on any vulnerability, whatever its severity.
 
 Git, URL, `file:` and directory dependencies have no registry version to look up, so they are not checked. An unknown verdict (a version fastvuln cannot parse) passes; the [CI gate](ci.md) with `--strict` catches it.
+
+## Pair it with a minimum release age
+
+fastvuln refuses what an advisory already names. A package published an hour
+ago has no advisory yet: in the npm worms of 2025 and 2026 the malicious
+versions ran before any record of them existed. Every manager fastvuln hooks
+can also refuse versions younger than an age you set, which covers that
+window. Turn it on next to fastvuln; the two do not overlap.
+
+| Manager | Setting |
+|---|---|
+| Bun | [`install.minimumReleaseAge`](https://bun.com/docs/runtime/bunfig#install-minimumreleaseage) in `bunfig.toml` |
+| pnpm | [`minimumReleaseAge`](https://pnpm.io/settings#minimumreleaseage), in minutes; pnpm 11 defaults to 1440 but falls back to a younger version unless you set it yourself |
+| npm | [`min-release-age`](https://docs.npmjs.com/cli/v11/using-npm/config#min-release-age) |
+| Yarn | [`npmMinimalAgeGate`](https://yarnpkg.com/configuration/yarnrc#npmMinimalAgeGate) |
+| uv | [`exclude-newer`](https://docs.astral.sh/uv/reference/settings/#exclude-newer), with a relative duration |
+| Poetry | [`solver.min-release-age`](https://python-poetry.org/docs/configuration/) |
+| pip | [`--uploaded-prior-to`](https://pip.pypa.io/en/stable/cli/pip_install/) |
+
+An age gate delays a security fix by the same age: when fastvuln refuses a
+vulnerable version and the fixed one is younger than the gate, exclude that
+package from the gate (each manager has an exclude list) rather than turning
+either off.
 
 ## pnpm
 

@@ -103,7 +103,7 @@ size). Reproduce: `mise run lsm-bench`. Full table in
 | 10 000 | 0.82 MB / 11 ns hit | 0.55 MB / 110 ns hit | 1.81 MB / 214 ns hit |
 | 100 000 | 5.99 MB / 9 ns hit | 4.19 MB / 277 ns hit | 16.41 MB / 362 ns hit |
 
-**Choice at the 10 000 operating threshold**: `map[string]struct{}`. Every
+**Choice at the 2 000 compaction threshold** (`DefaultCompactionThreshold`; the 10 000 row is the upper bound measured): `map[string]struct{}`. Every
 query pays the secondary lookup; the modest RAM premium over `sorted_slice`
 (~0.26 MB) is irrelevant against a per-shard FST baseline of multiple MB.
 Decision in [ADR-0004](adr/0004-lsm-incremental.md).

@@ -122,8 +122,9 @@ type Engine struct {
 	static bool // from OpenDir: no Source to refresh from
 }
 
-// Open loads a bundle from src and, if cfg.RefreshInterval is set, keeps
-// refreshing it in the background until Close. A failed refresh keeps the
+// Open loads a bundle from src and keeps refreshing it in the background,
+// every cfg.RefreshInterval (5 minutes by default), until Close. A failed
+// refresh keeps the
 // current bundle serving.
 func Open(ctx context.Context, cfg Config, src Source) (*Engine, error) {
 	e, err := fst.Open(ctx, fst.Config{Shards: cfg.Ecosystems, RefreshInterval: cfg.RefreshInterval, Logger: cfg.Logger}, src)

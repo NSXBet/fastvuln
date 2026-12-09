@@ -57,5 +57,6 @@ When the scanner gets no answer, nothing is installed. It is not a `--strict` ga
 ## What it does not check
 
 - Git, tarball, `file:` and `link:` dependencies: they resolve to specifiers no database can look up, so they are skipped.
+- Any version that is not a plain `MAJOR.MINOR.PATCH`, with an optional pre-release or build suffix, is skipped without a message.
 - Unknown verdicts pass: a version fastvuln cannot parse, or one whose advisory range cannot be evaluated, is not blocked. The [CI gate](ci.md) with `--strict` catches those.
 - A vulnerability whose advisory has no CVSS v3 score and no severity label ranks as `unknown`, below every threshold, so it warns.

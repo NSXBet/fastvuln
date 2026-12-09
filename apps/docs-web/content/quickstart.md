@@ -107,7 +107,7 @@ fastvuln scan bun.lock     # or one lockfile
 
 ## Protect installs
 
-Check every package before your package manager installs it:
+Check packages before your package manager installs them:
 
 ```sh
 fastvuln hook install pnpm     # pnpm: a global pnpmfile

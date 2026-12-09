@@ -1,8 +1,9 @@
 # fastvuln
 
-fastvuln checks every package before bun, pnpm, npm, uv, Poetry or pip
-installs it, and gates CI on a lockfile. It refuses malware and high or
-critical vulnerabilities.
+fastvuln checks packages before bun, pnpm, npm, uv, Poetry or pip installs
+them, and gates CI on a lockfile. It refuses known malware and high or
+critical vulnerabilities. Which install commands each hook covers, and which
+pass unchecked, is in [install hooks](apps/docs-web/content/install-hooks.md).
 
 ## What it does
 
