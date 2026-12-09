@@ -24,7 +24,8 @@ fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package ve
 
 `fastvuln sync` fetches the npm and PyPI [Aikido malware lists](https://malware-list.aikido.dev/) directly and builds them into a separate local database. It accepts only `MALWARE` rows. A row covers one exact version or all versions. Each file has its own cache validator. If either file fails, the last verified pair stays in use and a change in the other file waits for a successful sync.
 
-Aikido is enabled by default. Set `FASTVULN_SOURCES=osv` to skip the feed at sync and check time. The data is described as commercially licensed, with no written licence. fastvuln does not redistribute it through the OSV stream, GHCR or the GitHub Action cache.
+Aikido is enabled by default. See [Sources](sources.md) for how to disable
+it and what terms apply to each database.
 
 ## What a verdict means
 

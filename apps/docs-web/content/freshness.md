@@ -47,7 +47,7 @@ fresh
 
 `FASTVULN_ALLOW_STALE=1` is the break-glass when the publisher is down and you must install anyway. Install gates warn instead of rejecting stale OSV data. Standalone `check` and `scan` still reject stale OSV data. Findings still count. A missing OSV database or ecosystem still blocks.
 
-A stale, missing or failed Aikido feed warns but does not block on its own. A readable last-good feed still contributes malware findings. A corrupt or mismatched feed contributes none. Set `FASTVULN_SOURCES=osv` to disable Aikido.
+A stale, missing or failed Aikido feed warns but does not block on its own. A verified last-good feed still contributes malware findings. A corrupt or mismatched feed contributes none. See [Sources](sources.md) for the two databases and how to disable Aikido.
 
 `status` and `stats` show one row per source, including when Aikido is
 off. Their JSON `sources` entries include `age_seconds` and `last_sync`

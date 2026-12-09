@@ -56,6 +56,17 @@ describe(label, () => {
     expect(Object.keys(pages).sort()).toEqual(content.map((f) => f.replace(/\.md$/, ".html")).sort());
   });
 
+  test("publishes and links both advisory source guides", () => {
+    for (const [slug, title] of [["sources", "Sources"], ["add-a-source", "How to add a source"]] as const) {
+      const page = pages[`${slug}.html`];
+      expect(page, slug).toBeDefined();
+      expect(page).toContain(`<h1 id="${title.toLowerCase().replaceAll(" ", "-")}"`);
+      expect(pages["quickstart.html"]).toContain(`href="${base}${slug}.html"`);
+    }
+    expect(pages["reference.html"]?.includes('href="./sources.html">Sources</a>'), "reference links to Sources").toBe(true);
+    expect(pages["sources.html"]?.includes('href="./add-a-source.html">How to add a source</a>'), "Sources links to the contributor guide").toBe(true);
+  });
+
   test("every internal link and anchor resolves", () => {
     const ids = (html: string) => new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
     const broken: string[] = [];

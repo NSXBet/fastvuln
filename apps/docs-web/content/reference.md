@@ -20,7 +20,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln check --serve` | answer one JSON array of queries per input line with one report per output line, until end of input (what the pnpm hook runs) |
 | `fastvuln scan [dir or lockfile]` | check every lockfile under a directory, or one lockfile |
 | `fastvuln policy list\|check` | list active and expired [exceptions](install-hooks.md#exceptions) or validate the policy files |
-| `fastvuln status` | health, data age, last sync and last error class for OSV and Aikido ([two clocks](freshness.md#two-clocks)) |
+| `fastvuln status` | health, data age, last sync and last error class for OSV and Aikido ([Sources](sources.md)) |
 | `fastvuln stats` | current source health and a summary of past syncs and checks from the [metrics log](freshness.md#metrics), with the time per phase |
 | `fastvuln trace` | the phases of the last commands in the [metrics log](freshness.md#reading-it) |
 | `fastvuln service install\|uninstall\|print` | the [background sync](freshness.md#sync-in-the-background): a systemd user timer or a launchd agent |

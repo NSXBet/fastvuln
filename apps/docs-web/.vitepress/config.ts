@@ -122,7 +122,7 @@ export default defineConfig({
     search: { provider: "local" },
     socialLinks: [{ icon: "github", link: REPO }],
     footer: {
-      message: 'Offline vulnerability and malware checks. Advisory data via <a href="https://osv.dev">OSV</a>; each source keeps its own license.',
+      message: `Offline vulnerability and malware checks. <a href="${base}sources.html">Advisory sources and terms</a>.`,
       copyright: "MIT licensed",
     },
   },

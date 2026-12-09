@@ -7,10 +7,11 @@ pass unchecked, is in [install hooks](apps/docs-web/content/install-hooks.md).
 
 ## What it does
 
-fastvuln answers "is this package version vulnerable or malicious?" from a
-local copy of the [OSV](https://osv.dev) database. The check needs no
-network. The copy keeps itself fresh: a background job and every install
-sync it when it is due.
+fastvuln answers "is this package version vulnerable or malicious?" from
+local databases. The CLI needs OSV and also checks the optional Aikido
+malware feed for npm and PyPI by default. Set `FASTVULN_SOURCES=osv` to
+disable Aikido. Checks use local data. A background job and install hooks
+can sync it when due. See [Sources](apps/docs-web/content/sources.md).
 
 - It evaluates the exact version against OSV's vulnerable ranges.
 - It reads package-lock.json, bun.lock, pnpm-lock.yaml, yarn.lock, go.mod,
@@ -225,5 +226,7 @@ representation (reproduce with `mise run ram-compare`):
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Advisory data comes from [OSV](https://osv.dev);
-each source keeps its own license.
+The fastvuln code is MIT licensed. See [LICENSE](LICENSE). OSV advisories
+retain their upstream terms. Each machine fetches Aikido data under
+Aikido's terms. No written licence is recorded, and fastvuln does not
+redistribute it. See [advisory data and terms](apps/docs-web/content/sources.md#data-and-terms).
