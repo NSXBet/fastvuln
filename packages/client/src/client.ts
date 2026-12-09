@@ -68,6 +68,8 @@ export interface ClientOptions {
   timeoutMs?: number;
   /** Replaces spawning the binary: tests, or a remote runner. */
   runner?: Runner;
+  /** Receives stderr when check or scan returns a valid report. */
+  onStderr?: (stderr: string) => void;
 }
 
 export interface CheckOptions {
@@ -133,10 +135,12 @@ export class Client {
   readonly #run: Runner;
   readonly #timeoutMs: number | undefined;
   readonly #dbArgs: string[];
+  readonly #onStderr: ClientOptions["onStderr"];
 
   constructor(opts: ClientOptions = {}) {
     this.#run = opts.runner ?? spawnRunner(opts.bin ?? "fastvuln");
     this.#timeoutMs = opts.timeoutMs;
+    this.#onStderr = opts.onStderr;
     this.#dbArgs = [...(opts.cacheDir ? ["--cache-dir", opts.cacheDir] : []), ...(opts.name ? ["--name", opts.name] : [])];
   }
 
@@ -177,10 +181,12 @@ export class Client {
     try {
       parsed = JSON.parse(stdout);
     } catch {
-      // Exit 0, 1 and 2 always print a report; anything else is a failure.
+      // A command that could not produce a report explains why on stderr.
       throw new CommandError(args, code, stderr);
     }
-    return parseReport(parsed);
+    const report = parseReport(parsed);
+    if (stderr) this.#onStderr?.(stderr);
+    return report;
   }
 }
 

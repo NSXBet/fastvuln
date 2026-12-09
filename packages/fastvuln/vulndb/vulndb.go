@@ -162,6 +162,12 @@ func (e *Engine) Lookup(ecosystem, pkg, version string) (Verdict, []Match) {
 	return e.e.Lookup(ecosystem, pkg, version)
 }
 
+// LookupWithUncertainty is Lookup plus whether the result would be unknown
+// without its matches. Use it when policy can remove those matches.
+func (e *Engine) LookupWithUncertainty(ecosystem, pkg, version string) (Verdict, []Match, bool) {
+	return e.e.LookupWithUncertainty(ecosystem, pkg, version)
+}
+
 // Ecosystems returns the ecosystems loaded.
 func (e *Engine) Ecosystems() []string { return e.e.Shards() }
 

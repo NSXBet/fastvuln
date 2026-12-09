@@ -58,7 +58,7 @@ The public stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`
 
 A malicious package does its damage when it is installed, before any CI gate sees it. Put an [install hook](install-hooks.md) in front of each package manager you use: the Bun scanner, `fastvuln hook install pnpm`, `fastvuln hook install poetry`, and the `fastvuln npm|pip|uv` wrappers. They share one policy, strict by default:
 
-- malware is always refused;
+- malware is refused unless an [exact, active exception](install-hooks.md#exceptions) applies;
 - vulnerabilities at or above `FASTVULN_FATAL_SEVERITY` (default `high`) are refused, lower ones printed;
 - a missing database, one without the ecosystem, a stale one, a missing `fastvuln` or one that fails or hangs refuse the install: the hooks fail closed. `FASTVULN_ALLOW_STALE=1` is the break-glass for a publisher outage.
 
@@ -119,5 +119,5 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 - **The npm, uv and pip wrappers check a list of commands.** `npx`, `uvx`, `python -m pip`, `npm audit fix` and others install without a check, and for Python the resolution that feeds the check can run the build code of a package that has no wheel. See [what a wrapper checks](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through).
 - **No suppression.** There is no ignore file and no VEX; a finding you accept has to be fixed or handled outside fastvuln.
 - **No reachability.** A vulnerable version is reported whether or not your code calls the affected function.
-- **Severity comes from CVSS v3 or the advisory's own label.** A CVSS v4-only advisory without a label has severity `unknown`, which ranks below every `FASTVULN_FATAL_SEVERITY` threshold: the install hooks warn instead of refusing. The CI gate is not affected; any finding exits `1`.
+- **Severity comes from CVSS v3 or the advisory's own label.** A CVSS v4-only advisory without a label has severity `unknown`, which ranks below every `FASTVULN_FATAL_SEVERITY` threshold: the install hooks warn instead of refusing. The CI gate does not use severity. Any unsuppressed finding exits `1`.
 - **Withdrawn advisories are skipped**, as OSV intends: they stay in the dumps with their ranges intact.

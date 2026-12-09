@@ -27,14 +27,20 @@ inputs:
     default: "true"
   strict:
     description: >-
-      Pass --strict: an unknown verdict or a skipped entry exits 2 instead
-      of 0.
+      Refuse unknown verdicts in both the scan and shims. The scan also
+      refuses skipped entries.
     default: "true"
   max-age:
     description: >-
       Pass --max-age, such as 2h: how old the publisher's confirmation of
       the database may be. Empty keeps the default of 2 hours.
     default: ""
+  exceptions:
+    description: >-
+      Off applies no exceptions. Set base to read .fastvuln.toml for the
+      gate and shims from the default branch's pull request base or
+      pre-push revision.
+    default: "off"
   shims:
     description: >-
       Put the npm, pip and uv shims first on PATH for supported commands.
@@ -42,9 +48,9 @@ inputs:
   fatal-severity:
     description: >-
       With shims: the lowest severity of a vulnerability that refuses an
-      install (critical, high, medium, low or none; malware is always
-      refused). Empty keeps the default, high. The scan does not use it:
-      it fails on any finding.
+      install (critical, high, medium, low or none). Unsuppressed malware
+      is always refused. Empty keeps the default, high. The scan does not
+      use it and fails on any unsuppressed finding.
     default: ""
   cache:
     description: >-
@@ -57,7 +63,7 @@ outputs:
     description: The release that was installed, such as v1.2.3.
     value: ${{ steps.resolve.outputs.version }}
   report:
-    description: Path of the JSON report written by the scan (empty when scan is false).
+    description: Path of the JSON v2 report written by the scan (empty when scan is false).
     value: ${{ steps.gate.outputs.report }}
   exit-code:
     description: Exit code of the scan, 0 clean, 1 a finding, 2 no answer (empty when scan is false).
@@ -66,7 +72,7 @@ outputs:
     description: How many packages the scan checked.
     value: ${{ steps.gate.outputs.packages }}
   vulnerable:
-    description: How many packages matched an advisory or a malware report.
+    description: How many packages matched an unsuppressed advisory or malware report.
     value: ${{ steps.gate.outputs.vulnerable }}
   malware:
     description: How many of those matched a malware report.
@@ -99,6 +105,7 @@ runs:
         INPUT_SHIMS: ${{ inputs.shims }}
         INPUT_FATAL_SEVERITY: ${{ inputs.fatal-severity }}
         INPUT_CACHE: ${{ inputs.cache }}
+        INPUT_EXCEPTIONS: ${{ inputs.exceptions }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
     - id: install
@@ -136,6 +143,9 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         INPUT_FATAL_SEVERITY: ${{ inputs.fatal-severity }}
         INPUT_MAX_AGE: ${{ inputs.max-age }}
+        INPUT_EXCEPTIONS: ${{ inputs.exceptions }}
+        INPUT_SCAN: ${{ inputs.scan }}
+        INPUT_STRICT: ${{ inputs.strict }}
 
     - id: gate
       if: inputs.scan == 'true'
@@ -148,6 +158,7 @@ runs:
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_MAX_AGE: ${{ inputs.max-age }}
         INPUT_FATAL_SEVERITY: ${{ inputs.fatal-severity }}
+        INPUT_EXCEPTIONS: ${{ inputs.exceptions }}
 
     # Runs after a failed gate too: a finding is an answer, not a broken
     # cache. Not after a failed sync, which may have left nothing to keep.

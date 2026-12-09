@@ -6,7 +6,9 @@ import { Client, type ClientOptions, DatabaseStaleError, type Query, type Severi
 export interface Options extends ClientOptions {
   /** `--max-age` for check, e.g. "2h"; default fastvuln's. */
   maxAge?: string;
-  /** Vulnerabilities at or above this severity are fatal; below it they warn. Default "high"; "none": every vulnerability warns. Malware is always fatal. */
+  /** Stop on unknown verdicts; defaults to false. */
+  strict?: boolean;
+  /** Unsuppressed vulnerabilities at or above this severity are fatal. Default "high". "none": only unsuppressed malware is fatal. */
   fatalSeverity?: Severity | "none";
   /**
    * Stop the install when the database is stale (default true). False is
@@ -43,6 +45,7 @@ export function optionsFromEnv(env: Record<string, string | undefined>): Options
     bin: env.FASTVULN_BIN || undefined,
     timeoutMs: Number(env.FASTVULN_TIMEOUT_MS) > 0 ? Number(env.FASTVULN_TIMEOUT_MS) : undefined,
     maxAge: env.FASTVULN_MAX_AGE || undefined,
+    strict: on(env.FASTVULN_STRICT) || undefined,
     fatalSeverity: fatal && (fatal === "none" || fatal in rank) ? (fatal as Severity | "none") : undefined,
     failOnStale: !on(env.FASTVULN_ALLOW_STALE),
     sync: !off(env.FASTVULN_SYNC),
@@ -62,25 +65,51 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
   const warn = opts.warn ?? ((m: string) => console.warn(m));
   const seen = new Set<string>();
   const queries: Query[] = [];
+  const nonRegistry: string[] = [];
   for (const p of packages) {
     const key = `${p.name}@${p.version}`;
-    if (!isRegistryVersion(p) || seen.has(key)) continue;
+    if (seen.has(key)) continue;
     seen.add(key);
+    if (!isRegistryVersion(p)) {
+      // Non-registry specifiers can contain credentials in URLs.
+      nonRegistry.push(p.name);
+      continue;
+    }
     queries.push({ ecosystem: "npm", name: p.name, version: p.version });
   }
 
   // Even with nothing to query the check runs: it syncs when due and
   // reports a missing or stale database, which must stop the install too.
   const sync = (opts.sync ?? true) ? (opts.syncTimeout ? { timeout: opts.syncTimeout } : true) : undefined;
-  const report = await new Client({ ...opts, timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS }).check(queries, { maxAge: opts.maxAge, sync, trigger: "install:bun" });
+  const client = new Client({
+    ...opts,
+    timeoutMs: opts.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+    onStderr(stderr) {
+      opts.onStderr?.(stderr);
+      for (const line of stderr.split(/\r?\n/)) {
+        if (line.startsWith("fastvuln: suppressed ")) warn(line);
+      }
+    },
+  });
+  const report = await client.check(queries, { maxAge: opts.maxAge, strict: opts.strict, sync, trigger: "install:bun" });
   if (report.sync?.error) warn(`fastvuln: sync failed (${report.sync.error}); checked against the installed database`);
   const failOnStale = opts.failOnStale ?? true;
   requireDatabase(report, { failOnStale });
   if (report.database.status === "stale") warn(`${new DatabaseStaleError(report.database.age_seconds).message} (FASTVULN_ALLOW_STALE is set)`);
 
+  const unknown = (pkg: string, reason: string) => {
+    const message = `fastvuln: unknown verdict for ${pkg} (${reason})`;
+    if (opts.strict || report.strict) throw new Error(message);
+    warn(message);
+  };
+  for (const name of nonRegistry) unknown(`npm ${name}`, "non-registry dependency");
+
   const threshold = opts.fatalSeverity ?? "high";
   const advisories: Bun.Security.Advisory[] = [];
   for (const r of report.results) {
+    if (r.verdict === "unknown") {
+      unknown(`${r.ecosystem} ${r.name}@${r.version}`, r.reason ?? "unspecified");
+    }
     for (const f of r.findings ?? []) {
       const fatal = f.kind === "malware" || (threshold !== "none" && rank[f.severity] >= rank[threshold]);
       const primary = f.ids[0] ?? "unknown";

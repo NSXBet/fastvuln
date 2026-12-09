@@ -29,7 +29,9 @@ func scan(args []string, stdout, stderr io.Writer) (code int) {
 	dbf := addDBFlags(fs)
 	maxAge := fs.Duration("max-age", fastvuln.DefaultMaxAge, "a database not confirmed current within this is stale: no finding exits 2")
 	strict := fs.Bool("strict", false, "exit 2 when any package is unknown")
-	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json)")
+	jsonOut := fs.Bool("json", false, "print the report as JSON")
+	schemaVersion := addSchemaVersionFlag(fs)
+	policy := addPolicyFlags(fs)
 	rf := addRefreshFlags(fs)
 	trigger := addTriggerFlag(fs)
 	var exact []string
@@ -48,6 +50,10 @@ func scan(args []string, stdout, stderr io.Writer) (code int) {
 	}
 	if len(exact) > 0 && fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "scan: --lockfile cannot be combined with a positional path")
+		return l.usage()
+	}
+	if !validSchemaVersion(*schemaVersion, stderr) {
+		rec.End(sp)
 		return l.usage()
 	}
 	root := "."
@@ -84,7 +90,10 @@ func scan(args []string, stdout, stderr io.Writer) (code int) {
 		return l.fail(err)
 	}
 	synced, syncErr := rf.sync(ctx, l, db, *maxAge, stderr)
-	rep, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
+	rep, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{
+		MaxAge: *maxAge, Strict: *strict, SchemaVersion: *schemaVersion, PolicyRoot: root,
+		PolicyFile: policy.File, NoProjectPolicy: policy.NoProject,
+	})
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
 		return l.fail(err)
@@ -95,14 +104,23 @@ func scan(args []string, stdout, stderr io.Writer) (code int) {
 	l.answered(rep, syncErr)
 	sp = rec.Start(events.SpanReportRender)
 	defer rec.End(sp)
-	rec.Set(sp, events.Bool(events.AttrJSON, *jsonOut))
-	if *jsonOut {
+	jsonReport := *jsonOut || *schemaVersion == fastvuln.PolicySchemaVersion
+	rec.Set(sp, events.Bool(events.AttrJSON, jsonReport))
+	if jsonReport {
 		writeJSON(stdout, rep)
 	} else {
 		writeScanText(stdout, rep, found)
+		writeSuppressed(stdout, rep)
 	}
 	fmt.Fprintf(stderr, "scanned %d packages from %d lockfiles: %d vulnerable (%d malware), %d unknown\n",
 		rep.Summary.Queries, len(found.Lockfiles), rep.Summary.Vulnerable, rep.Summary.Malware, rep.Summary.Unknown)
+	if rep.Summary.Suppressed != 0 {
+		fmt.Fprintf(stderr, "suppressed %d findings by policy\n", rep.Summary.Suppressed)
+	}
+	writeSuppressed(stderr, rep)
+	if rep.SchemaVersion == fastvuln.SchemaVersion {
+		writeExpiredPolicy(stderr, rep.ExpiredPolicy)
+	}
 	for _, s := range found.Skipped {
 		fmt.Fprintf(stderr, "skipped %s\n", s)
 	}

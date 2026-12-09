@@ -52,7 +52,9 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 	maxAge := fs.Duration("max-age", fastvuln.DefaultMaxAge, "a database not confirmed current within this is stale: no finding exits 2")
 	strict := fs.Bool("strict", false, "exit 2 when any query is unknown")
 	stdinMode := fs.Bool("stdin", false, `read queries as a JSON array of {"ecosystem","name","version"} from stdin`)
-	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json); implied by --stdin")
+	jsonOut := fs.Bool("json", false, "print the report as JSON; implied by --stdin")
+	schemaVersion := addSchemaVersionFlag(fs)
+	policy := addPolicyFlags(fs)
 	rf := addRefreshFlags(fs)
 	trigger := addTriggerFlag(fs)
 	serveMode := fs.Bool("serve", false, "answer a JSON array of queries per stdin line with one report per stdout line, until end of input (for install hooks)")
@@ -65,6 +67,14 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 		}
 		return code
 	}
+	if !validSchemaVersion(*schemaVersion, stderr) {
+		rec.End(sp)
+		return l.usage()
+	}
+	opts := fastvuln.CheckOptions{
+		MaxAge: *maxAge, Strict: *strict, SchemaVersion: *schemaVersion,
+		PolicyFile: policy.File, NoProjectPolicy: policy.NoProject,
+	}
 	if *serveMode {
 		rec.End(sp)
 		if fs.NArg() != 0 || *stdinMode {
@@ -76,7 +86,7 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 			fmt.Fprintf(stderr, "check: %v\n", err)
 			return l.fail(err)
 		}
-		return serve(l, db, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict}, rf, stdin, stdout, stderr)
+		return serve(l, db, opts, rf, stdin, stdout, stderr)
 	}
 
 	var queries []fastvuln.Query
@@ -110,7 +120,7 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 	}
 	ctx := events.WithRecorder(context.Background(), rec)
 	synced, syncErr := rf.sync(ctx, l, db, *maxAge, stderr)
-	rep, err := db.Check(ctx, queries, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
+	rep, err := db.Check(ctx, queries, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
 		return l.fail(err)
@@ -118,17 +128,35 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 	rep.Sync = synced
 	l.answered(rep, syncErr)
 	sp = rec.Start(events.SpanReportRender)
-	if *jsonOut {
+	jsonReport := *jsonOut || *schemaVersion == fastvuln.PolicySchemaVersion
+	if jsonReport {
 		writeJSON(stdout, rep)
 	} else {
 		writeCheckText(stdout, rep.Results)
+		writeSuppressed(stdout, rep)
+	}
+	writeSuppressed(stderr, rep)
+	if rep.SchemaVersion == fastvuln.SchemaVersion {
+		writeExpiredPolicy(stderr, rep.ExpiredPolicy)
 	}
 	if rep.Database.Status != localdb.Fresh {
 		fmt.Fprintln(stderr, databaseWarning(rep.Database))
 	}
-	rec.Set(sp, events.Bool(events.AttrJSON, *jsonOut))
+	rec.Set(sp, events.Bool(events.AttrJSON, jsonReport))
 	rec.End(sp)
 	return rep.ExitCode()
+}
+
+func addSchemaVersionFlag(fs *flag.FlagSet) *int {
+	return fs.Int("schema-version", fastvuln.SchemaVersion, "JSON report version (2 includes policy details and implies --json)")
+}
+
+func validSchemaVersion(version int, stderr io.Writer) bool {
+	if version == fastvuln.SchemaVersion || version == fastvuln.PolicySchemaVersion {
+		return true
+	}
+	fmt.Fprintf(stderr, "unsupported report schema version %d\n", version)
+	return false
 }
 
 func writeJSON(w io.Writer, v any) {

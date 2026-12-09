@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -25,6 +26,41 @@ var shimNames = map[string]string{"npm": "npm", "pip": "pip", "pip3": "pip", "uv
 
 // shimOrder lists the shims in a stable order.
 var shimOrder = []string{"npm", "pip", "pip3", "uv"}
+
+// shimPolicyFile finds a policy installed beside the shim, not beside
+// the target binary or in the checkout the shim is checking. The action
+// leaves a separate marker so a missing required sidecar cannot enable
+// policy discovery.
+func shimPolicyFile(argv0 string) (string, error) {
+	if filepath.Base(argv0) == argv0 {
+		var err error
+		argv0, err = exec.LookPath(argv0)
+		if err != nil {
+			return "", err
+		}
+	}
+	file, err := filepath.Abs(filepath.Join(filepath.Dir(argv0), ".fastvuln-policy.toml"))
+	if err != nil {
+		return "", err
+	}
+	_, err = os.Lstat(file)
+	if err == nil {
+		return file, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	marker := filepath.Join(filepath.Dir(file), ".fastvuln-policy-required")
+	_, markerErr := os.Lstat(marker)
+	switch {
+	case markerErr == nil:
+		return "", fmt.Errorf("required sidecar is missing: %w", err)
+	case errors.Is(markerErr, os.ErrNotExist):
+		return "", nil
+	default:
+		return "", markerErr
+	}
+}
 
 // shimTool returns what argv0 is a shim for: the name to look up on PATH and
 // the policy to apply, or empty strings when it is not one.

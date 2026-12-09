@@ -8,6 +8,7 @@
 #   INPUT_LOCKFILES comma-separated exact lockfiles; overrides INPUT_PATH
 #   INPUT_STRICT   "true" (default) adds --strict
 #   INPUT_MAX_AGE  --max-age, such as 2h; empty keeps the default
+#   INPUT_EXCEPTIONS  off (default) or base
 #   REPORT         where the JSON report goes
 #                  (default $RUNNER_TEMP/fastvuln-report.json)
 #   GITHUB_OUTPUT, GITHUB_STEP_SUMMARY
@@ -22,7 +23,7 @@ summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 path=${INPUT_PATH:-.}
 case $path in -*) path=./$path ;; esac
 
-set -- scan --json --trigger ci
+set -- scan --json --schema-version 2 --trigger ci --no-project-policy
 case ${INPUT_STRICT-true} in
   true) set -- "$@" --strict ;;
   false) ;;
@@ -31,6 +32,22 @@ esac
 if [ -n "${INPUT_MAX_AGE:-}" ]; then
   set -- "$@" --max-age "$INPUT_MAX_AGE"
 fi
+
+# An empty explicit file also excludes machine policy on shared runners.
+code=0
+exception_note='Exception policy could not be loaded.'
+exception_base=
+if gate_policy=$(mktemp "${RUNNER_TEMP:?}/fastvuln-policy.XXXXXX"); then
+  trap 'rm -f "$gate_policy"' EXIT
+  if ! prepare_exception_policy "$gate_policy"; then
+    exception_note='Exception policy could not be loaded.'
+    printf 'fastvuln: could not read a regular .fastvuln.toml from the base commit\n' >&2
+    code=2
+  fi
+else
+  code=2
+fi
+set -- "$@" --policy "$gate_policy"
 
 files=${INPUT_LOCKFILES:-}
 if [ -n "$files" ]; then
@@ -50,8 +67,11 @@ else
   set -- "$@" "$path"
 fi
 
-code=0
-fastvuln "$@" >"$report" || code=$?
+if [ "$code" -eq 0 ]; then
+  fastvuln "$@" >"$report" || code=$?
+else
+  : >"$report"
+fi
 
 out() { printf '%s=%s\n' "$1" "$2" >>"${GITHUB_OUTPUT:?}"; }
 out report "$report"
@@ -67,18 +87,21 @@ if command -v jq >/dev/null 2>&1 && jq -e '.summary' "$report" >/dev/null 2>&1; 
 fi
 
 case $code in
-  0) verdict=clean; detail="No known vulnerability or malware report matches." ;;
+  0) verdict=clean; detail="No unsuppressed vulnerability or malware report matches." ;;
   1) verdict=refused; detail="A dependency matches an advisory or a malware report." ;;
-  2) verdict="no answer"; detail="The database or a lockfile could not be read, or a package is unknown." ;;
+  2) verdict="no answer"; detail="The policy, database or a lockfile could not be read, or a package is unknown." ;;
   *) verdict="failed (exit $code)"; detail="The scan did not finish." ;;
 esac
 
 {
   printf '## fastvuln: %s\n\n%s\n\n' "$verdict" "$detail"
+  printf '%s\n\n' "$exception_note"
   if [ "$have_report" = true ]; then
-    jq -r '
+    jq -r --arg policy_base "$exception_base" '
       def rank: {"critical": 0, "high": 1, "medium": 2, "low": 3}[.] // 4;
       def cell: tostring | gsub("\\|"; "\\|");
+      def audit_cell: "<code>" + (tostring | @json | .[1:-1] | @html
+        | gsub("(?<mark>\\||\\[|\\]|\\*|_|~|\u0060)"; "&#\(.mark | explode[0]);")) + "</code>";
       [.results[] | select(.verdict == "vulnerable") as $r
         | $r.findings[] | {kind, severity, ids, pkg: "\($r.ecosystem)/\($r.name)@\($r.version)"}] as $f
       | "Scanned \(.summary.queries) packages: \(.summary.vulnerable) vulnerable (\(.summary.malware) malware), \(.summary.unknown) unknown.",
@@ -94,6 +117,18 @@ esac
           "|---|---|---|---|",
           ($f | sort_by([(if .kind == "malware" then 0 else 1 end), (.severity | rank), .pkg])[]
             | "| \(.severity) | \(.kind) | `\(.pkg | cell)` | \(.ids | map("`\(cell)`") | join(", ")) |")
+         else empty end),
+        (if ((.suppressed // []) | length) > 0 then
+          "",
+          "Applied exceptions (\(.suppressed | length)):",
+          (if $policy_base != "" then
+            "Policy revision: \($policy_base | audit_cell) (.fastvuln.toml)"
+           else empty end),
+          "",
+          "| Advisory | Kind | Package | Exception scope | Reason | Expires (UTC) | Policy file |",
+          "|---|---|---|---|---|---|---|",
+          (.suppressed[] | .query as $q | .exception as $e
+            | "| \($e.id | audit_cell) | \(.finding.kind | audit_cell) | \("\($q.ecosystem)/\($q.name)@\($q.version)" | audit_cell) | \("\($e.ecosystem // "*")/\($e.package // "*")@\($e.version // "*")" | audit_cell) | \($e.reason | audit_cell) | \($e.expires | audit_cell) | \($e.source | audit_cell) |")
          else empty end),
         (if (.skipped // []) | length > 0 then
           "",

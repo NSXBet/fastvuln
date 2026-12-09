@@ -14,6 +14,7 @@ func TestFacadeDeps(t *testing.T) {
 		t.Skip("runs go list")
 	}
 	allowed := []string{
+		"github.com/BurntSushi/toml", // exception policy (ADR-0020)
 		"github.com/NSXBet/fastvuln/packages/fastvuln",
 		"github.com/blevesearch/",
 		"github.com/bits-and-blooms/bitset",

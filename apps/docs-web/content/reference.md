@@ -19,6 +19,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln check --stdin` | check a JSON array of `{"ecosystem","name","version"}` |
 | `fastvuln check --serve` | answer one JSON array of queries per input line with one report per output line, until end of input (what the pnpm hook runs) |
 | `fastvuln scan [dir or lockfile]` | check every lockfile under a directory, or one lockfile |
+| `fastvuln policy list\|check` | list active and expired [exceptions](install-hooks.md#exceptions) or validate the policy files |
 | `fastvuln status` | the local database: status, data age by the publisher's clock, last sync by this machine's ([two clocks](freshness.md#two-clocks)) |
 | `fastvuln stats` | a summary of past syncs and checks from the [metrics log](freshness.md#metrics), with the time per phase |
 | `fastvuln trace` | the phases of the last commands in the [metrics log](freshness.md#reading-it) |
@@ -36,7 +37,10 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--name` | all | `osv` | local database name; one name holds one stream |
 | `--max-age` | check, scan, status | `2h` | a database not confirmed current within this is stale: no finding exits `2` |
 | `--strict` | check, scan | off | any unknown verdict or skipped entry exits `2` |
-| `--json` | every command but the npm, uv and pip wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), the log's lines (`trace`), or what the command did (`service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
+| `--json` | every command but the npm, uv and pip wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), the log's lines (`trace`), or the command result (`policy`, `service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
+| `--schema-version` | check, scan | `1` | select the JSON report version. `2` implies `--json` and includes exception details |
+| `--policy FILE` | check, scan, policy | unset | load only this existing regular policy file instead of the project and machine defaults |
+| `--no-project-policy` | check, scan, policy | off | skip project policy discovery while keeping machine policy unless `--policy` selects a file |
 | `--sync` | check, scan | `$FASTVULN_SYNC` | sync first when due: no database, a stale one (at most once a minute), or a last poll older than `--sync-after` |
 | `--sync-after` | check, scan | `10m` | with `--sync`: poll the stream when the last poll is older than this |
 | `--sync-timeout` | check, scan | `20s` | with `--sync`: give up the sync and answer from the installed database |
@@ -83,15 +87,15 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | Exit | Meaning |
 |---|---|
 | `0` | clean: every query answered, nothing found. Without `--strict`, an unknown verdict other than `no_database` also counts as clean |
-| `1` | a vulnerable or malicious package; wins over everything, even a stale database |
-| `2` | no answer: no database, a stale one, one without a queried ecosystem, an unreadable lockfile, or under `--strict` an unknown verdict or a skipped entry |
+| `1` | an unsuppressed finding; wins over stale data and unknown queries |
+| `2` | no answer: invalid policy, no database, a stale one, one without a queried ecosystem, an unreadable lockfile, or under `--strict` an unknown verdict or a skipped entry |
 
 ## Verdicts and reasons
 
 | Verdict | Meaning |
 |---|---|
-| `vulnerable` | at least one advisory matches; `findings` lists them |
-| `not_vulnerable` | the database holds the ecosystem and no advisory range matches; a name OSV has never seen is `not_vulnerable` too |
+| `vulnerable` | at least one unsuppressed advisory matches; `findings` lists them |
+| `not_vulnerable` | the database holds the ecosystem and no unsuppressed advisory matches |
 | `unknown` | no answer; `reason` says why |
 
 | Reason | Meaning | Exit without `--strict` |
@@ -141,4 +145,6 @@ Supported ecosystems: npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagis
 
 `scan` adds `skipped`: what it found but could not check, such as `{ "source": "py/requirements.txt", "entry": "flask>=2.0", "reason": "not_pinned" }` or an `unreadable` lockfile with its error in `detail`.
 
-A report from a newer schema version is refused by `fastvuln-client` rather than misread.
+Both report versions apply [exceptions](install-hooks.md#exceptions) to the verdict and active findings. Suppression notices go to stderr with both versions, outside the JSON contract. Opt into [schema v2](https://github.com/NSXBet/fastvuln/blob/main/docs/schema/check-output.v2.json) with `--schema-version 2` to get `suppressed` (query, finding and exception), `summary.suppressed` (number of suppressed advisories), and `expired_policy` (expired exceptions). Empty lists and a zero suppressed count are omitted.
+
+`fastvuln-client` and the install hooks use v1. A report from a newer schema version is refused by the client rather than misread.

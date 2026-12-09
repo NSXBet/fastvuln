@@ -22,15 +22,20 @@ var (
 func checkOutputSchema(t testing.TB, b []byte) {
 	t.Helper()
 	schemaOnce.Do(func() { schema, schemaErr = loadSchema("check-output.v1.json") })
-	if schemaErr != nil {
-		t.Fatalf("schema: %v", schemaErr)
+	validateOutputSchema(t, schema, schemaErr, b)
+}
+
+func validateOutputSchema(t testing.TB, schema *jsonschema.Schema, loadErr error, b []byte) {
+	t.Helper()
+	if loadErr != nil {
+		t.Fatalf("schema: %v", loadErr)
 	}
 	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(b))
 	if err != nil {
 		t.Fatalf("output is not JSON: %v", err)
 	}
 	if err := schema.Validate(doc); err != nil {
-		t.Fatalf("output does not match docs/schema/check-output.v1.json: %v\n%s", err, b)
+		t.Fatalf("output does not match its schema: %v\n%s", err, b)
 	}
 }
 

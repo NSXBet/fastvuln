@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,24 @@ import (
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
+
+func TestWrapStrictUnknown(t *testing.T) {
+	wrapEnv(t, cacheRoot(t, time.Now().Add(-time.Hour)))
+	t.Chdir(t.TempDir())
+	plan := &installPlan{ecosystem: "npm", resolve: func(context.Context) ([]fastvuln.Query, error) {
+		return []fastvuln.Query{{Ecosystem: "npm", Name: "lodash", Version: "unparseable"}}, nil
+	}}
+	var stderr bytes.Buffer
+	t.Setenv("FASTVULN_STRICT", "0")
+	if code := checkInstall(&cmdLog{}, plan, &stderr); code != 0 || !strings.Contains(stderr.String(), "unparseable_version") {
+		t.Fatalf("lenient check: exit %d, stderr %q", code, stderr.String())
+	}
+	stderr.Reset()
+	t.Setenv("FASTVULN_STRICT", "1")
+	if code := checkInstall(&cmdLog{}, plan, &stderr); code != fastvuln.ExitNoAnswer || !strings.Contains(stderr.String(), "unparseable_version") {
+		t.Fatalf("strict check: exit %d, stderr %q", code, stderr.String())
+	}
+}
 
 func lockJSON(deps map[string]string) string {
 	var b strings.Builder

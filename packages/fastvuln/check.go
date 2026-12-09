@@ -2,10 +2,13 @@ package fastvuln
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
@@ -13,10 +16,11 @@ import (
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
 
-// SchemaVersion is the version of the report format,
-// docs/schema/check-output.v1.json. It changes only additively within a
-// version.
+// SchemaVersion is the default JSON report version.
 const SchemaVersion = 1
+
+// PolicySchemaVersion includes exception audit fields in the JSON report.
+const PolicySchemaVersion = 2
 
 // DefaultMaxAge is how long a database stays fresh after the publisher last
 // confirmed it current, when CheckOptions.MaxAge is zero.
@@ -94,9 +98,19 @@ type CheckOptions struct {
 	MaxAge time.Duration
 	// Strict makes an unknown verdict an ExitNoAnswer.
 	Strict bool
+	// PolicyRoot starts project policy discovery at a directory or lockfile.
+	// Empty uses the working directory.
+	PolicyRoot string
+	// PolicyFile replaces the project and user policies with one required file.
+	PolicyFile string
+	// NoProjectPolicy disables project discovery, keeping any user policy.
+	NoProjectPolicy bool
+	// SchemaVersion selects the JSON report version. Zero uses SchemaVersion.
+	// Policy applies regardless of report version.
+	SchemaVersion int
 }
 
-// Report is the answer to a Check, in the schema-v1 format.
+// Report is the answer to a Check.
 type Report struct {
 	SchemaVersion int      `json:"schema_version"`
 	Database      Database `json:"database"`
@@ -113,6 +127,28 @@ type Report struct {
 	// Sync says what a sync run just before the check did. Check leaves it
 	// nil; a caller that refreshed first (fastvuln check --sync) fills it in.
 	Sync *SyncReport `json:"sync,omitempty"`
+	// Suppressed and ExpiredPolicy are available to Go callers in every
+	// version, but only serialized to JSON in schema v2.
+	Suppressed    []SuppressedFinding `json:"suppressed,omitempty"`
+	ExpiredPolicy []PolicyException   `json:"expired_policy,omitempty"`
+}
+
+// SuppressedFinding is a matched advisory accepted by an active exception.
+type SuppressedFinding struct {
+	Query     Query           `json:"query"`
+	Finding   Finding         `json:"finding"`
+	Exception PolicyException `json:"exception"`
+}
+
+// MarshalJSON preserves the closed v1 contract even when policy is applied.
+func (r Report) MarshalJSON() ([]byte, error) {
+	type wire Report
+	if r.SchemaVersion != PolicySchemaVersion {
+		r.Suppressed = nil
+		r.ExpiredPolicy = nil
+		r.Summary.Suppressed = 0
+	}
+	return json.Marshal(wire(r))
 }
 
 // SyncReport is what a sync run before a check did, in Report.Sync.
@@ -162,6 +198,7 @@ type Summary struct {
 	Vulnerable int `json:"vulnerable"`
 	Malware    int `json:"malware"` // vulnerable results with a malware finding
 	Unknown    int `json:"unknown"`
+	Suppressed int `json:"suppressed,omitempty"` // individual advisories, not query results
 }
 
 // ExitCode is the CLI exit code for the report. A finding wins over
@@ -232,12 +269,15 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 // except Close.
 // Close it when done.
 type Checker struct {
-	db     *DB
-	strict bool
-	maxAge time.Duration
-	st     *localdb.State // nil when no database is installed
-	engine *vulndb.Engine // nil when no shard is mapped
-	loaded map[string]bool
+	db            *DB
+	strict        bool
+	maxAge        time.Duration
+	st            *localdb.State // nil when no database is installed
+	engine        *vulndb.Engine // nil when no shard is mapped
+	loaded        map[string]bool
+	policy        []PolicyException
+	policyDay     atomic.Int64
+	schemaVersion int
 }
 
 // NewChecker opens the installed database for checks, every ecosystem it
@@ -252,7 +292,24 @@ func (db *DB) newChecker(opts CheckOptions, want func(shard string) bool) (*Chec
 	if maxAge == 0 {
 		maxAge = DefaultMaxAge
 	}
-	c := &Checker{db: db, strict: opts.Strict, maxAge: maxAge, loaded: map[string]bool{}}
+	version := opts.SchemaVersion
+	switch version {
+	case 0:
+		version = SchemaVersion
+	case SchemaVersion, PolicySchemaVersion:
+	default:
+		return nil, fmt.Errorf("unsupported report schema version %d", version)
+	}
+	now := db.now()
+	policy, err := (PolicyOptions{Root: opts.PolicyRoot, File: opts.PolicyFile, NoProject: opts.NoProjectPolicy}).Load(now)
+	if err != nil {
+		return nil, err
+	}
+	c := &Checker{
+		db: db, strict: opts.Strict, maxAge: maxAge, loaded: map[string]bool{},
+		policy: policy, schemaVersion: version,
+	}
+	c.policyDay.Store(utcDay(now))
 	// State and files from one directory: a Sync between reading the state
 	// and opening the files must not pair one bundle's freshness with
 	// another's data.
@@ -291,16 +348,17 @@ func (c *Checker) Close() error {
 	return c.engine.Close()
 }
 
-// Check answers queries; the database's freshness is taken at the call.
+// Check answers queries using freshness and exception expiry at the call.
 func (c *Checker) Check(queries []Query) *Report {
+	now := c.db.now()
 	rep := &Report{
-		SchemaVersion: SchemaVersion,
+		SchemaVersion: c.schemaVersion,
 		Database:      Database{Status: localdb.Missing, MaxAgeSeconds: int64(c.maxAge / time.Second)},
 		Results:       make([]Result, 0, len(queries)),
 		Strict:        c.strict,
 	}
 	if st := c.st; st != nil {
-		status, age := st.Freshness(c.db.now(), c.maxAge)
+		status, age := st.Freshness(now, c.maxAge)
 		secs := int64(age / time.Second)
 		builtAt, verifiedAt := st.BuiltAt, st.VerifiedAt
 		rep.Database = Database{Status: status, Source: st.Source, BuiltAt: &builtAt, MaxAgeSeconds: rep.Database.MaxAgeSeconds}
@@ -314,6 +372,15 @@ func (c *Checker) Check(queries []Query) *Report {
 			rep.Database.FailedAt, rep.Database.LastError = &failedAt, st.LastError
 		}
 	}
+	var today string
+	if len(c.policy) != 0 {
+		today = c.policyDate(now)
+		for _, e := range c.policy {
+			if e.Expires <= today {
+				rep.ExpiredPolicy = append(rep.ExpiredPolicy, e)
+			}
+		}
+	}
 	for _, q := range queries {
 		r := Result{Ecosystem: q.Ecosystem, Name: q.Name, Version: q.Version, Verdict: VerdictUnknown}
 		switch {
@@ -322,10 +389,18 @@ func (c *Checker) Check(queries []Query) *Report {
 		case !c.loaded[q.Ecosystem]:
 			r.Reason = ReasonNoDatabase
 		default:
-			v, matches := c.engine.Lookup(q.Ecosystem, q.Name, q.Version)
+			v, matches, uncertain := c.engine.LookupWithUncertainty(q.Ecosystem, q.Name, q.Version)
 			r.Verdict = Verdict(v.String())
 			switch v {
 			case vulndb.VerdictVulnerable:
+				matches = c.applyPolicy(rep, today, q, matches)
+				if len(matches) == 0 {
+					r.Verdict = VerdictNotVulnerable
+					if uncertain {
+						r.Verdict, r.Reason = VerdictUnknown, ReasonUnevaluableRange
+					}
+					break
+				}
 				r.Findings = GroupFindings(matches)
 			case vulndb.VerdictUnknown:
 				if vulndb.ValidVersion(q.Ecosystem, q.Version) {
@@ -338,7 +413,46 @@ func (c *Checker) Check(queries []Query) *Report {
 		rep.Results = append(rep.Results, r)
 	}
 	rep.Summary = summarize(rep.Results)
+	rep.Summary.Suppressed = len(rep.Suppressed)
 	return rep
+}
+
+func utcDay(now time.Time) int64 { return now.UTC().Truncate(24 * time.Hour).Unix() }
+
+func (c *Checker) policyDate(now time.Time) string {
+	day := utcDay(now)
+	// A wall-clock rollback must not reactivate a previously expired exception.
+	seen := c.policyDay.Load()
+	for day > seen && !c.policyDay.CompareAndSwap(seen, day) {
+		seen = c.policyDay.Load()
+	}
+	return time.Unix(max(day, seen), 0).UTC().Format(time.DateOnly)
+}
+
+func (c *Checker) applyPolicy(rep *Report, today string, q Query, matches []vulndb.Match) []vulndb.Match {
+	if len(c.policy) == 0 {
+		return matches
+	}
+	// An alias is not consent to suppress another advisory, even if it
+	// would normally share the same finding.
+	active := matches[:0]
+	for _, m := range matches {
+		i := slices.IndexFunc(c.policy, func(e PolicyException) bool {
+			return e.Expires > today && e.matches(q, m)
+		})
+		if i < 0 {
+			active = append(active, m)
+			continue
+		}
+		rep.Suppressed = append(rep.Suppressed, SuppressedFinding{
+			Query: q,
+			Finding: Finding{
+				IDs: []string{m.ID}, Kind: m.Kind, Severity: m.Severity, Aliases: slices.Clone(m.Aliases),
+			},
+			Exception: c.policy[i],
+		})
+	}
+	return active
 }
 
 func summarize(results []Result) Summary {

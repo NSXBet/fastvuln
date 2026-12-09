@@ -109,6 +109,15 @@ describe("Client", () => {
     expect(calls[0]?.stdin).toBe("[]");
   });
 
+  test("delivers stderr alongside a valid v1 report", async () => {
+    const notice = 'fastvuln: suppressed "A"\n';
+    const { runner } = recorder(JSON.stringify(golden), 1, notice);
+    const output: string[] = [];
+    const report = await new Client({ runner, onStderr: (s: string) => output.push(s) }).check([]);
+    expect(report.schema_version).toBe(1);
+    expect(output).toEqual([notice]);
+  });
+
   test("check with sync passes the sync flags", async () => {
     const { runner, calls } = recorder(JSON.stringify(golden), 1);
     await new Client({ runner }).check([], { sync: { timeout: "5s", after: "1m", stream: "r/x:current" } });

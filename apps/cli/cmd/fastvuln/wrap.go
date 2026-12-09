@@ -42,18 +42,19 @@ type installPlan struct {
 	lockfile string
 	// resolve, when set, asks the tool what it would install. It may rewrite
 	// files (a lockfile, a manifest); restore puts them back.
-	resolve func(ctx context.Context) ([]fastvuln.Query, error)
-	backup  []string // files resolve may rewrite, restored when refused
+	resolve    func(ctx context.Context) ([]fastvuln.Query, error)
+	backup     []string // files resolve may rewrite, restored when refused
+	policyFile string
 }
 
 func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return wrapAs(tool, tool, args, stdin, stdout, stderr)
+	return wrapAs(tool, tool, "", args, stdin, stdout, stderr)
 }
 
 // wrapAs is wrap for a tool started under another name (a shim named pip3
 // runs the real pip3 with the pip policy): name is what is looked up on PATH,
 // tool is the policy.
-func wrapAs(name, tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+func wrapAs(name, tool, policyFile string, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	l := startCommand(events.KindCheck, "install:"+tool, stderr)
 	defer l.finish(&code)
 	bin, err := realTool(name)
@@ -70,6 +71,7 @@ func wrapAs(name, tool string, args []string, stdin io.Reader, stdout, stderr io
 		}
 	}
 	if plan != nil {
+		plan.policyFile = policyFile
 		if code := checkInstall(l, plan, stderr); code != 0 {
 			return code
 		}
@@ -111,7 +113,7 @@ func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
 			return refuse(l.fail(err))
 		}
 	}
-	rep, syncErr, err := installCheck(events.WithRecorder(ctx, l.rec), l, queries, stderr)
+	rep, syncErr, err := installCheck(events.WithRecorder(ctx, l.rec), l, queries, plan.policyFile, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 		return refuse(l.fail(err))
@@ -121,13 +123,17 @@ func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
 		fmt.Fprintln(stderr, msg)
 		return refuse(fastvuln.ExitFindings)
 	}
+	if rep.Strict && rep.Summary.Unknown > 0 {
+		fmt.Fprintln(stderr, "fastvuln: refusing unknown verdicts under FASTVULN_STRICT")
+		return refuse(fastvuln.ExitNoAnswer)
+	}
 	return 0
 }
 
 // installCheck is check --sync for an install: the hooks' environment
 // (FASTVULN_SYNC=0, FASTVULN_SYNC_TIMEOUT, FASTVULN_MAX_AGE,
 // FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO).
-func installCheck(ctx context.Context, l *cmdLog, queries []fastvuln.Query, stderr io.Writer) (*fastvuln.Report, error, error) {
+func installCheck(ctx context.Context, l *cmdLog, queries []fastvuln.Query, policyFile string, stderr io.Writer) (*fastvuln.Report, error, error) {
 	maxAge, err := envDuration("FASTVULN_MAX_AGE", fastvuln.DefaultMaxAge)
 	if err != nil {
 		return nil, nil, err
@@ -140,13 +146,16 @@ func installCheck(ctx context.Context, l *cmdLog, queries []fastvuln.Query, stde
 	if err != nil {
 		return nil, nil, err
 	}
-	on, after, ref := !off(os.Getenv("FASTVULN_SYNC")), fastvuln.DefaultPollAfter, os.Getenv("FASTVULN_OCI_REPO")
-	rf := refreshFlags{on: &on, timeout: &timeout, pollAfter: &after, oci: ociFlags{ref: &ref}}
+	syncOn, after, ref := !off(os.Getenv("FASTVULN_SYNC")), fastvuln.DefaultPollAfter, os.Getenv("FASTVULN_OCI_REPO")
+	rf := refreshFlags{on: &syncOn, timeout: &timeout, pollAfter: &after, oci: ociFlags{ref: &ref}}
 	synced, syncErr := rf.sync(ctx, l, db, maxAge, stderr)
-	rep, err := db.Check(ctx, queries, fastvuln.CheckOptions{MaxAge: maxAge})
+	rep, err := db.Check(ctx, queries, fastvuln.CheckOptions{
+		MaxAge: maxAge, Strict: on(os.Getenv("FASTVULN_STRICT")), PolicyFile: policyFile,
+	})
 	if err != nil {
 		return nil, nil, err
 	}
+	writeSuppressed(stderr, rep)
 	rep.Sync = synced
 	return rep, syncErr, nil
 }
@@ -170,6 +179,9 @@ func judge(rep *fastvuln.Report, ecosystem string, stderr io.Writer) string {
 	for _, r := range rep.Results {
 		if r.Reason == fastvuln.ReasonNoDatabase {
 			return fmt.Sprintf("fastvuln: the local database has no %s data; sync from a stream that publishes it", ecosystem)
+		}
+		if r.Verdict == fastvuln.VerdictUnknown {
+			fmt.Fprintf(stderr, "fastvuln: unknown verdict for %s %s@%s (%s)\n", r.Ecosystem, r.Name, r.Version, r.Reason)
 		}
 		for _, f := range r.Findings {
 			what := fmt.Sprintf("%s vulnerability", f.Severity)

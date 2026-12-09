@@ -27,7 +27,7 @@ Every hook checks the packages about to be installed before they are installed i
 
 | Finding | Effect |
 |---|---|
-| Reported malicious package (OpenSSF `MAL-*`) | install refused, always |
+| Reported malicious package (OpenSSF `MAL-*`) without an exact exception | install refused |
 | Vulnerability at or above `FASTVULN_FATAL_SEVERITY` (default `high`) | install refused |
 | Vulnerability below it (`low` or `medium` by default), or one whose advisory has no severity | printed as a warning; the install goes on |
 | No database, or one without the ecosystem | install refused: run `fastvuln sync` |
@@ -40,9 +40,39 @@ You choose where the line is. The default refuses `high` and `critical` because 
 export FASTVULN_FATAL_SEVERITY=low   # or medium, high, critical, none
 ```
 
-`low` refuses every vulnerability that has a severity; `none` refuses only malware. An advisory without a severity score is printed at every setting. The [CI gate](ci.md) is stricter than any of these: `fastvuln scan` exits 1 on any vulnerability, whatever its severity.
+`low` refuses every unsuppressed vulnerability that has a severity. `none` refuses only unsuppressed malware. A vulnerability without a severity score is printed at every setting unless it is suppressed. The [CI gate](ci.md) is stricter: `fastvuln scan` exits 1 on any unsuppressed finding, whatever its severity.
 
-Git, URL, `file:` and directory dependencies have no registry version to look up, so they are not checked. An unknown verdict (a version fastvuln cannot parse) passes; the [CI gate](ci.md) with `--strict` catches it.
+Git, URL, `file:` and directory dependencies have no registry version to look up, so they are not checked. An unknown verdict passes by default. The wrappers and Bun scanner warn, including when a suppression leaves an unknown result. Set `FASTVULN_STRICT=1` to refuse unknowns in those integrations. The [CI gate](ci.md) uses `--strict` by default.
+
+### Exceptions
+
+Use an exception to accept one advisory without turning off the check. Keep project exceptions in `.fastvuln.toml` at the repository root and review changes as you would code. A merged exception applies to any later dependency change that matches it, even if the exception and dependency were added in separate pull requests. Scope vulnerabilities to the package and version whenever possible. Write down why the finding is safe to accept and who reviewed it. Replace the example date with your review deadline.
+
+```toml
+[[exceptions]]
+id = "GHSA-abcd-1234-wxyz"
+ecosystem = "npm"
+package = "example"
+version = "1.2.3"
+reason = "Confirmed the advisory does not apply to our use."
+expires = "2027-01-15"
+added_by = "Dependency review team"
+```
+
+- The advisory ID, a non-blank reason and an expiry date are required. The optional `added_by` field is free text.
+- A vulnerability can use only its ID. Malware requires its exact advisory ID, ecosystem, package and version. Ecosystem and version match literally. Package names follow the ecosystem's lookup rules, including PyPI normalization and npm case sensitivity. Ranges, globs and advisory aliases do not match.
+- Expiry is at midnight UTC **at the start** of the given date. The date can be at most 180 calendar days ahead. Expired exceptions are reported and no longer suppress anything, even if the clock moves back during a check session.
+- Machine exceptions go in the user config directory at `fastvuln/policy.toml` (for example, `~/.config/fastvuln/policy.toml` on Linux). If more than one active entry matches, project entries take precedence, then file order. Use `--policy FILE` to load only the named file, or `--no-project-policy` to ignore project policy while keeping machine policy. `FASTVULN_POLICY` is ignored whether unset, empty, or populated.
+- Policy files must be regular files at most 64 KiB. A policy file cannot itself be a symlink, and an explicitly selected file must exist.
+- `check` and the install hooks look for the project file from the working directory. `scan` starts from the scanned directory or the lockfile's parent. Outside a Git checkout, fastvuln uses the nearest ancestor with a project policy.
+
+```sh
+fastvuln policy check
+fastvuln policy list --json
+fastvuln scan --schema-version 2 .
+```
+
+`policy check` validates the files without a database. Invalid policy is no answer (exit 2). `policy list` shows active and expired entries with signed days left. Suppressed findings do not contribute to the exit code, and do not hide other findings or a stale database. An advisory range that could not be evaluated still makes the result unknown if all its other matches are suppressed. The [v2 JSON report](reference.md#json-report) keeps the suppressed findings, reasons and expiry dates for review.
 
 ## Pair it with a minimum release age
 
@@ -145,9 +175,10 @@ The hooks, the wrappers and the Bun scanner read the same variables.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `FASTVULN_FATAL_SEVERITY` | `high` | `critical`, `high`, `medium`, `low` or `none`: vulnerabilities at or above it refuse the install; malware always does |
+| `FASTVULN_FATAL_SEVERITY` | `high` | `critical`, `high`, `medium`, `low` or `none`: unsuppressed vulnerabilities at or above it refuse the install |
 | `FASTVULN_ALLOW_STALE` | off | `1` is the break-glass for a stale database: a warning instead of a refusal |
 | `FASTVULN_MAX_AGE` | `2h` | how old the publisher's `verified_at` may be |
+| `FASTVULN_STRICT` | off | `1` makes the wrappers and Bun scanner refuse unknown verdicts |
 | `FASTVULN_SYNC` | on | `0` skips the sync in front of the check |
 | `FASTVULN_SYNC_TIMEOUT` | `20s` | give up a slow sync and answer from the installed database |
 | `FASTVULN_HOOK` | on | `0` skips the check for one command |

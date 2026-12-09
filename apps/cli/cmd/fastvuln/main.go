@@ -30,6 +30,7 @@ commands:
   sync      download or refresh the local database (at most once an hour)
   check     check package versions: <ecosystem> <package> <version>, or --stdin
   scan      check every lockfile under a directory (or one lockfile)
+  policy    list or validate scoped exceptions
   status    the local database: data age (publisher) and last sync (this machine)
   stats     metrics of past syncs and checks, per phase (--since 24h, --json, --events)
   trace     the phases of the last commands (--last 1, --kind check|sync, --json)
@@ -47,14 +48,19 @@ exit codes of check and scan:
      counts as clean unless --strict)
   1  a vulnerable or malicious package
   2  no answer: no database, a stale one, one without a queried ecosystem, an
-     unreadable lockfile, or under --strict an unknown verdict or a skipped
-     entry
+     unreadable lockfile, an invalid policy, or under --strict an unknown
+     verdict or a skipped entry
 flags go before the arguments.
 `
 
 func main() {
 	if name, tool := shimTool(os.Args[0]); tool != "" {
-		os.Exit(wrapAs(name, tool, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+		policyFile, err := shimPolicyFile(os.Args[0])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fastvuln: shim policy: %v\n", err)
+			os.Exit(2)
+		}
+		os.Exit(wrapAs(name, tool, policyFile, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
@@ -67,6 +73,8 @@ func main() {
 		runCheck(os.Args[2:])
 	case "scan":
 		runScan(os.Args[2:])
+	case "policy":
+		os.Exit(policy(os.Args[2:], os.Stdout, os.Stderr))
 	case "status":
 		os.Exit(status(os.Args[2:], os.Stdout, os.Stderr))
 	case "stats":

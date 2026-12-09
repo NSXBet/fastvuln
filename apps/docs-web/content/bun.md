@@ -32,14 +32,16 @@ The policy is the one every [install hook](install-hooks.md#the-policy) applies.
 
 | Finding | Level | Effect |
 |---|---|---|
-| Reported malicious package (OpenSSF `MAL-*`) | fatal | install cancelled, always |
+| Reported malicious package (OpenSSF `MAL-*`) without an [exact exception](install-hooks.md#exceptions) | fatal | install cancelled |
 | Vulnerability at or above `FASTVULN_FATAL_SEVERITY` (default `high`) | fatal | install cancelled |
 | Any other vulnerability | warn | in a terminal, Bun asks; without one (CI), it is printed and the install goes on |
 | No database, or one without npm data | error | install stopped |
 | Database older than its max age (2 hours), after the sync | error | install stopped; `FASTVULN_ALLOW_STALE=1` turns it into a warning |
 | `fastvuln` missing, or a check slower than `FASTVULN_TIMEOUT_MS` | error | install stopped |
 
-When the scanner gets no answer, nothing is installed. It is not a `--strict` gate: an unknown verdict passes.
+When the scanner gets no answer from the database, nothing is installed. Unknown verdicts warn by default, including git, tarball and local dependencies without a registry version. Set `FASTVULN_STRICT=1` to refuse them.
+
+An [active exception](install-hooks.md#exceptions) removes only its matching finding. The scanner prints a warning with the exception details instead of returning that finding to Bun.
 
 ## Configuration
 
@@ -48,6 +50,7 @@ When the scanner gets no answer, nothing is installed. It is not a `--strict` ga
 | `FASTVULN_FATAL_SEVERITY` | `high` | vulnerabilities at or above it cancel the install; `none` makes every vulnerability warn |
 | `FASTVULN_ALLOW_STALE` | off | `1`: a stale database warns instead of stopping the install |
 | `FASTVULN_MAX_AGE` | `2h` | how old the publisher's `verified_at` may be |
+| `FASTVULN_STRICT` | off | `1`: refuse unknown verdicts, including after a suppression |
 | `FASTVULN_SYNC` | on | `0` skips the sync in front of the check |
 | `FASTVULN_SYNC_TIMEOUT` | `20s` | give up a slow sync and answer from the installed database |
 | `FASTVULN_BIN` | `fastvuln` on `PATH` | the binary the scanner runs; use an absolute path |
@@ -56,7 +59,7 @@ When the scanner gets no answer, nothing is installed. It is not a `--strict` ga
 
 ## What it does not check
 
-- Git, tarball, `file:` and `link:` dependencies: they resolve to specifiers no database can look up, so they are skipped.
-- Any version that is not a plain `MAJOR.MINOR.PATCH`, with an optional pre-release or build suffix, is skipped without a message.
-- Unknown verdicts pass: a version fastvuln cannot parse, or one whose advisory range cannot be evaluated, is not blocked. The [CI gate](ci.md) with `--strict` catches those.
+- Git, tarball, `file:` and `link:` dependencies resolve to specifiers the database cannot look up.
+- The scanner only queries versions in `MAJOR.MINOR.PATCH` form, with an optional pre-release or build suffix. Other specifiers warn by default and stop the install in strict mode.
+- Unknown verdicts can mean fastvuln cannot parse a version or evaluate an advisory range. Enable `FASTVULN_STRICT=1` to stop these installs. The [CI gate](ci.md) uses `--strict` by default.
 - A vulnerability whose advisory has no CVSS v3 score and no severity label ranks as `unknown`, below every threshold, so it warns.

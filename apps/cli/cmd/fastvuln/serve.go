@@ -16,7 +16,7 @@ import (
 // serve is check --serve: one process for a whole install. It syncs when
 // due (--sync), opens the database once, then answers one line per line:
 // each input line is a JSON array of queries, each output line the report
-// for it (schema v1, compact). The first output line is the report for no
+// for it (compact JSON). The first output line is the report for no
 // queries, so the caller sees the database (and the sync) before asking.
 // A malformed line gets {"error": "..."} and the session goes on. At end of
 // input it records one check event for the whole session and exits 0: the
@@ -36,6 +36,11 @@ func serve(l *cmdLog, db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFla
 	busy := time.Since(start) // time spent answering, not waiting for the caller
 	session := c.Check(nil)
 	session.Sync = synced
+	auditOnStderr := session.SchemaVersion == fastvuln.SchemaVersion
+	if auditOnStderr {
+		writeExpiredPolicy(stderr, session.ExpiredPolicy)
+	}
+	expired := len(session.ExpiredPolicy)
 	_ = enc.Encode(session)
 	_ = out.Flush()
 
@@ -49,7 +54,14 @@ func serve(l *cmdLog, db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFla
 				_ = enc.Encode(map[string]string{"error": err.Error()})
 			} else {
 				rep := c.Check(queries)
+				writeSuppressed(stderr, rep)
 				_ = enc.Encode(rep)
+				if auditOnStderr {
+					if len(rep.ExpiredPolicy) > expired {
+						writeExpiredPolicy(stderr, rep.ExpiredPolicy)
+						expired = len(rep.ExpiredPolicy)
+					}
+				}
 				merge(session, rep)
 			}
 			_ = out.Flush()
@@ -79,5 +91,6 @@ func merge(session, rep *fastvuln.Report) {
 	session.Summary.Vulnerable += rep.Summary.Vulnerable
 	session.Summary.Malware += rep.Summary.Malware
 	session.Summary.Unknown += rep.Summary.Unknown
+	session.Summary.Suppressed += rep.Summary.Suppressed
 	session.Database = rep.Database
 }

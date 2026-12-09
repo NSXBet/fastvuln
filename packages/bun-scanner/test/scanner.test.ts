@@ -52,6 +52,26 @@ function fake(answer: Report | string, code = 1) {
 const packages = [pkg("evil", "1.0.0"), pkg("lodash", "4.17.20"), pkg("left-pad", "1.3.0")];
 
 describe("scan", () => {
+  test("reports an unevaluable range and refuses it in strict mode", async () => {
+    const unknown = report({
+      results: [{ ecosystem: "npm", name: "lodash", version: "4.17.20", verdict: "unknown", reason: "unevaluable_range" }],
+      summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 1 },
+    });
+    const warnings: string[] = [];
+    expect(await scan(packages, { runner: fake(unknown, 0).runner, warn: (m) => warnings.push(m) })).toEqual([]);
+    expect(warnings[0]).toContain("unevaluable_range");
+    const { runner, calls } = fake({ ...unknown, strict: true }, 2);
+    await expect(scan(packages, { ...optionsFromEnv({ FASTVULN_STRICT: "1" }), runner })).rejects.toThrow("unevaluable_range");
+    expect(calls[0]?.args).toContain("--strict");
+  });
+  test("warns about accepted findings without returning an advisory", async () => {
+    const notice = 'fastvuln: suppressed "A" for "npm" "example"@"1.0.0" from "policy.toml"';
+    const clean = report({ results: [], summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } });
+    const runner: Runner = async () => ({ code: 0, stdout: JSON.stringify(clean), stderr: `unrelated\n${notice}\n` });
+    const warnings: string[] = [];
+    expect(await scan([], { runner, warn: (m) => warnings.push(m) })).toEqual([]);
+    expect(warnings).toEqual([notice]);
+  });
   test("malware is fatal, vulnerabilities below the threshold warn", async () => {
     const { runner, calls } = fake(report());
     const got = await scan(packages, { runner, fatalSeverity: "critical" });
@@ -102,26 +122,39 @@ describe("scan", () => {
 
   test("only registry versions are queried, each once", async () => {
     const { runner, calls } = fake(report({ results: [], summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
+    const warnings: string[] = [];
     await scan(
       [
         pkg("a", "1.0.0"),
         pkg("a", "1.0.0"),
         pkg("b", "github:user/b#abc123", "https://api.github.com/repos/user/b/tarball/abc123"),
         pkg("c", "file:packages/c", ""),
+        pkg("c", "file:packages/c", ""),
         pkg("d", "2.0.0-beta.1"),
       ],
-      { runner, maxAge: "24h", sync: false },
+      { runner, maxAge: "24h", sync: false, warn: (m) => warnings.push(m) },
     );
     expect(calls[0]?.args).toEqual(["check", "--stdin", "--max-age", "24h", "--trigger", "install:bun"]);
     expect(calls[0]?.stdin).toEqual([
       { ecosystem: "npm", name: "a", version: "1.0.0" },
       { ecosystem: "npm", name: "d", version: "2.0.0-beta.1" },
     ]);
+    expect(warnings).toEqual([
+      "fastvuln: unknown verdict for npm b (non-registry dependency)",
+      "fastvuln: unknown verdict for npm c (non-registry dependency)",
+    ]);
+  });
+
+  test("strict mode refuses non-registry dependencies as unknown", async () => {
+    const { runner } = fake(report({ results: [], strict: true, summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
+    await expect(scan([pkg("local", "file:local", "")], {
+      ...optionsFromEnv({ FASTVULN_STRICT: "1" }), runner,
+    })).rejects.toThrow("unknown verdict for npm local (non-registry dependency)");
   });
 
   test("nothing to query: the database is still synced and checked", async () => {
     const { runner, calls } = fake(report({ results: [], summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
-    expect(await scan([pkg("c", "link:c", "")], { runner })).toEqual([]);
+    expect(await scan([pkg("c", "link:c", "")], { runner, warn: () => {} })).toEqual([]);
     expect(calls[0]?.stdin).toEqual([]);
     const missing = report({ database: { status: "missing", max_age_seconds: 7200 }, results: [] });
     expect(scan([], { runner: fake(missing, 2).runner })).rejects.toThrow("fastvuln sync");

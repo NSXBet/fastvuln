@@ -13,7 +13,8 @@ Put the gate before the install. `fastvuln scan` reads the lockfiles in the repo
 That order is the point of the gate. A scan after `bun install`, `npm ci`, `pnpm install`, `uv sync` or `pip install` may still fail the job, but a malicious package could already have run with the runner's network and any secrets the job holds.
 
 ```sh
-fastvuln sync --revalidate --trigger ci && fastvuln scan --strict .
+fastvuln sync --revalidate --trigger ci &&
+  fastvuln scan --strict --no-project-policy .
 ```
 
 | Flag | Why |
@@ -21,8 +22,21 @@ fastvuln sync --revalidate --trigger ci && fastvuln scan --strict .
 | `--strict` | an unknown verdict or a skipped entry (a range in `requirements.txt`, an ecosystem fastvuln does not support) exits `2` instead of `0` |
 | `--revalidate` | check the pointer, manifest and any reused files against the origin before scanning |
 | `--json` | keep the report as a build artifact; it follows the [JSON schema](reference.md#json-report) and says whether the scan synced |
+| `--no-project-policy` | ignore project exceptions from the checkout while keeping any machine policy |
 
 The default `--max-age` of 2 hours already suits a gate: the publisher confirms the database every 10 minutes while it is healthy. Do not raise it to make a stale database pass.
+
+### Keep policy separate from the change under test
+
+A pull request can change the lockfile and `.fastvuln.toml` together. Do not load [exceptions](install-hooks.md#exceptions) from that checkout. Use `--no-project-policy` on a runner with no machine policy. To exclude machine policy too, pass an empty file with `--policy`. To apply reviewed exceptions, pass a copy of the file from the protected base revision. For example, after fetching the protected `origin/main`:
+
+```sh
+policy=$(mktemp "$RUNNER_TEMP/fastvuln-policy.XXXXXX")
+git show origin/main:.fastvuln.toml > "$policy" || exit 2
+fastvuln scan --strict --policy "$policy" .
+```
+
+An exception merged first can apply to a dependency added later. Review exception changes as you would code and scope each one to the package and version when possible.
 
 ## GitHub Actions
 
@@ -59,6 +73,10 @@ List the exact lockfiles your frozen install consumes, relative to the checkout.
 
 When the gate exits non-zero the step fails, the job stops, and the install step is skipped.
 
+The action applies no exceptions by default. With `exceptions: base`, it uses the base commit for pull requests targeting the default branch and the revision before the push for pushes to that branch. The action takes both revisions from the runner event and does not accept a caller-supplied SHA. Other events, other refs, and pushes without a previous revision apply no exceptions, and the summary says so. The gate and shims use the same selection. They never read exceptions from the checkout being checked or from machine policy.
+
+Enable `exceptions: base` only if you trust the default branch's protection and its review process for policy changes. If the commit is missing in a shallow checkout, the action fetches it from the checkout's origin. An unavailable commit, missing or nonregular `.fastvuln.toml`, or a file over 64 KiB fails with exit `2`. The gate lists each applied exception in the job summary.
+
 Pin the action by commit, as you do the others: a tag can be moved, a commit cannot. Set `version` explicitly, even when using a tag in `uses`: a branch can have the same name. The action never installs "the latest release". Before extracting or running the archive, the action verifies its GitHub build attestation against the fastvuln release workflow, the release tag and the commit that tag points to. It does not trust a checksum from the release download. It uses the job's GitHub token with `gh` (preinstalled on GitHub-hosted runners) and puts the verified binary on `PATH`.
 
 ### The shims
@@ -80,7 +98,7 @@ Pin the action by commit, as you do the others: a tag can be moved, a commit can
           npm ci
 ```
 
-With `shims: true` the action also puts the [shims](install-hooks.md#shims-instead-of-aliases) first on `PATH`. They check an [allowlist of npm, pip, pip3 and uv commands](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through). For those checks, a malware finding or vulnerability at or above `fatal-severity` (default `high`) refuses the install.
+With `shims: true` the action also puts the [shims](install-hooks.md#shims-instead-of-aliases) first on `PATH`. They check an [allowlist of npm, pip, pip3 and uv commands](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through). For those checks, an unsuppressed malware finding or vulnerability at or above `fatal-severity` (default `high`) refuses the install. The shims do not cover Bun or pnpm, which have their own [hooks](install-hooks.md); the gate before the install covers those.
 
 Commands like `python -m pip` and tools invoked by absolute paths bypass the shims. Runtime setup after the action, such as `setup-node` or `setup-python`, can put the real tools ahead of the shims on `PATH`. Set up runtimes before the action and keep the frozen install after it.
 
@@ -90,15 +108,16 @@ Python resolution can build a source distribution before the verdict. This is a 
 
 | Input | Default | What it does |
 |---|---|---|
-| `version` | required | the release to install, such as `v1.2.3` |
+| `version` | required | the release to install, such as `v1.2.3`. Scanning and shims require `v1.0.0` or newer |
 | `release-origin` | GitHub releases | optional release mirror. The archive must still pass provenance verification |
 | `path` | `.` | a directory or a lockfile to scan when `lockfiles` is unset |
 | `lockfiles` | unset | comma-separated exact lockfile paths, with no separator spaces. Overrides `path` |
 | `scan` | `true` | run the gate; `false` is setup-only and produces no verdict |
-| `strict` | `true` | pass `--strict` |
+| `strict` | `true` | refuse unknown verdicts in the scan and shims, and skipped entries in the scan |
 | `max-age` | the CLI default, `2h` | maximum database age for the scan and shims. Do not raise it to pass |
+| `exceptions` | `off` | `base` uses the protected default-branch policy for eligible pull request and push events |
 | `shims` | `false` | install the shims and put them first on `PATH` |
-| `fatal-severity` | `high` | with `shims`: `critical`, `high`, `medium`, `low` or `none`, the lowest severity of a vulnerability that refuses an install. The scan does not use it: it fails on any finding |
+| `fatal-severity` | `high` | with `shims`: `critical`, `high`, `medium`, `low` or `none`, the lowest severity of an unsuppressed vulnerability that refuses an install. The scan does not use severity |
 | `cache` | `true` | keep the database directory in the Actions cache |
 
 Boolean inputs accept only `true` or `false`. With `scan: false`, the action installs the CLI only. If you also set `shims: true`, it syncs the database and installs the shims. Neither setup-only mode is a gate, and the job summary records that no verdict was produced.
@@ -109,12 +128,12 @@ The action supports Linux and macOS runners.
 
 | Output | What it holds |
 |---|---|
-| `report` | path of the JSON report of the scan |
+| `report` | path of the [JSON v2 report](reference.md#json-report) of the scan |
 | `exit-code` | `0` clean, `1` a finding, `2` no answer |
 | `packages`, `vulnerable`, `malware`, `unknown` | the `summary` counts of the report |
 | `version` | the release that was installed |
 
-The step also writes a job summary: the counts, the findings by severity with their advisory ids, what the scan skipped, and, when a finding is malware, what to check next. Keep the report as an artifact:
+The step also writes a job summary with the counts, findings by severity, applied exceptions with scope, reason, expiry and source, and what the scan skipped. For an active malware finding it also says what to check next. Keep the report as an artifact:
 
 ```yaml
 - id: fastvuln
@@ -137,7 +156,7 @@ The cache action uses the job's separate Actions runtime token. This example doe
 
 Before a scan or shim setup, fastvuln fetches the pointer and manifest from the origin. It checks for rollback and reuses cached files only if they match that manifest. A failed verification or sync discards the local copy and stops the action without producing a verdict, even if the cached copy is still fresh. Set `cache: false` to start with an empty database directory each time.
 
-Do not run the gate under `pull_request_target`. It runs with the secrets and the write token of your repository, and a workflow that then checks out the pull request is running a stranger's code with them. The gate needs no secrets: use `pull_request` with `permissions: contents: read`.
+Use `pull_request` with `permissions: contents: read`. If you use `pull_request_target`, do not check out or run pull request code before the gate. That event may have a write token and access to secrets. It does not enable base exceptions.
 
 Run the same job on a schedule, not only on pull requests: a dependency that was clean yesterday can match an advisory published today. Make it a required status check: a gate nobody is required to pass protects nothing. Also require review for changes under `.github/workflows`, because a pull request can change the workflow that runs the gate.
 
@@ -161,7 +180,9 @@ FASTVULN_VERSION=v1.2.3 sh "$tmp/install.sh"
 export PATH="$HOME/.local/bin:$PATH"
 
 fastvuln sync --revalidate --trigger ci
-fastvuln scan --strict --json --lockfile bun.lock > fastvuln.json
+: > "$tmp/policy.toml"
+fastvuln scan --strict --json --policy "$tmp/policy.toml" \
+  --lockfile bun.lock > fastvuln.json
 
 test ! -e bun.lockb
 test ! -L bun.lockb

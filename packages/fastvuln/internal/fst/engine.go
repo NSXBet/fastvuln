@@ -300,6 +300,22 @@ type Match struct {
 // matches is non-empty exactly when the verdict is VerdictVulnerable. It walks
 // all of the package's ranges, so it costs more than Check on a hit.
 func (e *Engine) Lookup(shard, pkg, version string) (Verdict, []Match) {
+	v, matches, _ := e.LookupWithUncertainty(shard, pkg, version)
+	return v, matches
+}
+
+// LookupWithUncertainty also reports whether the answer would be unknown
+// without the matches. A covering range can otherwise mask an undecided one.
+func (e *Engine) LookupWithUncertainty(shard, pkg, version string) (Verdict, []Match, bool) {
+	v, matches := e.lookup(shard, pkg, version)
+	if len(matches) > 0 {
+		return VerdictVulnerable, matches, v == VerdictUnknown
+	}
+	return v, nil, v == VerdictUnknown
+}
+
+// lookup returns the verdict independently of the ranges that do match.
+func (e *Engine) lookup(shard, pkg, version string) (Verdict, []Match) {
 	st := e.state.Load()
 	if st == nil {
 		return VerdictUnknown, nil
@@ -331,10 +347,7 @@ func (e *Engine) Lookup(shard, pkg, version string) (Verdict, []Match) {
 					v = VerdictUnknown
 				}
 			}
-			if len(matches) > 0 {
-				return VerdictVulnerable, matches
-			}
-			return v, nil
+			return v, matches
 		}
 	}
 
@@ -422,10 +435,7 @@ func lookupRow(s *shardState, qv CanonicalVersion, row []byte) (Verdict, []Match
 			v = VerdictUnknown
 		}
 	}
-	if len(matches) > 0 {
-		return VerdictVulnerable, matches
-	}
-	return v, nil
+	return v, matches
 }
 
 // parsedRange is a secondary-layer range with its bounds already parsed.

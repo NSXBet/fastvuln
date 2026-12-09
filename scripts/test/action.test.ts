@@ -33,7 +33,16 @@ case "$1" in
       mkdir -p "$FASTVULN_CACHE_DIR"
       printf '{"outcome":"%s"}\\n' "\${FAKE_SYNC_OUTCOME:-installed}"
     fi ;;
-  scan) [ -z "\${FAKE_REPORT:-}" ] || cat "$FAKE_REPORT"; exit "\${FAKE_EXIT:-0}" ;;
+  scan)
+    printf '%s\n' "\${FASTVULN_POLICY-unset}" > "$FAKE_LOG.exception-env"
+    while [ "$#" -gt 1 ]; do
+      if [ "$1" = --policy ]; then
+        cat "$2" > "$FAKE_LOG.exceptions" || exit 2
+        break
+      fi
+      shift
+    done
+    [ -z "\${FAKE_REPORT:-}" ] || cat "$FAKE_REPORT"; exit "\${FAKE_EXIT:-0}" ;;
   shims) mkdir -p "$4" ;;
 esac
 `;
@@ -81,6 +90,8 @@ function run(script: string, env: Record<string, string> = {}, bin?: string): Ru
       summary: read(files.GITHUB_STEP_SUMMARY),
       log: read(files.FAKE_LOG),
       policy: read(files.FAKE_POLICY),
+      exceptions: existsSync(`${files.FAKE_LOG}.exceptions`) ? read(`${files.FAKE_LOG}.exceptions`) : "no policy flag",
+      exceptionEnv: existsSync(`${files.FAKE_LOG}.exception-env`) ? read(`${files.FAKE_LOG}.exception-env`) : "",
       dir,
     },
   };
@@ -215,6 +226,18 @@ describe("resolve.sh", () => {
     expect(shims.files.summary).toContain("database sync and shims are enabled");
   });
 
+  test("rejects releases older than the gate and shim protocol", () => {
+    for (const mode of [{ INPUT_SCAN: "true", INPUT_SHIMS: "false" }, { INPUT_SCAN: "false", INPUT_SHIMS: "true" }]) {
+      const r = resolve({ INPUT_VERSION: "v0.99.0", ...mode });
+      expect(r.code).toBe(1);
+      expect(r.stdout).toContain("requires fastvuln v1.0.0 or newer");
+      expect(r.files.output).toBe("");
+    }
+    expect(resolve({ INPUT_VERSION: "v1.0.0" }).code).toBe(0);
+    expect(resolve({ INPUT_VERSION: "v1.0.0-rc.1" }).code).toBe(1);
+    expect(resolve({ INPUT_VERSION: "v1.0.1-snapshot+abcdef" }).code).toBe(0);
+  });
+
   test("refuses a version that is not a release tag", () => {
     for (const v of ["latest", "v1.2", "v1.2.3; rm -rf /", "../v1.2.3", "v1.2.3/x"]) {
       expect(resolve({ INPUT_VERSION: v }).code, v).toBe(1);
@@ -341,6 +364,7 @@ const FINDINGS = {
 
 describe("gate.sh", () => {
   const bin = fakeBin("fake-gate");
+  const args = (r: Run) => r.files.log!.replace(/--policy [^\n]*?\/fastvuln-policy\.[a-zA-Z0-9]+/, "--policy <file>");
   const reportFile = (name: string, body: unknown) => {
     const f = join(work, name);
     writeFileSync(f, typeof body === "string" ? body : JSON.stringify(body));
@@ -351,7 +375,7 @@ describe("gate.sh", () => {
     const clean = { ...FINDINGS, results: [], skipped: undefined, summary: { queries: 5, vulnerable: 0, malware: 0, unknown: 0 } };
     const r = run("gate.sh", { FAKE_REPORT: reportFile("clean.json", clean) }, bin);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.files.log).toBe("scan --json --trigger ci --strict .\n");
+    expect(args(r)).toBe("scan --json --schema-version 2 --trigger ci --no-project-policy --strict --policy <file> .\n");
     const o = outputs(r);
     expect(o["exit-code"]).toBe("0");
     expect(o.packages).toBe("5");
@@ -365,7 +389,7 @@ describe("gate.sh", () => {
   test("the inputs become flags: path, strict off, max-age", () => {
     const clean = { ...FINDINGS, results: [], summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } };
     const r = run("gate.sh", { FAKE_REPORT: reportFile("c2.json", clean), INPUT_PATH: "services/api", INPUT_STRICT: "false", INPUT_MAX_AGE: "1h" }, bin);
-    expect(r.files.log).toBe("scan --json --trigger ci --max-age 1h services/api\n");
+    expect(args(r)).toBe("scan --json --schema-version 2 --trigger ci --no-project-policy --max-age 1h --policy <file> services/api\n");
   });
 
   test("the scan does not inherit a bypass or different policy", () => {
@@ -377,6 +401,132 @@ describe("gate.sh", () => {
     expect(r.files.policy).toBe("unset|unset|high|1h\n");
   });
 
+  test("the default gate applies no exceptions even when an environment policy is set", () => {
+    for (const value of ["", "/explicit-but-untrusted.toml"]) {
+      const r = run("gate.sh", { FASTVULN_POLICY: value }, bin);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.files.exceptionEnv).toBe("unset\n");
+      expect(r.files.exceptions).toBe("");
+      expect(args(r)).toContain("--no-project-policy");
+    }
+  });
+
+  test("reads only the regular policy blob from the fetched base commit", () => {
+    const repo = mkdtempSync(join(work, "base-"));
+    sh("git", ["init", "-q", "--bare"], repo);
+    const git = (args: string[], stdin?: string) => {
+      const p = Bun.spawnSync(["git", ...args], { cwd: repo, stdin: stdin === undefined ? undefined : Buffer.from(stdin) });
+      if (p.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${p.stderr.toString()}`);
+      return p.stdout.toString().trim();
+    };
+    const readme = git(["hash-object", "-w", "--stdin"], "test\n");
+    let tip = "";
+    const commit = (subject: string, policy?: string, mode = "100644") => {
+      let entries = `100644 blob ${readme}\tREADME\n`;
+      if (policy !== undefined) {
+        const blob = git(["hash-object", "-w", "--stdin"], policy);
+        entries += `${mode} blob ${blob}\t.fastvuln.toml\n`;
+      }
+      const tree = git(["mktree"], entries);
+      tip = git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit-tree",
+        tree, ...(tip ? ["-p", tip] : []), "-m", subject]);
+      git(["update-ref", "HEAD", tip]);
+      return tip;
+    };
+    const missing = commit("no policy");
+    const linked = commit("linked policy", "README", "120000");
+    const trusted = "# reviewed on the base\n";
+    const base = commit("base policy", trusted);
+    const changed = "# changed in checkout\n";
+    const head = commit("checkout policy", changed);
+    const shallow = join(work, "shallow-policy");
+    sh("git", ["clone", "-q", "--no-checkout", "--depth=1", `file://${repo}`, shallow], work);
+    writeFileSync(join(shallow, ".fastvuln.toml"), changed);
+    expect(Bun.spawnSync(["git", "cat-file", "-e", base], { cwd: shallow, stderr: "ignore" }).exitCode).not.toBe(0);
+    const event = join(repo, "event.json");
+    const eventWith = (sha: string, ref = "main") => writeFileSync(event, JSON.stringify({
+      repository: { default_branch: "main" }, pull_request: { base: { sha, ref }, head: { sha: head } }, before: sha, after: head,
+    }));
+    const env = { GITHUB_WORKSPACE: shallow, GITHUB_EVENT_PATH: event, INPUT_EXCEPTIONS: "base", GITHUB_EVENT_NAME: "pull_request" };
+    eventWith(base);
+    const pushEnv = { ...env, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+    const pushed = run("gate.sh", pushEnv, bin);
+    const pushShims = run("shims.sh", pushEnv, bin);
+    const r = run("gate.sh", { ...env, INPUT_POLICY_BASE_SHA: head }, bin);
+    expect(r.code, r.stderr).toBe(0);
+    expect(r.files.exceptions).toBe(trusted);
+    expect(r.stderr).toContain(base);
+    const shim = run("shims.sh", env, bin);
+    expect(shim.code, shim.stderr).toBe(0);
+    expect(readFileSync(join(shim.files.path!.trim(), ".fastvuln-policy.toml"), "utf8")).toBe(trusted);
+    for (const override of [{ GITHUB_EVENT_NAME: "pull_request_target", GITHUB_REF: "" }, { GITHUB_EVENT_NAME: "schedule", GITHUB_REF: "" },
+      { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/Main" }]) {
+      const skipped = run("gate.sh", { ...env, ...override }, bin);
+      expect(skipped.code).toBe(0);
+      expect(skipped.files.exceptions).toBe("");
+      expect(skipped.files.summary).toContain("No exceptions applied");
+    }
+    expect(pushed.code, pushed.stderr).toBe(0);
+    expect(pushed.files.exceptions).toBe(trusted);
+    expect(pushed.files.summary).toContain(base);
+    expect(pushShims.code, pushShims.stderr).toBe(0);
+    expect(readFileSync(join(pushShims.files.path!.trim(), ".fastvuln-policy.toml"), "utf8")).toBe(trusted);
+    eventWith(head, "feature");
+    expect(run("gate.sh", env, bin).files.exceptions).toBe("");
+    const oversized = commit("oversized policy", "#".repeat(65537));
+    for (const sha of ["HEAD", "0".repeat(40), missing, linked, oversized]) {
+      eventWith(sha);
+      const rejected = run("gate.sh", { ...env, GITHUB_WORKSPACE: repo, GIT_TRACE: sha === oversized ? "1" : "0" }, bin);
+      expect(rejected.code, sha).toBe(2);
+      expect(outputs(rejected)["exit-code"]).toBe("2");
+      expect(rejected.files.log).toBe("");
+      if (sha === oversized) {
+        expect(rejected.stderr).toContain("cat-file -s");
+        expect(rejected.stderr).toContain("65536 bytes");
+        expect(rejected.stderr).not.toContain("cat-file blob");
+      }
+    }
+  });
+
+  for (const [label, before] of [["missing", undefined], ["all zeros", "0".repeat(40)]] as const) {
+    test(`a default-branch push applies no exceptions when before is ${label}`, () => {
+      const event = join(work, `push-${label}.json`);
+      writeFileSync(event, JSON.stringify({
+        repository: { default_branch: "main" }, before, after: "a".repeat(40),
+      }));
+      const env = { INPUT_EXCEPTIONS: "base", GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" };
+      const expected = "No exceptions applied (push has no pre-push revision).";
+      const r = run("gate.sh", env, bin);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.files.exceptions).toBe("");
+      expect(r.files.summary).toContain(expected);
+      const shim = run("shims.sh", { ...env, INPUT_SCAN: "false" }, bin);
+      expect(shim.code, shim.stderr).toBe(0);
+      expect(readFileSync(join(shim.files.path!.trim(), ".fastvuln-policy.toml"), "utf8")).toBe("");
+      expect(shim.files.summary).toContain(expected);
+    });
+  }
+
+  test("lists every applied suppression in the job summary without Markdown injection", () => {
+    const report = {
+      ...FINDINGS, schema_version: 2, summary: { ...FINDINGS.summary, suppressed: 2 },
+      suppressed: ["GHSA-1", "GHSA-2"].map((id) => ({
+        query: { ecosystem: "npm", name: "example", version: "1.0.0" },
+        finding: { ids: [id], kind: "vuln", severity: "high" },
+        exception: { id, ecosystem: "npm", package: "example", version: "1.0.0", expires: "2027-01-15",
+          reason: "Reviewed | scope\n<script> ![example](https://example.com)", source: "/tmp/policy.toml" },
+      })),
+    };
+    const r = run("gate.sh", { FAKE_REPORT: reportFile("suppressed.json", report), FAKE_EXIT: "1" }, bin);
+    expect(r.code, r.stderr).toBe(1);
+    expect(r.files.summary).toContain("Applied exceptions (2)");
+    for (const value of ["GHSA-1", "GHSA-2", "npm/example@1.0.0", "2027-01-15", "/tmp/policy.toml", "Reviewed &#124; scope\\n&lt;script&gt;"]) {
+      expect(r.files.summary).toContain(value);
+    }
+    expect(r.files.summary).not.toContain("<script>");
+    expect(r.files.summary).not.toContain("![example]");
+  });
+
   test("an invalid strict value does not call the CLI", () => {
     const r = run("gate.sh", { INPUT_STRICT: "False" }, bin);
     expect(r.code).toBe(1);
@@ -386,7 +536,7 @@ describe("gate.sh", () => {
   test("passes each exact lockfile without scanning the path fallback", () => {
     const r = run("gate.sh", { INPUT_LOCKFILES: "web app/package-lock.json,--other/bun.lock", INPUT_PATH: "ignored" }, bin);
     expect(r.code).toBe(0);
-    expect(r.files.log).toBe("scan --json --trigger ci --strict --lockfile web app/package-lock.json --lockfile --other/bun.lock\n");
+    expect(args(r)).toBe("scan --json --schema-version 2 --trigger ci --no-project-policy --strict --policy <file> --lockfile web app/package-lock.json --lockfile --other/bun.lock\n");
   });
 
   test("an empty entry in a lockfile list fails without scanning", () => {
@@ -397,7 +547,7 @@ describe("gate.sh", () => {
 
   test("a path that looks like a flag is not one", () => {
     const r = run("gate.sh", { FAKE_REPORT: reportFile("c3.json", FINDINGS), FAKE_EXIT: "1", INPUT_PATH: "--version" }, bin);
-    expect(r.files.log).toContain("--strict ./--version\n");
+    expect(args(r)).toContain("--strict --policy <file> ./--version\n");
   });
 
   test("a finding fails the step with the exit code, and the summary lists it", () => {
@@ -470,8 +620,17 @@ describe("shims.sh", () => {
     const dir = join(r.files.dir!, "fastvuln-shims");
     expect(r.files.log).toBe(`shims install --dir ${dir}\n`);
     expect(r.files.path).toBe(`${dir}\n`);
+    expect(readFileSync(join(dir, ".fastvuln-policy.toml"), "utf8")).toBe("");
     expect(r.files.policy).toBe("unset|unset|medium|1h\n");
-    expect(r.files.env).toBe("FASTVULN_HOOK=\nFASTVULN_ALLOW_STALE=\nFASTVULN_FATAL_SEVERITY=medium\nFASTVULN_MAX_AGE=1h\n");
+    expect(r.files.env).toBe("FASTVULN_HOOK=\nFASTVULN_ALLOW_STALE=\nFASTVULN_FATAL_SEVERITY=medium\nFASTVULN_MAX_AGE=1h\nFASTVULN_STRICT=1\n");
+  });
+
+  test("strict follows the input and clears inherited strictness when off", () => {
+    for (const [strict, inherited, expected] of [["true", "0", "1"], ["false", "1", ""]] as const) {
+      const r = run("shims.sh", { INPUT_STRICT: strict, FASTVULN_STRICT: inherited }, bin);
+      expect(r.code, r.stderr).toBe(0);
+      expect(r.files.env).toContain(`FASTVULN_STRICT=${expected}\n`);
+    }
   });
 
   test("leaves the policy at its default when no severity is given", () => {
@@ -602,9 +761,14 @@ describe("action.yml", () => {
   });
 
   test("every input a script reads is passed to it", () => {
-    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_LOCKFILES", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE", "INPUT_RELEASE_ORIGIN"]) {
+    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_LOCKFILES", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_EXCEPTIONS", "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE", "INPUT_RELEASE_ORIGIN"]) {
       expect(text, name).toContain(`${name}: \${{`);
     }
+  });
+
+  test("passes the strict input to shims", () => {
+    const shims = text.split("- id: shims")[1]?.split("- id: gate")[0];
+    expect(shims).toContain("INPUT_STRICT: ${{ inputs.strict }}");
   });
 });
 
@@ -641,12 +805,38 @@ describe.skipIf(!hasGo)("with the real CLI", () => {
     expect(outputs(gate)["exit-code"]).toBe("2");
     expect(outputs(gate).packages).toBe("1");
     expect(outputs(gate).unknown).toBe("1");
-    expect(JSON.parse(readFileSync(outputs(gate).report!, "utf8")).database.status).toBe("missing");
+    const report = JSON.parse(readFileSync(outputs(gate).report!, "utf8"));
+    expect(report.schema_version).toBe(2);
+    expect(report.database.status).toBe("missing");
     expect(gate.files.summary).toContain("## fastvuln: no answer");
 
     const shims = run("shims.sh", { HOME: join(work, "home"), XDG_CONFIG_HOME: join(work, "home", "config") }, binDir);
     expect(shims.code, shims.stderr).toBe(0);
     const dir = shims.files.path!.trim();
     for (const name of ["npm", "pip", "uv"]) expect(existsSync(join(dir, name)), name).toBe(true);
+  }, 60_000);
+
+  test("an action shim refuses to run when its policy sidecar is removed", () => {
+    const install = installRelease(releases);
+    expect(install.code, install.stderr).toBe(0);
+    const shims = run("shims.sh", {}, install.files.path!.trim());
+    expect(shims.code, shims.stderr).toBe(0);
+    const dir = shims.files.path!.trim();
+    const fakeTools = mkdtempSync(join(work, "fake-tools-"));
+    writeFileSync(join(fakeTools, "npm"), "#!/bin/sh\nprintf 'npm ran\\n'\n", { mode: 0o755 });
+    const invoke = (shim: string) => Bun.spawnSync([shim, "--version"], {
+      cwd: shims.files.dir,
+      env: { PATH: `${dir}:${fakeTools}`, HOME: shims.files.dir },
+    });
+    const installed = invoke(join(dir, "npm"));
+    expect(installed.exitCode, installed.stderr.toString()).toBe(0);
+    expect(installed.stdout.toString()).toBe("npm ran\n");
+    rmSync(join(dir, ".fastvuln-policy.toml"));
+    for (const shim of [join(dir, "npm"), "npm"]) {
+      const missing = invoke(shim);
+      expect(missing.exitCode, missing.stderr.toString()).toBe(2);
+      expect(missing.stderr.toString()).toContain("required sidecar is missing");
+      expect(missing.stdout.toString()).toBe("");
+    }
   }, 60_000);
 });

@@ -23,6 +23,7 @@ with a new one rather than rewriting it.
 | [0016](0016-incremental-compressed-sync.md) | A stream stores each file of the bundle compressed, and a sync downloads only what changed | Proposed |
 | [0018](0018-local-metrics-phases.md) | The local metrics log records each command's phases, at no measurable cost | Proposed |
 | [0019](0019-data-sources.md) | One local database per advisory source | Proposed |
+| [0020](0020-exceptions.md) | Scoped advisory exceptions with expiry | Proposed |
 
 ## Template
 

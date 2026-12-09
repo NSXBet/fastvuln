@@ -1,6 +1,7 @@
 #!/bin/sh
 # Validate inputs before any other step consumes them.
 set -eu
+MIN_CLI_VERSION=v1.0.0
 
 fail() {
   printf '::error title=fastvuln::%s\n' "$*"
@@ -25,6 +26,10 @@ single_line max-age "${INPUT_MAX_AGE:-}"
 single_line shims "${INPUT_SHIMS:-}"
 single_line fatal-severity "${INPUT_FATAL_SEVERITY:-}"
 single_line cache "${INPUT_CACHE:-}"
+case ${INPUT_EXCEPTIONS-off} in
+  off | base) ;;
+  *) fail "exceptions must be off or base" ;;
+esac
 
 boolean() {
   case $2 in
@@ -43,6 +48,23 @@ version=${INPUT_VERSION:-}
 case $version in v*) ;; *) version=v$version ;; esac
 if ! printf '%s\n' "$version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'; then
   fail "version must name a release tag such as v1.2.3"
+fi
+
+if [ "${INPUT_SCAN-true}" = true ] || [ "${INPUT_SHIMS-false}" = true ]; then
+  release=${version%%+*}
+  prerelease=0
+  case $release in *-*) prerelease=1 ;; esac
+  core=${release%%-*}
+  if ! awk -v ver="${core#v}" -v min="${MIN_CLI_VERSION#v}" -v pre="$prerelease" 'BEGIN {
+    split(ver, a, "."); split(min, b, ".");
+    for (i = 1; i <= 3; i++) {
+      if (a[i]+0 < b[i]+0) exit 1;
+      if (a[i]+0 > b[i]+0) exit 0;
+    }
+    exit pre;
+  }'; then
+    fail "this action requires fastvuln $MIN_CLI_VERSION or newer to scan or install shims"
+  fi
 fi
 
 if [ "${INPUT_SCAN-true}" = false ]; then

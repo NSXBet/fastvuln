@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/NSXBet/fastvuln/docs/schema/check-output.v2.json",
+  "title": "fastvuln check --json output, schema version 2",
+  "type": "object",
+  "required": ["schema_version", "database", "results", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": { "const": 2 },
+    "sync": {
+      "type": "object",
+      "description": "what the sync run before this check did (check or scan --sync)",
+      "required": ["duration_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "outcome": { "enum": ["skipped", "unchanged", "verified", "installed"], "description": "absent when the sync failed" },
+        "error": { "type": "string", "description": "why the sync failed; the check answered from the database already installed" },
+        "duration_ms": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "database": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": { "enum": ["fresh", "stale", "missing"] },
+        "source": { "type": "string", "description": "advisory database, e.g. osv" },
+        "built_at": { "type": "string", "format": "date-time" },
+        "verified_at": { "type": "string", "format": "date-time", "description": "last time the publisher confirmed the database current" },
+        "age_seconds": { "type": "integer", "minimum": 0, "description": "now - verified_at" },
+        "checked_at": { "type": "string", "format": "date-time", "description": "last time a sync on this machine reached the origin and confirmed the database: the local clock (freshness is verified_at)" },
+        "failed_at": { "type": "string", "format": "date-time", "description": "set while the last sync failed" },
+        "last_error": { "type": "string", "description": "why the last sync failed" },
+        "max_age_seconds": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ecosystem", "name", "version", "verdict"],
+        "additionalProperties": false,
+        "properties": {
+          "ecosystem": { "type": "string" },
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "verdict": { "enum": ["vulnerable", "not_vulnerable", "unknown"] },
+          "reason": {
+            "enum": ["unsupported_ecosystem", "unparseable_version", "unevaluable_range", "no_database"],
+            "description": "only with verdict unknown"
+          },
+          "findings": {
+            "type": "array",
+            "description": "unsuppressed matches, grouped by aliases; only with verdict vulnerable",
+            "items": { "$ref": "#/$defs/finding" }
+          }
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "description": "what fastvuln scan found but could not check",
+      "items": {
+        "type": "object",
+        "required": ["source", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "source": { "type": "string", "description": "lockfile or directory, relative to the scanned root" },
+          "entry": { "type": "string", "description": "the entry as written, e.g. flask>=2.0" },
+          "reason": { "enum": ["not_pinned", "no_version", "unreadable"] },
+          "detail": { "type": "string" }
+        }
+      }
+    },
+    "strict": { "type": "boolean", "description": "true when the check ran with --strict: an unknown verdict makes the exit code 2" },
+    "summary": {
+      "type": "object",
+      "required": ["queries", "vulnerable", "malware", "unknown"],
+      "additionalProperties": false,
+      "properties": {
+        "queries": { "type": "integer", "minimum": 0 },
+        "vulnerable": { "type": "integer", "minimum": 0, "description": "results with verdict vulnerable" },
+        "malware": { "type": "integer", "minimum": 0, "description": "results with at least one malware finding" },
+        "unknown": { "type": "integer", "minimum": 0 },
+        "suppressed": { "type": "integer", "minimum": 0, "description": "individual advisories suppressed by an exception; absent when zero" }
+      }
+    },
+    "suppressed": {
+      "type": "array",
+      "description": "matched advisories accepted by active exceptions",
+      "items": {
+        "type": "object",
+        "required": ["query", "finding", "exception"],
+        "additionalProperties": false,
+        "properties": {
+          "query": {
+            "type": "object",
+            "required": ["ecosystem", "name", "version"],
+            "additionalProperties": false,
+            "properties": {
+              "ecosystem": { "type": "string" },
+              "name": { "type": "string" },
+              "version": { "type": "string" }
+            }
+          },
+          "finding": { "$ref": "#/$defs/finding" },
+          "exception": { "$ref": "#/$defs/exception" }
+        }
+      }
+    },
+    "expired_policy": {
+      "type": "array",
+      "description": "configured exceptions ignored because their UTC expiry date has arrived",
+      "items": { "$ref": "#/$defs/exception" }
+    }
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "required": ["ids", "kind", "severity"],
+      "additionalProperties": false,
+      "properties": {
+        "ids": { "type": "array", "items": { "type": "string" }, "minItems": 1, "description": "advisory ids, primary first" },
+        "kind": { "enum": ["malware", "vuln"], "description": "the worst kind in the group" },
+        "severity": { "enum": ["critical", "high", "medium", "low", "unknown"], "description": "the worst severity in the group" },
+        "aliases": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "exception": {
+      "type": "object",
+      "required": ["id", "reason", "expires", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "ecosystem": { "type": "string" },
+        "package": { "type": "string" },
+        "version": { "type": "string" },
+        "reason": { "type": "string", "minLength": 1 },
+        "expires": { "type": "string", "format": "date" },
+        "added_by": { "type": "string" },
+        "source": { "type": "string" }
+      }
+    }
+  }
+}

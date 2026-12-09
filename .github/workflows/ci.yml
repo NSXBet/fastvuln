@@ -123,6 +123,8 @@ jobs:
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: mise run bootstrap
       - run: mise run release-snapshot
+        env:
+          GORELEASER_CURRENT_TAG: v1.0.0
       - id: release
         run: |
           version=$(jq -r .version dist/metadata.json)

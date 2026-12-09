@@ -100,6 +100,55 @@ func TestLogPrivacy(t *testing.T) {
 	}
 }
 
+func TestPolicyReportMetrics(t *testing.T) {
+	root := cacheRoot(t, time.Now().Add(-time.Hour))
+	project := t.TempDir()
+	policy := filepath.Join(project, "policy.toml")
+	installTestPolicy(t, policy)
+	writeTestPolicy(t, filepath.Join(project, "package-lock.json"), lockJSON(map[string]string{"lodash": "3.0.0"}))
+	for _, command := range []string{"check", "scan"} {
+		t.Run(command, func(t *testing.T) {
+			logs := logEnv(t)
+			t.Setenv("FASTVULN_SYNC", "0")
+			args := []string{"--cache-dir", root, "--schema-version", "2", "--policy", policy}
+			var out, stderr bytes.Buffer
+			var code int
+			if command == "check" {
+				code = check(append(args, "npm", "lodash", "3.0.0"), nil, &out, &stderr)
+			} else {
+				code = scan(append(args, project), &out, &stderr)
+			}
+			if code != fastvuln.ExitClean || !strings.Contains(stderr.String(), `suppressed "GHSA-35jh"`) {
+				t.Fatalf("exit %d, stderr: %s", code, &stderr)
+			}
+			var rep fastvuln.Report
+			if err := json.Unmarshal(out.Bytes(), &rep); err != nil || rep.SchemaVersion != fastvuln.PolicySchemaVersion || len(rep.Suppressed) != 1 {
+				t.Fatalf("invalid policy report: %v, stdout: %s", err, &out)
+			}
+			log := readLogs(t, logs)
+			for _, private := range []string{"GHSA-35jh", "GHSA-old", "lodash", "Scoped acceptance", policy} {
+				if strings.Contains(log, private) {
+					t.Errorf("metrics contain %q: %s", private, log)
+				}
+			}
+			evs := logLines(t, logs)
+			if len(evs) != 1 || evs[0].Exit == nil || *evs[0].Exit != code || len(evs[0].Severities) != 0 {
+				t.Fatalf("want one clean event with no findings, got %+v", evs)
+			}
+			for _, span := range evs[0].Spans {
+				if span.Name == events.SpanReportRender {
+					for _, attr := range span.Attrs() {
+						if attr.Key == events.AttrJSON && attr.Any() == true {
+							return
+						}
+					}
+				}
+			}
+			t.Fatal("missing report.render span with json=true")
+		})
+	}
+}
+
 // A command that fails before it has an answer still writes its line, with
 // an error code; a usage error keeps no text, since it may quote input.
 func TestLogEarlyFailure(t *testing.T) {
