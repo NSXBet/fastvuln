@@ -6,8 +6,6 @@
 //   E2E_ONLY=npm,uv bun e2e/run.ts some of them
 //   E2E_SHOW=1 bun e2e/run.ts      print what each tool printed
 //   E2E_REQUIRE=1                  a manager missing from PATH fails the run (CI)
-//   E2E_POETRY=1                   run Poetry (installs the plugin into the poetry on PATH;
-//                                  set in CI, or locally against a throwaway poetry)
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -91,6 +89,7 @@ const env: Record<string, string | undefined> = {
   FASTVULN_BIN: join(BIN, "fastvuln" + exe),
   FASTVULN_OCI_REPO: STREAM,
   FASTVULN_SOURCES: undefined,
+  FASTVULN_SCHEMA_VERSION: "2", // Bun exercises the packed client and scanner with the real v2 CLI.
   FASTVULN_TEST_AIKIDO_URL: `${server.url}/aikido`,
   FASTVULN_OCI_USERNAME: undefined,
   FASTVULN_OCI_PASSWORD: undefined,
@@ -117,6 +116,7 @@ const env: Record<string, string | undefined> = {
   npm_config_cache: join(WORK, "npm-cache"),
   npm_config_store_dir: join(WORK, "pnpm-store"),
   pnpm_config_store_dir: join(WORK, "pnpm-store"),
+  pnpm_config_update_notifier: "false",
   npm_config_update_notifier: "false",
   npm_config_audit: "false",
   npm_config_fund: "false",
@@ -130,6 +130,7 @@ const env: Record<string, string | undefined> = {
   UV_NO_CONFIG: "1",
   POETRY_VIRTUALENVS_IN_PROJECT: "true",
   POETRY_CACHE_DIR: join(WORK, "poetry-cache"),
+  PYTHONPATH: undefined,
 };
 
 await must("build the bundle from the local OSV dumps", run(["fastvuln-build", "build-full", "--ecosystems", "npm,PyPI", "--base-url", `${server.url}/osv`, "--out", join(WORK, "bundle.tar.gz")], { env }));
@@ -162,7 +163,12 @@ writeFileSync(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { "": {},
 const scanned = await run(["fastvuln", "scan", "--json", "--lockfile", lockfile], { env: directEnv });
 if (scanned.code !== 1 || JSON.parse(scanned.stdout).summary.malware !== 1) throw new Error(scanned.out);
 await must("clear the fixture failure", pairSync());
-console.log("ok   check/scan and Aikido pair (ETag, optional failure, overlap, filtering, opt-out)");
+const v2 = await run(["fastvuln", "scan", "--schema-version", "2", "--lockfile", lockfile], { env: directEnv });
+const report = JSON.parse(v2.stdout);
+if (v2.code !== 1 || report.results[0].findings[0].source !== "aikido" ||
+    !report.sources?.some((s: { name: string; status: string; answered: boolean }) =>
+      s.name === "aikido" && s.status === "fresh" && s.answered)) throw new Error(v2.out);
+console.log("ok   check/scan and Aikido pair (ETag, optional failure, overlap, filtering, opt-out, v2 provenance)");
 
 
 // --- managers ---
@@ -188,6 +194,7 @@ const pyproject = (dir: string, extra = "") =>
   writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "e2e"\nversion = "0.1.0"\nrequires-python = ">=3.9"\ndependencies = []\n${extra}`);
 
 const BUN_TEMPLATE = join(WORK, "bun-template");
+const POETRY_PLUGIN = join(WORK, "poetry-plugin");
 
 const managers: Manager[] = [
   {
@@ -217,8 +224,23 @@ const managers: Manager[] = [
   },
   {
     name: "poetry",
-    tools: ["poetry"],
-    setup: async () => void (await must("poetry: hook install", run(["fastvuln", "hook", "install", "poetry"], { env }))),
+    tools: ["poetry", "python3"],
+    async setup() {
+      const src = join(WORK, "poetry-plugin-src");
+      const dist = join(src, "dist");
+      const manifest = readFileSync(join(ROOT, "apps/cli/cmd/fastvuln/hooks/poetry/pyproject.toml"), "utf8");
+      const plugin = await must("poetry: render hook", run(["fastvuln", "hook", "print", "poetry"], { env }));
+      mkdirSync(src);
+      writeFileSync(join(src, "fastvuln_poetry.py"), plugin.stdout);
+      writeFileSync(join(src, "pyproject.toml"), manifest +
+        `\n[[tool.poetry.source]]\nname = "e2e"\nurl = "${server.url}/simple/"\npriority = "primary"\n`);
+      // Use Poetry's own installed build backend. Load the wheel's plugin
+      // entry point from a throwaway directory, without changing Poetry.
+      await must("poetry: build hook wheel", run(["poetry", "build", "-f", "wheel"], { cwd: src, env }));
+      const wheel = readdirSync(dist).find((file) => file.endsWith(".whl"));
+      if (!wheel) throw new Error("Poetry did not build a plugin wheel");
+      await must("poetry: unpack hook wheel", run(["python3", "-m", "zipfile", "-e", join(dist, wheel), POETRY_PLUGIN], { env }));
+    },
     project: (dir) =>
       pyproject(dir, `\n[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\nname = "e2e"\nurl = "${server.url}/simple/"\npriority = "primary"\n`),
     install: (pkg) => ["poetry", "add", `${pkg}==${VERSION}`],
@@ -262,38 +284,41 @@ type Case = {
   name: string;
   db: "fresh" | "stale" | "missing";
   stream: "up" | "down";
+  feed?: "down" | "stale" | "off";
   pkg: keyof typeof PACKAGES;
   env?: Record<string, string>;
   want: "installed" | "refused";
-  // why: a refusal must give the case's reason, not any failure.
-  why?: RegExp;
-  managers?: string[];
+  // Output must give the reason for a refusal or an expected warning.
+  why?: RegExp[];
 };
 
 const cases: Case[] = [
   { name: "fresh: clean package", db: "fresh", stream: "up", pkg: "clean", want: "installed" },
   { name: "fresh: low vulnerability warns", db: "fresh", stream: "up", pkg: "low", want: "installed" },
-  { name: "fresh: high vulnerability", db: "fresh", stream: "up", pkg: "vuln", want: "refused", why: /GHSA-e2e-vuln/ },
-  { name: "fresh: feed-only malware", managers: ["npm", "pip"], db: "fresh", stream: "up", pkg: "feed", want: "refused", why: /AIKIDO-MALWARE/ },
-  { name: "fresh: feed disabled", managers: ["npm", "pip"], db: "fresh", stream: "up", pkg: "feed", want: "installed", env: { FASTVULN_SOURCES: "osv" } },
-  { name: "fresh: malware", db: "fresh", stream: "up", pkg: "evil", want: "refused", why: /MAL-2026-e2e/ },
+  { name: "fresh: high vulnerability", db: "fresh", stream: "up", pkg: "vuln", want: "refused", why: [/GHSA-e2e-vuln/] },
+  { name: "fresh: feed-only malware", db: "fresh", stream: "up", pkg: "feed", want: "refused", why: [/AIKIDO-MALWARE/] },
+  { name: "feed off: feed-only package", db: "fresh", stream: "up", feed: "off", pkg: "feed", want: "installed" },
+  { name: "feed down: OSV allows package", db: "fresh", stream: "up", feed: "down", pkg: "feed", want: "installed", why: [/aikido: sync failed/] },
+  { name: "feed down: OSV refuses package", db: "fresh", stream: "up", feed: "down", pkg: "evil", want: "refused", why: [/aikido: sync failed/, /MAL-2026-e2e/] },
+  { name: "feed stale: OSV allows package", db: "fresh", stream: "up", feed: "stale", pkg: "clean", want: "installed", why: [/aikido database is stale/] },
+  { name: "feed stale: last-known malware refused", db: "fresh", stream: "up", feed: "stale", pkg: "feed", want: "refused", why: [/aikido database is stale/, /AIKIDO-MALWARE/] },
+  { name: "fresh: malware", db: "fresh", stream: "up", pkg: "evil", want: "refused", why: [/MAL-2026-e2e/] },
   { name: "fresh: FASTVULN_FATAL_SEVERITY=none lets a high one in", db: "fresh", stream: "up", pkg: "vuln", env: { FASTVULN_FATAL_SEVERITY: "none" }, want: "installed" },
   { name: "fresh, sync failing: clean package", db: "fresh", stream: "down", pkg: "clean", want: "installed" },
   { name: "missing: synced at install", db: "missing", stream: "up", pkg: "clean", want: "installed" },
-  { name: "missing, sync failing", db: "missing", stream: "down", pkg: "clean", want: "refused", why: /no local (vulnerability )?database/i },
-  { name: "stale, sync failing", db: "stale", stream: "down", pkg: "clean", want: "refused", why: /stale/i },
+  { name: "missing, sync failing", db: "missing", stream: "down", pkg: "clean", want: "refused", why: [/no local (vulnerability )?database/i] },
+  { name: "stale, sync failing", db: "stale", stream: "down", pkg: "clean", want: "refused", why: [/stale/i] },
   { name: "stale, sync failing, FASTVULN_ALLOW_STALE=1", db: "stale", stream: "down", pkg: "clean", env: { FASTVULN_ALLOW_STALE: "1" }, want: "installed" },
-  { name: "stale, sync failing: malware still refused", db: "stale", stream: "down", pkg: "evil", env: { FASTVULN_ALLOW_STALE: "1" }, want: "refused", why: /MAL-2026-e2e/ },
+  { name: "stale, sync failing: malware still refused", db: "stale", stream: "down", pkg: "evil", env: { FASTVULN_ALLOW_STALE: "1" }, want: "refused", why: [/MAL-2026-e2e/] },
 ];
 
 const only = process.env.E2E_ONLY?.split(",").filter(Boolean);
-const results: { manager: string; case: string; ok: boolean; detail: string; ms: number; out?: string }[] = [];
+const results: { manager: string; case: string; ok: boolean; detail: string; ms: number; code?: number; out?: string }[] = [];
 let failed = false;
 
 for (const m of managers) {
   if (only && !only.includes(m.name)) continue;
   const missing = m.tools.filter((t) => !which(t));
-  if (m.name === "poetry" && !process.env.E2E_POETRY && !process.env.CI) missing.push("E2E_POETRY=1");
   if (missing.length) {
     const msg = `skipped: needs ${missing.join(", ")}`;
     results.push({ manager: m.name, case: "-", ok: !process.env.E2E_REQUIRE, detail: msg, ms: 0 });
@@ -302,12 +327,23 @@ for (const m of managers) {
   }
   await m.setup?.();
   for (const c of cases) {
-    if (c.managers && !c.managers.includes(m.name)) continue;
     const dir = join(WORK, "cases", `${m.name}-${cases.indexOf(c)}`);
     mkdirSync(dir, { recursive: true });
     m.project(dir);
     const cache = join(dir, ".fastvuln-cache");
     if (c.db !== "missing") cpSync(FRESH, cache, { recursive: true });
+    const feedDir = join(cache, "aikido");
+    if (c.feed === "down") rmSync(feedDir, { recursive: true, force: true });
+    if (c.feed === "stale") {
+      const current = readFileSync(join(feedDir, "CURRENT"), "utf8").trim();
+      const path = join(feedDir, current, "state.json");
+      const state = JSON.parse(readFileSync(path, "utf8"));
+      state.verified_at = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
+      // Keep the poll recent so the install sees the old snapshot before
+      // the normal short retry interval for stale data has elapsed.
+      state.checked_at = new Date().toISOString();
+      writeFileSync(path, JSON.stringify(state));
+    }
     if (c.db === "stale") {
       const wait = 1100 - (Date.now() - publishedAt);
       if (wait > 0) await Bun.sleep(wait);
@@ -316,16 +352,22 @@ for (const m of managers) {
       ...env,
       FASTVULN_CACHE_DIR: cache,
       FASTVULN_OCI_REPO: c.stream === "up" ? STREAM : DOWN,
+      ...(m.name === "poetry" ? { PYTHONPATH: POETRY_PLUGIN } : {}),
+      ...(c.feed === "off" ? { FASTVULN_SOURCES: "osv" } : {}),
       ...(c.db === "stale" ? { FASTVULN_MAX_AGE: "1s" } : {}),
       ...c.env,
     };
     const pkg = PACKAGES[c.pkg];
-    const r = await run(m.install(pkg), { cwd: dir, env: caseEnv });
+    const before = server.feedRequests();
+    server.feedDown(c.feed === "down");
+    const r = await run(m.install(pkg), { cwd: dir, env: caseEnv }).finally(() => server.feedDown(false));
     const installed = m.installed(dir, pkg);
     const got = r.code === 0 && installed ? "installed" : r.code !== 0 && !installed ? "refused" : `exit ${r.code}, ${installed ? "" : "not "}installed`;
-    const ok = got === c.want && (!c.why || c.why.test(r.out)) && !r.out.includes("osv.dev/vulnerability/AIKIDO-MALWARE");
+    const contacted = server.feedRequests() > before;
+    const feedOK = c.feed === "off" ? !contacted && !/aikido/i.test(r.out) : c.feed !== "down" || contacted;
+    const ok = got === c.want && (c.why?.every((why) => why.test(r.out)) ?? true) && feedOK && !r.out.includes("osv.dev/vulnerability/AIKIDO-MALWARE");
     if (!ok) failed = true;
-    results.push({ manager: m.name, case: c.name, ok, detail: ok ? got : `want ${c.want}, got ${got}\n${indent(r.out)}`, ms: r.ms, out: r.out });
+    results.push({ manager: m.name, case: c.name, ok, detail: ok ? got : `want ${c.want}, got ${got}; feed requests: ${server.feedRequests() - before}\n${indent(r.out)}`, ms: r.ms, code: r.code, out: r.out });
   }
 }
 
@@ -500,14 +542,15 @@ for (const tool of ["npm", "npx", "pip", "uv", "uvx"] as const) {
     ].filter(Boolean);
     const ok = problems.length === 0;
     if (!ok) failed = true;
-    results.push({ manager: tool, case: c.name, ok, detail: ok ? (c.want === "ok" ? "ran" : "refused") : `${problems.join("; ")}\n${indent(r.out)}`, ms: r.ms, out: r.out });
+    results.push({ manager: tool, case: c.name, ok, detail: ok ? (c.want === "ok" ? "ran" : "refused") : `${problems.join("; ")}\n${indent(r.out)}`, ms: r.ms, code: r.code, out: r.out });
   }
 }
 
 server.stop();
 userProxy.close();
+console.log(`      ${"Manager".padEnd(7)} ${"Case".padEnd(66)} ${"Time".padStart(8)} Exit Result`);
 for (const r of results) {
-  console.log(`${r.ok ? "ok  " : "FAIL"} ${r.manager.padEnd(7)} ${r.case.padEnd(66)} ${r.ms ? `${Math.round(r.ms)} ms`.padStart(8) : "".padStart(8)}  ${r.ok ? r.detail : ""}`);
+  console.log(`${r.ok ? "ok  " : "FAIL"} ${r.manager.padEnd(7)} ${r.case.padEnd(66)} ${r.ms ? `${Math.round(r.ms)} ms`.padStart(8) : "".padStart(8)} ${String(r.code ?? "-").padStart(4)} ${r.ok ? r.detail : ""}`);
   if (!r.ok) console.log(r.detail);
   else if (show && r.out) console.log(indent(r.out));
 }

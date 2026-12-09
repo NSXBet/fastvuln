@@ -54,7 +54,6 @@ jobs:
       - run: mise run e2e
         env:
           E2E_REQUIRE: "1"
-          E2E_POETRY: "1"
 
   # Both bundle stores and the publish → fetch → delta → verified pipeline
   # against real servers: LocalStack's S3 emulation (the conditional-request

@@ -77,7 +77,14 @@ function wheel(name: string): { file: string; data: Uint8Array } {
 
 // served lists the package files (npm tarballs, wheels) handed out so far,
 // by file name: a test that says "nothing was downloaded" reads it.
-export type Server = { url: string; stop: () => void; feedDown: (down: boolean) => void; feed304s: () => number; served: () => string[] };
+export type Server = {
+  url: string;
+  stop: () => void;
+  feedDown: (down: boolean) => void;
+  feed304s: () => number;
+  feedRequests: () => number;
+  served: () => string[];
+};
 
 // startServer serves the fixtures; extraNpm adds packed tarballs (the Bun
 // scanner and its client), keyed by package name.
@@ -99,6 +106,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   let uploads = 0;
   let feedDown = false;
   let feed304s = 0;
+  let feedRequests = 0;
   const served: string[] = [];
 
   const server = Bun.serve({
@@ -116,6 +124,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       let m: ReturnType<typeof match>;
       if ((m = match(/^\/osv\/(npm|PyPI)\/all\.zip$/))) return new Response(osv[m[1] as "npm" | "PyPI"]);
       if ((m = match(/^\/aikido\/(malware_predictions|malware_pypi)\.json$/))) {
+        feedRequests++;
         if (feedDown) return new Response(null, { status: 503 });
         const etag = `"${m[1]}-fixture"`;
         const headers = { ETag: etag };
@@ -206,7 +215,14 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       return new Response("not found", { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, feedDown: (down) => { feedDown = down; }, feed304s: () => feed304s, stop: () => server.stop(true), served: () => [...served] };
+  return {
+    url: `http://127.0.0.1:${server.port}`,
+    feedDown: (down) => { feedDown = down; },
+    feed304s: () => feed304s,
+    feedRequests: () => feedRequests,
+    stop: () => server.stop(true),
+    served: () => [...served],
+  };
 }
 
 function html(links: string[]): Response {

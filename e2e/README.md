@@ -27,8 +27,8 @@ The CLI is built with the `fastvuln_e2e` tag to point the feed at this
 server and refuse non-loopback HTTP before dialing. The harness fails if
 that guard fires, even when the command would only warn about the feed.
 Child package managers fetch package fixtures, not Aikido. Only the CLI
-fetches the feed. The harness also checks feed findings with check, scan
-and the npm and pip wrappers.
+fetches the feed. The harness also checks feed findings with check and
+scan, and exercises v2 through the packed Bun scanner and client.
 
 Each manager then installs one package in a new project, through its
 fastvuln integration:
@@ -37,7 +37,7 @@ fastvuln integration:
 | --- | --- |
 | Bun | `@nsxbet/fastvuln-bun-scanner` in `bunfig.toml` |
 | pnpm | `fastvuln hook install pnpm` (global pnpmfile) |
-| Poetry | `fastvuln hook install poetry` (plugin) |
+| Poetry | the plugin rendered by `fastvuln hook print poetry` |
 | npm, pip, uv | `fastvuln npm install`, `fastvuln pip install`, `fastvuln uv add` |
 
 against a database in one of these states:
@@ -45,6 +45,10 @@ against a database in one of these states:
 | case | database | stream | expected |
 | --- | --- | --- | --- |
 | clean, low, high, malware | fresh | up | installed, installed (warning), refused, refused |
+| feed-only malware | both fresh | up | refused by every manager |
+| `FASTVULN_SOURCES=osv` | OSV fresh, feed off | up | feed-only package installs without a feed request |
+| feed down | OSV fresh, no local feed | up | warning, feed-only package installs, OSV malware refused |
+| feed stale | OSV fresh, feed stale | up | warning, clean package installs, last-known feed malware refused |
 | `FASTVULN_FATAL_SEVERITY=none` | fresh | up | a high vulnerability installs |
 | sync failing | fresh | down | installed |
 | synced at install | missing | up | installed: the install's sync fetches the database |
@@ -82,13 +86,10 @@ constraints of the proxy's authority.
 
 Each run gets its own `HOME`, caches and tool configuration under a
 temporary directory; nothing in your own configuration is read or
-changed. Two exceptions:
-
-- Poetry runs only with `E2E_POETRY=1` (or `CI`): `fastvuln hook install
-  poetry` adds the plugin to the Poetry on `PATH` (`poetry self add`), so
-  point it at a throwaway Poetry. Installing the plugin needs PyPI (its
-  build backend); the installs under test do not.
-- pip comes from a `python3 -m venv`, which bundles it.
+changed. When Poetry is on `PATH`, it builds the plugin with its installed
+backend and loads it from that temporary directory, without contacting
+PyPI or installing into Poetry.
+pip comes from a `python3 -m venv`, which bundles it.
 
 `E2E_REQUIRE=1` fails the run when a manager is missing from `PATH` (CI
 sets it); `E2E_KEEP=1` keeps the work directory.
