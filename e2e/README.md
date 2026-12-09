@@ -133,8 +133,10 @@ directory, without using PyPI or changing the Poetry installation.
 The harness rejects non-loopback requests from Python before dialing.
 Git starts without inherited configuration or helpers. Its HTTPS
 fixture helper permits only loopback and disables redirects and
-proxies. Git can also read local repositories. These guards do not
-sandbox arbitrary subprocess code.
+proxies. The Bun process that checks the destination starts without
+`BUN_OPTIONS`, preload configuration, or dotenv files. Git can also
+read local repositories. These guards do not sandbox arbitrary
+subprocess code.
 pip comes from a `python3 -m venv`, which bundles it.
 
 To also smoke-test `fastvuln hook install poetry`, point
@@ -160,7 +162,7 @@ E2E_POETRY_WHEELHOUSE=/tmp/fv-poetry-wheels mise run e2e
 
 The E2E also exercises the PATH shims against loopback HTTPS registries
 and a Git fixture. It tests the proxy and native check separately.
-Four extra trials leave both protections on and verify pip and uv refuse
+Four extra trials verify pip and uv start the proxy and still refuse
 direct wheel URLs and Git inputs without any fixture request. Those
 trials do not change the table.
 Set `E2E_COVERAGE_OUT` to save the measured table. Run with

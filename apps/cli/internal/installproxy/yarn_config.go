@@ -2,6 +2,7 @@ package installproxy
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
@@ -10,6 +11,86 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
+
+// Accept the direct entry point of an installed @yarnpkg/cli-dist package,
+// not executables that choose Yarn at runtime (Corepack, shell launchers
+// or a checkout's own tool). As with other tools, PATH itself is trusted.
+func standaloneYarn(dir, bin string) (string, error) {
+	refused := errors.New("install proxy requires standalone Yarn 4 from @yarnpkg/cli-dist on PATH, not a project launcher or Corepack")
+	if !filepath.IsAbs(bin) {
+		return "", refused
+	}
+	path, err := filepath.EvalSymlinks(bin)
+	if err != nil || filepath.Base(path) != "yarn.js" || filepath.Base(filepath.Dir(path)) != "bin" {
+		return "", refused
+	}
+	physical, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", refused
+	}
+	for _, base := range ancestors(physical) {
+		for _, marker := range []string{"package.json", "yarn.lock", ".git"} {
+			info, err := os.Stat(filepath.Join(base, marker))
+			if marker == ".git" && err == nil && info.IsDir() {
+				_, err = os.Stat(filepath.Join(base, marker, "HEAD"))
+			}
+			if !errors.Is(err, os.ErrNotExist) {
+				for _, candidate := range []string{bin, path} {
+					rel, err := filepath.Rel(base, candidate)
+					if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+						return "", refused
+					}
+				}
+				break
+			}
+		}
+	}
+
+	var manifest struct {
+		Name    string            `json:"name"`
+		Version string            `json:"version"`
+		Bin     map[string]string `json:"bin"`
+	}
+	meta, err := readYarnFile(filepath.Join(filepath.Dir(filepath.Dir(path)), "package.json"), 64<<10)
+	if err != nil || json.Unmarshal(meta, &manifest) != nil || manifest.Name != "@yarnpkg/cli-dist" ||
+		!strings.HasPrefix(manifest.Version, "4.") || manifest.Bin["yarn"] != "bin/yarn.js" {
+		return "", refused
+	}
+	const preamble = "#!/usr/bin/env node\n/* eslint-disable */\n//prettier-ignore\n(()=>{"
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return "", refused
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return "", refused
+	}
+	defer f.Close()
+	head := make([]byte, len(preamble))
+	if _, err := io.ReadFull(f, head); err != nil || string(head) != preamble {
+		return "", refused
+	}
+	return path, nil
+}
+
+func readYarnFile(path string, limit int64) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errors.New("cannot safely inspect Yarn configuration")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit {
+		return nil, errors.New("cannot safely inspect Yarn configuration")
+	}
+	return data, nil
+}
 
 // Yarn's config command loads plugins and can hand off to yarnPath.
 // Check both the home and ancestor files before running that command.
@@ -61,21 +142,11 @@ func verifyYarnProbeConfig(env Env, dir string) error {
 }
 
 func verifyYarnRC(path string) error {
-	const maxRC = 1 << 20
-	info, err := os.Stat(path)
+	data, err := readYarnFile(path, 1<<20)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxRC {
-		return errors.New("cannot safely inspect Yarn's RC file")
-	}
-	f, err := os.Open(path)
 	if err != nil {
-		return errors.New("cannot safely inspect Yarn's RC file")
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, maxRC+1))
-	if err != nil || len(data) > maxRC {
 		return errors.New("cannot safely inspect Yarn's RC file")
 	}
 	d := yaml.NewDecoder(bytes.NewReader(data))

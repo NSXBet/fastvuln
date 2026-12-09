@@ -186,10 +186,14 @@ func readYarn(ctx context.Context, env Env, dir, bin string) (ToolConfig, error)
 	if err := verifyYarnProbeConfig(env, dir); err != nil {
 		return ToolConfig{}, err
 	}
+	standalone, err := standaloneYarn(dir, bin)
+	if err != nil {
+		return ToolConfig{}, err
+	}
 	probe := setEnv(slices.Clone(env), "COREPACK_ENABLE_NETWORK", "0")
 	probe = setEnv(probe, "YARN_IGNORE_PATH", "1")
 	probe = setEnv(probe, "YARN_ENABLE_NETWORK", "0")
-	out, err := managerConfig(ctx, probe, dir, bin, "Yarn", "config", "--json")
+	out, err := managerConfig(ctx, probe, dir, standalone, "Yarn", "config", "--json")
 	if err != nil {
 		return ToolConfig{}, errors.New("cannot read Yarn configuration (the install proxy requires modern Yarn)")
 	}

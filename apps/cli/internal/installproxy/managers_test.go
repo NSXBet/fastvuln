@@ -237,3 +237,35 @@ printf '%s\n' '{"key":"enableStrictSsl","effective":true}' '{"key":"networkSetti
 		})
 	}
 }
+
+func TestYarnRejectsProjectSelectingLauncherBeforeProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in")
+	}
+	for _, name := range []string{"corepack", "unknown-launcher"} {
+		t.Run(name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{
+				"cached-custom": "#!/bin/sh\nprintf ran > launcher-ran\n" +
+					"printf '%s\\n' '{\"key\":\"enableStrictSsl\",\"effective\":true}' '{\"key\":\"networkSettings\",\"effective\":null}'\n",
+				"bin/" + name:  "#!/bin/sh\nexec ./cached-custom \"$@\"\n",
+				"package.json": `{"packageManager":"yarn@https://example.invalid/yarn.js"}`,
+			})
+			for _, file := range []string{"cached-custom", "bin/" + name} {
+				if err := os.Chmod(filepath.Join(dir, file), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bin := filepath.Join(dir, "bin", "yarn")
+			if err := os.Symlink(name, bin); err != nil {
+				t.Fatal(err)
+			}
+			env := Env{"HOME=" + dir, "COREPACK_ENABLE_UNSAFE_CUSTOM_URLS=1", "COREPACK_ENABLE_NETWORK=0"}
+			if _, err := ReadManagerSettings(t.Context(), env, dir, bin, "yarn", []string{"install"}); err == nil {
+				t.Error("accepted a project-selecting Yarn launcher")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "launcher-ran")); !os.IsNotExist(err) {
+				t.Fatalf("ran the launcher before refusal: %v", err)
+			}
+		})
+	}
+}

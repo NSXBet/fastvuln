@@ -304,10 +304,12 @@ The proxy also runs `fastvuln pnpm`, `fastvuln yarn`, `fastvuln bun` and `fastvu
 
 Loopback tests cover pnpm 10, Yarn 4, Bun 1.4 and Poetry 2.5. Yarn Classic is not supported. pnpm reads its effective settings offline without running pnpmfiles, installing config dependencies or bootstrapping a pinned version. A standalone pnpm with an unidentified embedded Node needs an explicit `cafile`. Yarn's Git subprocess keeps the user's general proxy variables. Bun uses its own roots and any explicitly requested system roots. When Bun would load dotenv files, run `bun --no-env-file` with the flag before the subcommand to use only the process environment. Poetry uses Requests' configured bundle or its certifi default. The wrapper refuses Bun's install CA override, Yarn's per-host network settings and Poetry's per-repository TLS overrides. The shims are not available on Windows.
 
-With the proxy on, the wrapper refuses Yarn configuration that loads
-`yarnPath` or plugins. A nested Yarn command can reuse an outer proxy
-only if its effective configuration routes both HTTP and HTTPS through
-that proxy without per-host overrides.
+With the proxy on, Yarn needs the standalone Yarn 4 executable from
+`@yarnpkg/cli-dist` on a trusted PATH. The wrapper refuses Corepack,
+project-local launchers, and Yarn configuration with `yarnPath` or
+plugins. A nested Yarn command can reuse an outer proxy only if its
+effective configuration routes both HTTP and HTTPS through that proxy
+without per-host overrides.
 
 ### What the proxy does not see
 

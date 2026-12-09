@@ -121,6 +121,7 @@ const env: Record<string, string | undefined> = {
   FASTVULN_TRIGGER: undefined,
   // The metrics log lives in the user state directory, not the cache.
   FASTVULN_LOG_DIR: join(WORK, "logs"),
+  FASTVULN_NO_EVENTS: undefined,
   FASTVULN_PROXY: undefined,
   FASTVULN_PROXY_HOSTS: undefined,
   FASTVULN_PROXY_DEBUG: undefined,

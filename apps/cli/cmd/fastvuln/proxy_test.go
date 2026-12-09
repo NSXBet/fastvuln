@@ -687,7 +687,22 @@ func TestNestedYarnChecksRoutingBeforeHandoff(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			const proxy = "http://127.0.0.1:1"
+			dist := filepath.Join(dir, "cli-dist")
+			if err := os.MkdirAll(filepath.Join(dist, "bin"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			yarn := filepath.Join(dist, "bin", "yarn.js")
+			if err := os.WriteFile(yarn, []byte("#!/usr/bin/env node\n/* eslint-disable */\n//prettier-ignore\n(()=>{})();\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dist, "package.json"), []byte(`{"name":"@yarnpkg/cli-dist","version":"4.12.0","bin":{"yarn":"bin/yarn.js"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(yarn, filepath.Join(dir, "yarn")); err != nil {
+				t.Fatal(err)
+			}
 			script := `#!/bin/sh
+shift
 if [ "$1" = config ]; then
   printf '%s\n' '{"key":"enableStrictSsl","effective":true}' \
     '{"key":"networkSettings","effective":` + tc.networkSettings + `}'
@@ -697,7 +712,7 @@ if [ "$1" = config ]; then
 fi
 printf 'ran' > installed
 `
-			if err := os.WriteFile(filepath.Join(dir, "yarn"), []byte(script), 0o755); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "node"), []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			code, stderr := (proc{args: []string{"yarn", "install"}, dir: dir, logs: t.TempDir(), env: []string{

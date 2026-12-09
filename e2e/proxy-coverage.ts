@@ -1,7 +1,7 @@
 // Generate the two published tables from real loopback installs. A failure
 // without a fastvuln refusal is a broken test, not evidence of coverage.
 import { createHash } from "node:crypto";
-import { closeSync, cpSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { PACKAGES, startServer, VERSION, wheel } from "./server";
@@ -55,6 +55,18 @@ export function coverageModes(tool: Tool, scenario: Case): Mode[] {
 
 function assertion(r: Run, what: string, cond: boolean): void {
   if (!cond) throw new Error(`${what} (exit ${r.code}):\n${r.out}`);
+}
+
+type InstallEvent = { trigger: string; proxy_verdict?: string };
+
+export function hasInstallProxyVerdict(records: InstallEvent[], tool: Tool, verdict: "no_refusal" | "refused"): boolean {
+  return records.length === 1 && records[0]?.trigger === `install:${tool}` && records[0]?.proxy_verdict === verdict;
+}
+
+function installEvents(logs: string): InstallEvent[] {
+  if (!existsSync(logs)) return [];
+  return readdirSync(logs).filter((f) => f.endsWith(".jsonl"))
+    .flatMap((f) => readFileSync(join(logs, f), "utf8").trim().split("\n").map((l) => JSON.parse(l)));
 }
 
 export function coverageNote(tool: Tool, scenario: Case): string | undefined {
@@ -311,12 +323,13 @@ ${hook ? '\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n' : ""
           const before = server.served().length;
           const requests = server.requests();
           const redirects = server.redirects();
+          const logs = join(dir, "logs");
           server.redirectMetadata(scenario === "Redirect");
           const wrapped: Env = {
             ...child, PATH: shims + (process.platform === "win32" ? ";" : ":") + child.PATH,
             FASTVULN_HOOK: mode === "proxy" ? "0" : undefined,
             FASTVULN_PROXY: mode === "hook" ? undefined : "1",
-            FASTVULN_LOG_DIR: join(dir, "logs"),
+            FASTVULN_LOG_DIR: logs,
           };
           const r = await via(args, dir, wrapped, true);
           server.redirectMetadata(false);
@@ -327,6 +340,10 @@ ${hook ? '\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n' : ""
             assertion(r, label + " must refuse the input before any fixture request",
               r.code === 2 && /direct or unsupported requirement refused/.test(r.out) &&
               server.requests() === requests);
+            if (mode === "combined") {
+              assertion(r, label + " must record a started proxy with no download refused",
+                hasInstallProxyVerdict(installEvents(logs), tool, "no_refusal"));
+            }
             console.log(`ok   coverage ${label}: exit ${r.code}, input refused (no fixture requests)`);
             return "input refused";
           }
@@ -352,12 +369,8 @@ ${hook ? '\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n' : ""
           if (scenario === "Private registry declared" &&
               (tool === "pnpm" || tool === "yarn" || tool === "bun" || tool === "poetry") &&
               mode === "proxy") {
-            const logs = join(dir, "logs");
-            const records: { trigger: string; proxy_verdict?: string }[] = readdirSync(logs)
-              .filter((f) => f.endsWith(".jsonl"))
-              .flatMap((f) => readFileSync(join(logs, f), "utf8").trim().split("\n").map((l) => JSON.parse(l)));
             assertion(r, label + " must record exactly one proxy result",
-              records.length === 1 && records[0]?.trigger === `install:${tool}` && records[0]?.proxy_verdict === "refused");
+              hasInstallProxyVerdict(installEvents(logs), tool, "refused"));
             const controlArgs = add(false, pypi ? `${PACKAGES.clean}==${VERSION}` : `${PACKAGES.clean}@${VERSION}`);
             const controlLog = join(dir, "control-logs");
             const clean = await via(controlArgs, dir, { ...wrapped, FASTVULN_LOG_DIR: controlLog }, true);

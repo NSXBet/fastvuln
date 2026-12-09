@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { coverageNote, coverageDocument, coverageModes, verifyInstalledYarn } from "./proxy-coverage";
+import { coverageNote, coverageDocument, coverageModes, hasInstallProxyVerdict, verifyInstalledYarn } from "./proxy-coverage";
 
 test("Yarn's download client has no NO_PROXY case", () => {
   expect(coverageNote("yarn", "NO_PROXY bypass")).toBe("Not applicable (Yarn ignores NO_PROXY)");
@@ -56,4 +56,15 @@ test("Python explicit sources exercise two separate modes and both protections t
     expect(coverageModes(tool, "Lockfile install")).toEqual(["proxy", "hook"]);
   }
   expect(coverageModes("uvx", "Git dependency")).toEqual(["proxy"]);
+});
+
+test("a pre-check refusal only proves combined coverage with a started proxy event", () => {
+  for (const tool of ["pip", "uv"] as const) {
+    const trigger = `install:${tool}`;
+    const started = { trigger, proxy_verdict: "no_refusal" };
+    expect(hasInstallProxyVerdict([{ trigger }], tool, "no_refusal")).toBe(false);
+    expect(hasInstallProxyVerdict([{ trigger, proxy_verdict: "no_answer" }], tool, "no_refusal")).toBe(false);
+    expect(hasInstallProxyVerdict([started, started], tool, "no_refusal")).toBe(false);
+    expect(hasInstallProxyVerdict([started], tool, "no_refusal")).toBe(true);
+  }
 });
