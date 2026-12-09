@@ -54,7 +54,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--ecosystems` | sync | `npm,PyPI,Go` | with `--from`: the ecosystems to build |
 | `--since` | stats | `24h` | the window to summarise |
 | `--events` | stats | off | print the log's lines (JSON lines), without error messages |
-| `--last` | trace | `1` | how many of the most recent commands to print |
+| `--last` | trace | `1` | how many of the most recent commands to print. At most 100 with `--otlp` |
 | `--kind` | trace | all | only `check` (checks and scans) or `sync` |
 | `--otlp` | trace | off | write OTLP trace JSON to stdout, without uploading. Incompatible with `--json` |
 | `--interval` | service | `10m` | how often the background sync runs |

@@ -207,9 +207,12 @@ to stdout. A command becomes a span with its recorded IDs and parent.
 Phase span IDs are derived from the command identity and phase index.
 The export preserves nesting and types and rechecks names and attributes
 against the allowlist. It has no exporter transport and sends nothing.
-It retains at most the requested matches while scanning, and both readers
-escape terminal controls in rendered strings. `stats --events` streams
-every matching record. The summary keeps counters and bounded histograms
+`trace --otlp` rejects `--last` above 100 before reading the log. This
+bounds the number of records and spans buffered for JSON encoding.
+The trace reader retains at most the requested matches while scanning.
+Both readers escape terminal controls in rendered strings.
+`stats --events` streams every matching record. The summary keeps
+counters and bounded histograms
 per fixed group. p50 and p95 are exact below 128 in their reported units,
 and otherwise use a bucket lower bound less than 1/64 below the exact
 value. Maxima and counts stay exact.
@@ -277,7 +280,10 @@ rounding). On the final tree, another 800 rounds measured 2.112 / 2.062 ms
 
 ### Cost of the sync, build and proxy phases
 
-Compared stage 14 with its base `c3c8f85` on Linux/amd64, Go 1.25.0.
+The measurement compared stage 14 with `c3c8f85`, the parent of the
+stage-14 commits at measurement time. That comparison isolates stage 14.
+It does not measure the later rebased branch. The run used Linux/amd64
+and Go 1.25.0.
 Both binaries used `go build -buildvcs=false -tags fastvuln_e2e` with
 the same fixed build version. OSV and both Aikido feeds came from the
 loopback E2E fixture server. Both binaries read the same warm database
@@ -287,17 +293,20 @@ After 24 warm-up rounds, 600 rounds rotated all four configurations
 (base and stage 14, each with metrics on and off) and all three workloads.
 Off means `FASTVULN_NO_EVENTS=1`. One-minute system load stayed near 3–4.
 
-| Workload | Base on / off | Stage 14 on / off | Added with metrics on |
-|---|---:|---:|---:|
-| Check a vulnerable npm package, no inline sync | 2176.68 / 2131.34 µs | 2175.22 / 2111.59 µs | −1.46 µs |
-| Unchanged sync, poll forced by `--min-interval 0` | 6687.34 / 6609.34 µs | 6691.89 / 6613.33 µs | +4.55 µs |
-| No-change sync within the usual minimum interval | 2157.79 / 2075.63 µs | 2149.60 / 2098.07 µs | −8.18 µs |
+| Workload | Base on / off | Stage 14 on / off | Added with metrics on | 95% bootstrap interval for added cost |
+|---|---:|---:|---:|---:|
+| Check a vulnerable npm package, no inline sync | 2176.68 / 2131.34 µs | 2175.22 / 2111.59 µs | −1.46 µs | −28.62 to +42.45 µs |
+| Unchanged sync, poll forced by `--min-interval 0` | 6687.34 / 6609.34 µs | 6691.89 / 6613.33 µs | +4.55 µs | −40.52 to +49.72 µs |
+| No-change sync within the usual minimum interval | 2157.79 / 2075.63 µs | 2149.60 / 2098.07 µs | −8.18 µs | −36.90 to +36.97 µs |
 
-Values are wall-clock medians. Treat the small negative differences as
-noise. The check stayed within the 100 µs added-median budget. The
-check's metrics-on minus metrics-off gap increased by 18.29 µs, also
-within budget. The benchmark did not measure a sync that installs a new
-bundle or an install with the proxy enabled.
+Values are wall-clock medians. The percentile bootstrap resampled the
+600 paired rounds with replacement 20,000 times per workload and
+recomputed the difference of medians each time. All intervals include
+zero. The observed check overhead and its interval were below the
+100 µs added-median budget in this run. They do not guarantee it on other runs or
+machines. The check's metrics-on minus metrics-off gap increased by
+18.29 µs (95% interval −21.83 to +70.28 µs). Installing syncs and
+install proxy requests were not benchmarked.
 
 - `stats` and `trace` show where a check's time goes without sharing trace
   identity with package managers or their scripts.

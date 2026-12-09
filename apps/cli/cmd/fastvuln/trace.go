@@ -9,6 +9,9 @@ import (
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 )
 
+// The OTLP encoder holds the exported spans and JSON payload in memory.
+const maxOTLPTraceEvents = 100
+
 // trace prints the phase tree of the last lines of the metrics log: where
 // the time of a recent check or sync went.
 func trace(args []string, stdout, stderr io.Writer) int {
@@ -18,7 +21,7 @@ func trace(args []string, stdout, stderr io.Writer) int {
 	last := fs.Int("last", 1, "how many of the most recent commands to print")
 	kind := fs.String("kind", "", `only commands of this kind: "check" (check and scan) or "sync"`)
 	jsonOut := fs.Bool("json", false, "print the lines as a JSON array")
-	otlpOut := fs.Bool("otlp", false, "write OTLP trace JSON to stdout (no upload)")
+	otlpOut := fs.Bool("otlp", false, fmt.Sprintf("write OTLP trace JSON to stdout (no upload, --last max %d)", maxOTLPTraceEvents))
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
@@ -27,6 +30,10 @@ func trace(args []string, stdout, stderr io.Writer) int {
 		if flagAfterArgs(fs) {
 			fmt.Fprintln(stderr, "trace: flags go before the arguments")
 		}
+		return fastvuln.ExitNoAnswer
+	}
+	if *otlpOut && *last > maxOTLPTraceEvents {
+		fmt.Fprintf(stderr, "trace: --last must be at most %d with --otlp\n", maxOTLPTraceEvents)
 		return fastvuln.ExitNoAnswer
 	}
 	_, err := dbf.open()

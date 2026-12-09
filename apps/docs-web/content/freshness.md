@@ -181,7 +181,7 @@ check 2026-12-09 00:45:11.331 by cli, exit 1: command 0.228 ms, ...
   report.render       0.221      0.007  json=false
 ```
 
-`--otlp` writes an OTLP JSON trace payload to stdout. It keeps the command and phase timing, trace relationships, and allowlisted attributes. It does not upload anything and cannot be combined with `--json`.
+`--otlp` writes an OTLP JSON trace payload to stdout. It keeps the command and phase timing, trace relationships, and allowlisted attributes. It does not upload anything and cannot be combined with `--json`. With `--otlp`, `--last` must be at most 100 commands.
 
 ```sh
 fastvuln trace --otlp --kind sync --last 20 > sync-traces.json

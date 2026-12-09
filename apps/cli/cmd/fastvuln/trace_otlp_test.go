@@ -103,3 +103,21 @@ func TestStage14TraceOTLP(t *testing.T) {
 		t.Errorf("conflicting formats exit %d", code)
 	}
 }
+
+func TestTraceOTLPLastLimit(t *testing.T) {
+	t.Setenv("FASTVULN_LOG_DIR", t.TempDir())
+	t.Setenv("FASTVULN_NO_EVENTS", "")
+
+	var out, stderr bytes.Buffer
+	code := trace([]string{"--otlp", "--last", "101"}, &out, &stderr)
+	if code != fastvuln.ExitNoAnswer || out.Len() != 0 || !bytes.Contains(stderr.Bytes(), []byte("--last must be at most 100")) {
+		t.Fatalf("over limit: exit %d, stdout %q, stderr %q", code, &out, &stderr)
+	}
+	for _, args := range [][]string{{"--otlp", "--last", "100"}, {"--json", "--last", "101"}} {
+		out.Reset()
+		stderr.Reset()
+		if code := trace(args, &out, &stderr); code != fastvuln.ExitClean || !json.Valid(out.Bytes()) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, &out, &stderr)
+		}
+	}
+}
