@@ -824,19 +824,26 @@ describe.skipIf(!hasGo)("with the real CLI", () => {
     const dir = shims.files.path!.trim();
     const fakeTools = mkdtempSync(join(work, "fake-tools-"));
     writeFileSync(join(fakeTools, "npm"), "#!/bin/sh\nprintf 'npm ran\\n'\n", { mode: 0o755 });
-    const invoke = (shim: string) => Bun.spawnSync([shim, "--version"], {
+    const invoke = (shim: string, logDir?: string) => Bun.spawnSync([shim, "--version"], {
       cwd: shims.files.dir,
-      env: { PATH: `${dir}:${fakeTools}`, HOME: shims.files.dir },
+      env: { PATH: `${dir}:${fakeTools}`, HOME: shims.files.dir, FASTVULN_LOG_DIR: logDir },
     });
     const installed = invoke(join(dir, "npm"));
     expect(installed.exitCode, installed.stderr.toString()).toBe(0);
     expect(installed.stdout.toString()).toBe("npm ran\n");
     rmSync(join(dir, ".fastvuln-policy.toml"));
     for (const shim of [join(dir, "npm"), "npm"]) {
-      const missing = invoke(shim);
+      const logDir = mkdtempSync(join(work, "shim-metrics-"));
+      const missing = invoke(shim, logDir);
       expect(missing.exitCode, missing.stderr.toString()).toBe(2);
       expect(missing.stderr.toString()).toContain("required sidecar is missing");
       expect(missing.stdout.toString()).toBe("");
+      const files = [...new Bun.Glob("events-*.jsonl").scanSync({ cwd: logDir, absolute: true })];
+      expect(files).toHaveLength(1);
+      const log = readFileSync(files[0]!, "utf8").trim();
+      expect(JSON.parse(log)).toMatchObject({ kind: "check", trigger: "install:npm", error_code: "disk", exit: 2 });
+      expect(log).not.toContain(dir);
+      expect(log).not.toContain("required sidecar is missing");
     }
   }, 60_000);
 });

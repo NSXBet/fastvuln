@@ -8,6 +8,8 @@ export interface Options extends ClientOptions {
   maxAge?: string;
   /** Stop on unknown verdicts; defaults to false. */
   strict?: boolean;
+  /** Ignore exceptions from the project being installed. */
+  noProjectPolicy?: boolean;
   /** Unsuppressed vulnerabilities at or above this severity are fatal. Default "high". "none": only unsuppressed malware is fatal. */
   fatalSeverity?: Severity | "none";
   /**
@@ -46,6 +48,7 @@ export function optionsFromEnv(env: Record<string, string | undefined>): Options
     timeoutMs: Number(env.FASTVULN_TIMEOUT_MS) > 0 ? Number(env.FASTVULN_TIMEOUT_MS) : undefined,
     maxAge: env.FASTVULN_MAX_AGE || undefined,
     strict: on(env.FASTVULN_STRICT) || undefined,
+    noProjectPolicy: on(env.FASTVULN_NO_PROJECT_POLICY) || undefined,
     fatalSeverity: fatal && (fatal === "none" || fatal in rank) ? (fatal as Severity | "none") : undefined,
     failOnStale: !on(env.FASTVULN_ALLOW_STALE),
     sync: !off(env.FASTVULN_SYNC),
@@ -91,7 +94,9 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
       }
     },
   });
-  const report = await client.check(queries, { maxAge: opts.maxAge, strict: opts.strict, sync, trigger: "install:bun" });
+  const report = await client.check(queries, {
+    maxAge: opts.maxAge, strict: opts.strict, noProjectPolicy: opts.noProjectPolicy, sync, trigger: "install:bun",
+  });
   if (report.sync?.error) warn(`fastvuln: sync failed (${report.sync.error}); checked against the installed database`);
   const failOnStale = opts.failOnStale ?? true;
   requireDatabase(report, { failOnStale });

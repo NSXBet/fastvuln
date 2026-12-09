@@ -213,6 +213,44 @@ expires = %q
 	}
 }
 
+func TestScanExactLockfilePolicy(t *testing.T) {
+	t.Setenv("FASTVULN_SYNC", "0")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	root := cacheRoot(t, time.Now().Add(-time.Hour))
+	caller := t.TempDir()
+	t.Chdir(caller)
+	installTestPolicy(t, filepath.Join(caller, ".fastvuln.toml"))
+	project := t.TempDir()
+	// A worktree's .git file marks the root without creating a Git index.
+	writeTestPolicy(t, filepath.Join(project, ".git"), "gitdir: unused\n")
+	nested := filepath.Join(project, "app")
+	if err := os.Mkdir(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lockfile := filepath.Join(nested, "package-lock.json")
+	lock := lockJSON(map[string]string{"lodash": "3.0.0"})
+	writeTestPolicy(t, lockfile, lock)
+	otherLockfile := filepath.Join(t.TempDir(), "package-lock.json")
+	writeTestPolicy(t, otherLockfile, lock)
+	assertScan := func(want int, flags ...string) {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		args := []string{"--cache-dir", root, "--schema-version", "2", "--lockfile", lockfile}
+		if code := scan(append(args, flags...), &out, &stderr); code != want {
+			t.Errorf("scan %q: exit %d, want %d: %s", flags, code, want, &stderr)
+		}
+	}
+	assertScan(fastvuln.ExitFindings)
+	trusted := filepath.Join(project, ".fastvuln.toml")
+	installTestPolicy(t, trusted)
+	assertScan(fastvuln.ExitClean)
+	sibling := filepath.Join(project, "package-lock.json")
+	writeTestPolicy(t, sibling, lock)
+	assertScan(fastvuln.ExitClean, "--lockfile", sibling)
+	assertScan(fastvuln.ExitFindings, "--lockfile", otherLockfile)
+	assertScan(fastvuln.ExitClean, "--lockfile", otherLockfile, "--policy", trusted)
+}
+
 func TestMalformedPolicyNoAnswer(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "policy.toml")
 	writeTestPolicy(t, path, "[[exceptions\n")

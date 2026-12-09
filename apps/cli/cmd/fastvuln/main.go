@@ -55,12 +55,7 @@ flags go before the arguments.
 
 func main() {
 	if name, tool := shimTool(os.Args[0]); tool != "" {
-		policyFile, err := shimPolicyFile(os.Args[0])
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fastvuln: shim policy: %v\n", err)
-			os.Exit(2)
-		}
-		os.Exit(wrapAs(name, tool, policyFile, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+		os.Exit(wrapAs(name, tool, os.Args[0], os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)

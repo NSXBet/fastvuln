@@ -43,6 +43,16 @@ When the scanner gets no answer from the database, nothing is installed. Unknown
 
 An [active exception](install-hooks.md#exceptions) removes only its matching finding. The scanner prints a warning with the exception details instead of returning that finding to Bun.
 
+### Exceptions in CI
+
+The standalone scanner reads the checked-out `.fastvuln.toml` by default. A pull request can change that file and its dependencies together. The GitHub Action's scan and shims use their own policy, but they do not set the Bun scanner's policy. For a CI install that must ignore checkout exceptions, set the switch in the trusted job configuration:
+
+```sh
+FASTVULN_NO_PROJECT_POLICY=1 bun install
+```
+
+This keeps machine policy. Use a runner without machine policy if no exceptions should apply.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -51,6 +61,7 @@ An [active exception](install-hooks.md#exceptions) removes only its matching fin
 | `FASTVULN_ALLOW_STALE` | off | `1`: a stale database warns instead of stopping the install |
 | `FASTVULN_MAX_AGE` | `2h` | how old the publisher's `verified_at` may be |
 | `FASTVULN_STRICT` | off | `1`: refuse unknown verdicts, including after a suppression |
+| `FASTVULN_NO_PROJECT_POLICY` | off | `1`: ignore project exceptions while keeping machine policy |
 | `FASTVULN_SYNC` | on | `0` skips the sync in front of the check |
 | `FASTVULN_SYNC_TIMEOUT` | `20s` | give up a slow sync and answer from the installed database |
 | `FASTVULN_BIN` | `fastvuln` on `PATH` | the binary the scanner runs; use an absolute path |

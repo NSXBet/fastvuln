@@ -90,9 +90,15 @@ func scan(args []string, stdout, stderr io.Writer) (code int) {
 		return l.fail(err)
 	}
 	synced, syncErr := rf.sync(ctx, l, db, *maxAge, stderr)
+	policyRoot := root
+	var additionalPolicyRoots []string
+	if len(exact) > 0 {
+		policyRoot = exact[0]
+		additionalPolicyRoots = exact[1:]
+	}
 	rep, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{
-		MaxAge: *maxAge, Strict: *strict, SchemaVersion: *schemaVersion, PolicyRoot: root,
-		PolicyFile: policy.File, NoProjectPolicy: policy.NoProject,
+		MaxAge: *maxAge, Strict: *strict, SchemaVersion: *schemaVersion, PolicyRoot: policyRoot,
+		AdditionalPolicyRoots: additionalPolicyRoots, PolicyFile: policy.File, NoProjectPolicy: policy.NoProject,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)

@@ -53,10 +53,19 @@ func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer)
 
 // wrapAs is wrap for a tool started under another name (a shim named pip3
 // runs the real pip3 with the pip policy): name is what is looked up on PATH,
-// tool is the policy.
-func wrapAs(name, tool, policyFile string, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+// tool is the policy, and shim is argv[0] for a shim invocation.
+func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
 	l := startCommand(events.KindCheck, "install:"+tool, stderr)
 	defer l.finish(&code)
+	var policyFile string
+	if shim != "" {
+		var err error
+		policyFile, err = shimPolicyFile(shim)
+		if err != nil {
+			fmt.Fprintf(stderr, "fastvuln: shim policy: %v\n", err)
+			return l.fail(err)
+		}
+	}
 	bin, err := realTool(name)
 	if err != nil {
 		l.ev.ErrorCode = errorCode(err)

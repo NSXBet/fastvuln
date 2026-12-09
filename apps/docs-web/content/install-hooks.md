@@ -65,6 +65,9 @@ added_by = "Dependency review team"
 - Machine exceptions go in the user config directory at `fastvuln/policy.toml` (for example, `~/.config/fastvuln/policy.toml` on Linux). If more than one active entry matches, project entries take precedence, then file order. Use `--policy FILE` to load only the named file, or `--no-project-policy` to ignore project policy while keeping machine policy. `FASTVULN_POLICY` is ignored whether unset, empty, or populated.
 - Policy files must be regular files at most 64 KiB. A policy file cannot itself be a symlink, and an explicitly selected file must exist.
 - `check` and the install hooks look for the project file from the working directory. `scan` starts from the scanned directory or the lockfile's parent. Outside a Git checkout, fastvuln uses the nearest ancestor with a project policy.
+- With multiple `--lockfile` arguments, project policy applies only if every lockfile resolves to the same policy path. Machine policy still applies unless `--policy` selects a file.
+
+A standalone [Bun scanner](bun.md#exceptions-in-ci) in CI uses `.fastvuln.toml` from the checked-out revision by default. The action's gate and shims do not change that. Set `FASTVULN_NO_PROJECT_POLICY=1 bun install` in the trusted job to ignore checkout exceptions and keep only machine policy.
 
 ```sh
 fastvuln policy check

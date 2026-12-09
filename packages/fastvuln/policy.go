@@ -64,6 +64,10 @@ type PolicyOptions struct {
 
 // Load validates the selected policy files, including expired entries.
 func (o PolicyOptions) Load(now time.Time) ([]PolicyException, error) {
+	return o.load(now, nil)
+}
+
+func (o PolicyOptions) load(now time.Time, additionalRoots []string) ([]PolicyException, error) {
 	if o.File != "" {
 		return readPolicy(o.File, now, true)
 	}
@@ -72,6 +76,17 @@ func (o PolicyOptions) Load(now time.Time) ([]PolicyException, error) {
 		project, err := projectPolicyPath(o.Root)
 		if err != nil {
 			return nil, err
+		}
+		for _, root := range additionalRoots {
+			other, err := projectPolicyPath(root)
+			if err != nil {
+				return nil, err
+			}
+			if other != project {
+				// A batch can contain a query shared by different projects.
+				project = ""
+				break
+			}
 		}
 		projectEntries, err = readPolicy(project, now, false)
 		if err != nil {

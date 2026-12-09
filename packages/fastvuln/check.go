@@ -101,6 +101,9 @@ type CheckOptions struct {
 	// PolicyRoot starts project policy discovery at a directory or lockfile.
 	// Empty uses the working directory.
 	PolicyRoot string
+	// AdditionalPolicyRoots are other targets in the same check. Project
+	// policy applies only when every target resolves to the same policy path.
+	AdditionalPolicyRoots []string
 	// PolicyFile replaces the project and user policies with one required file.
 	PolicyFile string
 	// NoProjectPolicy disables project discovery, keeping any user policy.
@@ -301,7 +304,7 @@ func (db *DB) newChecker(opts CheckOptions, want func(shard string) bool) (*Chec
 		return nil, fmt.Errorf("unsupported report schema version %d", version)
 	}
 	now := db.now()
-	policy, err := (PolicyOptions{Root: opts.PolicyRoot, File: opts.PolicyFile, NoProject: opts.NoProjectPolicy}).Load(now)
+	policy, err := (PolicyOptions{Root: opts.PolicyRoot, File: opts.PolicyFile, NoProject: opts.NoProjectPolicy}).load(now, opts.AdditionalPolicyRoots)
 	if err != nil {
 		return nil, err
 	}

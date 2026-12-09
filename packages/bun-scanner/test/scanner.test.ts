@@ -52,6 +52,14 @@ function fake(answer: Report | string, code = 1) {
 const packages = [pkg("evil", "1.0.0"), pkg("lodash", "4.17.20"), pkg("left-pad", "1.3.0")];
 
 describe("scan", () => {
+  test("only affirmative no-project settings disable project policy", async () => {
+    for (const value of ["1", "true", "yes", "0", "false", "no", "", undefined]) {
+      const { runner, calls } = fake(report());
+      await scan(packages, { ...optionsFromEnv({ FASTVULN_NO_PROJECT_POLICY: value }), runner });
+      expect(calls[0]?.args.includes("--no-project-policy")).toBe(["1", "true", "yes"].includes(value ?? ""));
+      expect(calls[0]?.args).not.toContain("--policy");
+    }
+  });
   test("reports an unevaluable range and refuses it in strict mode", async () => {
     const unknown = report({
       results: [{ ecosystem: "npm", name: "lodash", version: "4.17.20", verdict: "unknown", reason: "unevaluable_range" }],

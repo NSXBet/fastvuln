@@ -21,6 +21,10 @@ both defaults, and `--no-project-policy` skips project discovery.
 defaults are allowed. If the OS cannot identify a user config directory,
 there is no machine policy. Policy files must be regular, at most 64 KiB,
 and are opened without following policy file symlinks.
+Each explicit lockfile starts discovery from its parent. A batch loads
+project policy only if every lockfile resolves to the same policy path.
+Otherwise deduplicated queries could inherit another project's exceptions.
+Machine policy or an explicit `--policy` still applies.
 
 Require an advisory ID, a non-blank reason and a quoted `YYYY-MM-DD`
 expiry date. Record the optional free-text author. An exception expires
@@ -61,6 +65,12 @@ The action trusts default branch protection and does not accept an
 explicit commit. It checks the blob size before copying the policy.
 A merged exception can apply to later dependency changes, even if the
 version was not pinned when approved.
+
+The standalone Bun scanner reads the checked-out project policy even in
+CI. The action's gate and shims do not configure it. A trusted CI job can
+run `FASTVULN_NO_PROJECT_POLICY=1 bun install` to skip project policy but
+keep machine policy. The scanner maps affirmative values to the disable
+flag only and does not accept a policy path from the environment.
 
 ## Alternatives considered
 

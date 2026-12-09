@@ -77,6 +77,8 @@ export interface CheckOptions {
   maxAge?: string;
   /** Count an unknown verdict as no answer in exitCode. */
   strict?: boolean;
+  /** Skip project policy discovery while keeping machine policy. */
+  noProjectPolicy?: boolean;
   /**
    * Sync first when it is due (no database, a stale one, or a last poll
    * older than `after`, default 10m), within `timeout` (default 20s). A
@@ -192,6 +194,7 @@ export class Client {
 
 function reportArgs(opts: CheckOptions): string[] {
   const args = [...(opts.maxAge ? ["--max-age", opts.maxAge] : []), ...(opts.strict ? ["--strict"] : [])];
+  if (opts.noProjectPolicy) args.push("--no-project-policy");
   if (opts.trigger) args.push("--trigger", opts.trigger);
   if (opts.sync) {
     const s = opts.sync === true ? {} : opts.sync;
