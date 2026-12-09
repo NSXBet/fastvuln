@@ -12,7 +12,8 @@ import (
 
 // Source is an fst.BundleSource reading the live bundle. Each Fetch costs one
 // conditional read of the pointer; the bundle itself is downloaded only when
-// the pointer names a different one.
+// the pointer names a different one, and then whole (every file, compressed):
+// an engine in memory keeps no copy of the files to reuse.
 type Source struct {
 	Store *Store
 
@@ -54,7 +55,7 @@ func (src *Source) Fetch(ctx context.Context) (io.ReadCloser, error) {
 		src.setPending(next)
 		return nil, fst.ErrNotModified
 	}
-	b, err := src.Store.getBundle(ctx, p)
+	b, err := src.Store.Fetch(ctx, p)
 	if err != nil {
 		return nil, err
 	}

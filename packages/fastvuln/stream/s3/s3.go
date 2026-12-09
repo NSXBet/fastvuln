@@ -2,8 +2,9 @@
 //
 // Layout under Prefix:
 //
-//	bundles/<sha256>.tar   immutable, content-addressed; never overwritten
-//	current.json           the stream.Pointer
+//	blobs/<sha256>   one file of a bundle, compressed; immutable,
+//	                 content-addressed by the sha256 of the stored bytes
+//	current.json     the stream.Pointer, which names the blob of every file
 //
 // S3 is strongly read-after-write consistent, and every pointer write is
 // conditional on the ETag the publisher read (If-Match, or If-None-Match: *
@@ -57,6 +58,8 @@ func (b *Backend) key(rel string) string {
 
 func (b *Backend) pointerKey() string { return b.key("current.json") }
 
+func (b *Backend) blobKey(sha string) string { return b.key("blobs/" + sha) }
+
 // GetPointer implements stream.Backend; the version is the ETag.
 func (b *Backend) GetPointer(ctx context.Context, ifNoneMatch string) ([]byte, string, error) {
 	in := &awss3.GetObjectInput{Bucket: &b.Bucket, Key: aws.String(b.pointerKey())}
@@ -104,27 +107,28 @@ func (b *Backend) PutPointer(ctx context.Context, body []byte, _ *stream.Pointer
 	return nil
 }
 
-// PutBundle implements stream.Backend.
-func (b *Backend) PutBundle(ctx context.Context, sha string, bundle []byte) (string, error) {
-	key := b.key("bundles/" + sha + ".tar")
+// PutBlob implements stream.Backend.
+func (b *Backend) PutBlob(ctx context.Context, sha string, blob []byte) error {
+	key := b.blobKey(sha)
 	_, err := b.API.PutObject(ctx, &awss3.PutObjectInput{
 		Bucket:      &b.Bucket,
 		Key:         &key,
-		Body:        bytes.NewReader(bundle),
-		ContentType: aws.String("application/x-tar"),
+		Body:        bytes.NewReader(blob),
+		ContentType: aws.String("application/zstd"),
 		IfNoneMatch: aws.String("*"), // content-addressed: an existing key already holds these bytes
 	})
 	if err != nil && apiCode(err) != "PreconditionFailed" {
-		return "", fmt.Errorf("s3: put %s: %w", key, err)
+		return fmt.Errorf("s3: put %s: %w", key, err)
 	}
-	return key, nil
+	return nil
 }
 
-// GetBundle implements stream.Backend.
-func (b *Backend) GetBundle(ctx context.Context, p *stream.Pointer) (io.ReadCloser, error) {
-	out, err := b.API.GetObject(ctx, &awss3.GetObjectInput{Bucket: &b.Bucket, Key: &p.Key})
+// GetBlob implements stream.Backend.
+func (b *Backend) GetBlob(ctx context.Context, sha string) (io.ReadCloser, error) {
+	key := b.blobKey(sha)
+	out, err := b.API.GetObject(ctx, &awss3.GetObjectInput{Bucket: &b.Bucket, Key: &key})
 	if err != nil {
-		return nil, fmt.Errorf("s3: get %s: %w", p.Key, err)
+		return nil, fmt.Errorf("s3: get %s: %w", key, err)
 	}
 	return out.Body, nil
 }

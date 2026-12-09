@@ -14,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream/streamtest"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
 
 // fakeRegistry speaks the subset of the OCI distribution API the backend uses,
@@ -27,6 +29,8 @@ type fakeRegistry struct {
 	manifests map[string][]byte // digest → bytes
 	tags      map[string]string // repo:tag → digest
 	uploads   int
+	// served lists the digest of every blob a GET returned, in order.
+	served []string
 	// noHeadDigest drops Docker-Content-Digest from HEAD, as some registries do.
 	noHeadDigest bool
 	srv          *httptest.Server
@@ -113,6 +117,9 @@ func (r *fakeRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			return
+		}
+		if req.Method == http.MethodGet {
+			r.served = append(r.served, ref)
 		}
 		_, _ = w.Write(b)
 	case kind == "blobs/uploads" && req.Method == http.MethodPost:
@@ -206,6 +213,110 @@ func TestAnonymousConsumer(t *testing.T) {
 	}
 }
 
+// A delta tick through the registry, counted in HTTP requests: the publisher
+// uploads, and a machine that holds the previous database downloads, the
+// pointer and the two files that changed. Every other layer stays where it is.
+func TestDeltaThroughTheRegistry(t *testing.T) {
+	ctx := context.Background()
+	r := newFakeRegistry(t)
+	pub := New(r.backend("nsxbet/fastvuln-bundle"))
+	anon := r.backend("nsxbet/fastvuln-bundle")
+	anon.Username, anon.Password = "", ""
+	consumer := New(anon)
+	db, err := localdb.Open(t.TempDir(), "osv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// sync installs the live bundle as fastvuln.DB.Sync does, and returns the
+	// digests of the blobs the registry served for it.
+	sync := func() []string {
+		t.Helper()
+		r.mu.Lock()
+		r.served = nil
+		r.mu.Unlock()
+		p, _, err := consumer.Current(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rd, err := consumer.Reader(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		manifest, err := rd.Manifest(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.InstallFiles(localdb.Files{
+			Manifest: manifest,
+			Fetch:    func(path string, w io.Writer) error { return rd.File(ctx, path, w) },
+		}, localdb.State{Origin: anon.String()}); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Verify(); err != nil {
+			t.Fatal(err)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return append([]string(nil), r.served...)
+	}
+	// digests are the pointer's config blob and the blobs of paths, the
+	// order a sync asks for them.
+	digests := func(p *stream.Pointer, paths ...string) []string {
+		t.Helper()
+		m, err := anon.getManifest(ctx, r.tags["nsxbet/fastvuln-bundle:current"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := []string{m.Config.Digest}
+		for _, path := range paths {
+			for _, f := range p.Files {
+				if f.Path == path {
+					out = append(out, "sha256:"+f.Blob.Sha256)
+				}
+			}
+		}
+		if len(out) != 1+len(paths) {
+			t.Fatalf("pointer lacks a blob for one of %v", paths)
+		}
+		return out
+	}
+
+	base := streamtest.Bundle(t, "lodash", streamtest.T0)
+	p1, err := pub.Publish(ctx, base, stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Cold: the pointer and every stored file (the delta layer is empty).
+	cold := digests(p1, "manifest.json", "npm/fst.bin", "npm/ranges.bin", "npm/versions.dict", "npm/advisories.dict", "npm/advisories.meta")
+	if got := sync(); !reflect.DeepEqual(got, cold) {
+		t.Fatalf("cold sync fetched %v, want %v", got, cold)
+	}
+	if r.uploads != len(cold) {
+		t.Fatalf("first publish uploaded %d blobs, want %d", r.uploads, len(cold))
+	}
+
+	uploads := r.uploads
+	p2, err := pub.Publish(ctx, streamtest.Delta(t, base, "left-pad", streamtest.T0.Add(time.Minute)), stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.uploads - uploads; got != 3 {
+		t.Fatalf("delta publish uploaded %d blobs, want 3 (config, manifest.json, secondary.bin)", got)
+	}
+	delta := digests(p2, "manifest.json", "npm/secondary.bin")
+	if got := sync(); !reflect.DeepEqual(got, delta) {
+		t.Fatalf("sync after a delta fetched %v, want %v", got, delta)
+	}
+	e, _, err := db.Engine(nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
+	if e.Check("npm", "left-pad", "1.5.0") != vulndb.VerdictVulnerable || e.Check("npm", "lodash", "1.5.0") != vulndb.VerdictVulnerable {
+		t.Fatal("the database after the delta does not answer with the base and the delta")
+	}
+}
+
 // Verified re-pushes only the small config and manifest, never the bundle.
 func TestVerifiedDoesNotReuploadTheBundle(t *testing.T) {
 	ctx := context.Background()
@@ -215,7 +326,7 @@ func TestVerifiedDoesNotReuploadTheBundle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := r.uploads // bundle + config
+	before := r.uploads // the bundle's files + config
 	if _, err := st.Verified(ctx, p.Sha256); err != nil {
 		t.Fatal(err)
 	}
@@ -238,10 +349,28 @@ func TestManifestShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Config.MediaType != PointerMediaType || len(m.Layers) != 1 || m.Layers[0].MediaType != BundleMediaType ||
-		m.Layers[0].Digest != "sha256:"+p.Sha256 || m.Layers[0].Size != p.Size || p.Key != m.Layers[0].Digest ||
-		m.Annotations["org.opencontainers.image.source"] != be.Source {
-		t.Fatalf("manifest = %+v, pointer = %+v", m, p)
+	if m.Config.MediaType != PointerMediaType || m.Annotations["org.opencontainers.image.source"] != be.Source {
+		t.Fatalf("manifest = %+v", m)
+	}
+	// One layer per stored file, in bundle order, named by its path; the
+	// empty delta layer has no blob and no layer.
+	want := make([]descriptor, 0, len(p.Files))
+	for _, f := range p.Files {
+		if f.Blob == nil {
+			if f.Path != "npm/secondary.bin" {
+				t.Fatalf("%s has no blob", f.Path)
+			}
+			continue
+		}
+		want = append(want, descriptor{
+			MediaType:   "application/vnd.nsxbet.fastvuln.file.v1+zstd",
+			Digest:      "sha256:" + f.Blob.Sha256,
+			Size:        f.Blob.Size,
+			Annotations: map[string]string{"org.opencontainers.image.title": f.Path},
+		})
+	}
+	if len(want) != 6 || !reflect.DeepEqual(m.Layers, want) {
+		t.Fatalf("layers = %+v, want %+v", m.Layers, want)
 	}
 }
 

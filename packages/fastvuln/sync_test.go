@@ -21,13 +21,18 @@ import (
 
 // memStream is a bundle stream in memory that counts what a consumer asks.
 type memStream struct {
-	pointer   []byte
-	version   int
-	bundles   map[string][]byte
-	polls     int
-	notMod    int
-	downloads int
+	pointer []byte
+	version int
+	blobs   map[string][]byte
+	polls   int
+	notMod  int
+	// downloads lists the sha256 of every blob a consumer opened, and bytes
+	// counts what it read from them.
+	downloads []string
+	bytes     int64
 	failGet   error
+	// failBlob, if set, makes opening that blob fail.
+	failBlob string
 }
 
 func (m *memStream) GetPointer(_ context.Context, ifNoneMatch string) ([]byte, string, error) {
@@ -55,18 +60,34 @@ func (m *memStream) PutPointer(_ context.Context, body []byte, _ *stream.Pointer
 	return nil
 }
 
-func (m *memStream) PutBundle(_ context.Context, sha string, b []byte) (string, error) {
-	if m.bundles == nil {
-		m.bundles = map[string][]byte{}
+func (m *memStream) PutBlob(_ context.Context, sha string, b []byte) error {
+	if m.blobs == nil {
+		m.blobs = map[string][]byte{}
 	}
-	m.bundles[sha] = b
-	return "bundles/" + sha, nil
+	m.blobs[sha] = b
+	return nil
 }
 
-func (m *memStream) GetBundle(_ context.Context, p *stream.Pointer) (io.ReadCloser, error) {
-	m.downloads++
-	return io.NopCloser(bytes.NewReader(m.bundles[p.Sha256])), nil
+func (m *memStream) GetBlob(_ context.Context, sha string) (io.ReadCloser, error) {
+	if sha == m.failBlob {
+		return nil, fmt.Errorf("mem: blob %s: 503 service unavailable", sha)
+	}
+	m.downloads = append(m.downloads, sha)
+	return &countedBlob{Reader: bytes.NewReader(m.blobs[sha]), m: m}, nil
 }
+
+type countedBlob struct {
+	*bytes.Reader
+	m *memStream
+}
+
+func (b *countedBlob) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.m.bytes += int64(n)
+	return n, err
+}
+
+func (*countedBlob) Close() error { return nil }
 
 func (m *memStream) String() string { return "mem://stream" }
 
@@ -121,8 +142,8 @@ func TestSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(2 * time.Hour)
-	downloads := mem.downloads
-	if res, err := sync(); err != nil || res.Outcome != fastvuln.SyncVerified || mem.downloads != downloads || !res.State.VerifiedAt.Equal(s0.Add(3*time.Hour)) {
+	downloads := len(mem.downloads)
+	if res, err := sync(); err != nil || res.Outcome != fastvuln.SyncVerified || len(mem.downloads) != downloads || res.Bytes != 0 || !res.State.VerifiedAt.Equal(s0.Add(3*time.Hour)) {
 		t.Fatalf("verified: %+v %v", res, err)
 	}
 
@@ -166,10 +187,18 @@ func TestSync(t *testing.T) {
 		t.Fatalf("after the backoff: %+v %v", res, err)
 	}
 
-	// Force downloads even an unchanged bundle.
-	downloads = mem.downloads
-	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, Force: true}); err != nil || res.Outcome != fastvuln.SyncInstalled || mem.downloads != downloads+1 {
-		t.Fatalf("force: %+v %v", res, err)
+	// Force downloads even an unchanged bundle, and all of it: every stored
+	// file, not only what the database lacks.
+	downloads = len(mem.downloads)
+	stored := 0
+	for _, f := range p2.Files {
+		if f.Blob != nil {
+			stored++
+		}
+	}
+	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, Force: true}); err != nil || res.Outcome != fastvuln.SyncInstalled ||
+		len(mem.downloads) != downloads+stored || res.Files != stored || res.Reused != 0 {
+		t.Fatalf("force: %+v %v, %d blobs opened, want %d", res, err, len(mem.downloads)-downloads, stored)
 	}
 }
 

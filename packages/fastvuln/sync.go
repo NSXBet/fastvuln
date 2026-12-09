@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
@@ -56,7 +57,7 @@ const (
 	SyncSkipped   SyncOutcome = "skipped"   // synced less than MinInterval ago: no network
 	SyncUnchanged SyncOutcome = "unchanged" // the stream's pointer did not change
 	SyncVerified  SyncOutcome = "verified"  // same bundle, confirmed current more recently
-	SyncInstalled SyncOutcome = "installed" // a new bundle was downloaded and installed
+	SyncInstalled SyncOutcome = "installed" // a new bundle was installed: its files that changed were downloaded
 )
 
 // SyncOptions configures Sync.
@@ -73,8 +74,8 @@ type SyncOptions struct {
 	// DefaultMinInterval, negative always reaches the network. It is what
 	// keeps a Sync on every install from polling the registry.
 	MinInterval time.Duration
-	// Force ignores MinInterval and downloads the bundle even when it is
-	// unchanged.
+	// Force ignores MinInterval and downloads the whole bundle, even when it
+	// is unchanged and even the files the local database already holds.
 	Force bool
 }
 
@@ -82,13 +83,21 @@ type SyncOptions struct {
 type SyncResult struct {
 	Outcome SyncOutcome
 	State   *localdb.State
-	// Bytes is the size of the bundle downloaded, zero when none was.
+	// Bytes is what the sync downloaded of the bundle: the stored
+	// (compressed) size of the files it fetched, zero when it fetched none.
+	// After SyncFromOSV it is the size of the bundle built.
 	Bytes int64
+	// Files and Reused split the files of an installed bundle: Files were
+	// downloaded, Reused were taken from the database it replaced because
+	// they had not changed. After a delta tick only the manifest and each
+	// changed shard's delta layer are downloaded.
+	Files, Reused int
 }
 
 // Sync brings the local database up to date with a bundle stream: one
 // conditional read of the stream's pointer, and a download only when it
-// names a different bundle. On error the database is left as it was, except
+// names a different bundle, and then only of the files the local database
+// does not hold yet. On error the database is left as it was, except
 // that its state records the failure (State.FailedAt, State.LastError) so
 // the next Sync backs off (ErrSyncBackoff); the returned error wraps the
 // cause (stream.ErrNoPointer, an oci.StatusError, …).
@@ -177,18 +186,29 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		return nil, failed(fmt.Errorf("%w (stream %s, installed %s)", ErrRollback,
 			p.BuiltAt.Format(time.RFC3339), cur.BuiltAt.Format(time.RFC3339)))
 	}
-	b, err := st.Fetch(ctx, p)
+	// The pointer is checked before anything is downloaded, the manifest
+	// against the pointer, and every file against the manifest.
+	r, err := st.Reader(p)
+	if err != nil {
+		return nil, failed(err)
+	}
+	manifest, err := r.Manifest(ctx)
 	if err != nil {
 		return nil, failed(err)
 	}
 	next := localdb.State{Origin: origin, PointerVersion: newVersion, VerifiedAt: p.VerifiedAt, CheckedAt: now}
-	if err := db.local.Install(b, next, p.Sha256); err != nil {
+	rep, err := db.local.InstallFiles(localdb.Files{
+		Manifest: manifest,
+		Fetch:    func(path string, w io.Writer) error { return r.File(ctx, path, w) },
+		NoReuse:  opts.Force,
+	}, next)
+	if err != nil {
 		// A bundle this build cannot install (or a full disk) would be
 		// downloaded again on every Sync: back off as for a download error.
 		return nil, failed(err)
 	}
 	installed, err := db.local.State()
-	return &SyncResult{Outcome: SyncInstalled, State: installed, Bytes: int64(len(b))}, err
+	return &SyncResult{Outcome: SyncInstalled, State: installed, Bytes: r.Bytes(), Files: r.Blobs(), Reused: rep.Reused}, err
 }
 
 // RefreshOptions configures Refresh.
