@@ -3,21 +3,59 @@ import { icon } from "./icons.ts";
 // trust is checked), the ways in, what the answers guarantee, and the
 // security rules in the one dark band.
 
-const terminal = `<figure class="term" aria-label="A real fastvuln session">
-  <figcaption class="term__cap"><span>terminal</span><span>OSV data, 2026-12-08</span></figcaption>
-<pre><span class="p">$ </span><span class="c">fastvuln sync --from-osv --ecosystems npm,PyPI,Go</span>
-<span class="dim">osv: installed, shards Go,PyPI,npm, verified 0s ago</span>
-<span class="p">$ </span><span class="c typed" data-type>fastvuln check npm flatmap-stream 0.1.1</span>
-npm flatmap-stream@0.1.1: <span class="bad">vulnerable</span>
-  <span class="bad">malware</span> unknown MAL-2025-20690
-  vuln <span class="warn">critical</span> GHSA-mh6f-8j2x-4483
-  vuln <span class="warn">critical</span> GHSA-9x64-5r7x-2q53
-<span class="p">$ </span><span class="c">echo $?</span>
-<span class="bad">1</span>
-<span class="p">$ </span><span class="c">fastvuln check npm lodash 4.18.1 &amp;&amp; echo clean</span>
-npm lodash@4.18.1: <span class="ok">not vulnerable</span>
-clean</pre>
-</figure>`;
+// The hero: the setup for each package manager, then what a refused install
+// prints. The advisories are real OSV records, the output is each hook's own
+// (pnpm's middle line shortened).
+const P = `<span class="p">$ </span>`;
+const setup: { id: string; label: string; body: string }[] = [
+  {
+    id: "bun",
+    label: "Bun",
+    body: `${P}<span class="c">bun add -d fastvuln-bun-scanner</span>
+<span class="dim"># bunfig.toml
+[install.security]
+scanner = "fastvuln-bun-scanner"</span>
+${P}<span class="c typed" data-type>bun add ua-parser-js@0.7.29</span>
+  <span class="bad">FATAL</span>: ua-parser-js
+    via app › ua-parser-js
+    Vulnerability (<span class="warn">high</span>) in ua-parser-js@0.7.29: GHSA-pjwm-rvh2-c87w
+<span class="bad">Installation aborted due to fatal security advisories</span>`,
+  },
+  {
+    id: "pnpm",
+    label: "pnpm",
+    body: `${P}<span class="c">fastvuln hook install pnpm</span>
+<span class="dim"># once per machine: a global pnpmfile</span>
+${P}<span class="c">pnpm add event-stream@3.3.6</span>
+<span class="bad">ERR_PNPM_PNPMFILE_FAIL</span>
+  <span class="dim">╰─▶ … Error during pnpmfile execution …</span>
+  fastvuln blocked the install:
+    <span class="warn">critical</span> vulnerability in event-stream@3.3.6: GHSA-mh6f-8j2x-4483`,
+  },
+  {
+    id: "python",
+    label: "Python",
+    body: `${P}<span class="c">fastvuln hook install poetry</span>
+${P}<span class="c">alias pip="fastvuln pip" uv="fastvuln uv"</span>
+${P}<span class="c">uv add num2words==0.5.15</span>
+fastvuln blocked the install:
+  <span class="bad">malicious package</span> in num2words@0.5.15: GHSA-jxr6-qrxx-2ph2
+<span class="dim"># pyproject.toml and uv.lock are put back</span>`,
+  },
+];
+
+const terminal = `<div class="tabs tabs--hero" data-tabs>
+  <div class="tabs__list" role="tablist" aria-label="Set up">
+    ${setup.map((t, i) => `<button class="tabs__tab" role="tab" id="tab-setup-${t.id}" aria-controls="panel-setup-${t.id}" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}">${t.label}</button>`).join("")}
+  </div>
+  ${setup
+    .map(
+      (t, i) => `<div class="tabs__panel" role="tabpanel" id="panel-setup-${t.id}" aria-labelledby="tab-setup-${t.id}"${i === 0 ? "" : " hidden"}>
+    <figure class="term" aria-label="Setting up ${t.label}, then a refused install"><figcaption class="term__cap"><span>terminal</span><span>OSV data, 2026-12-08</span></figcaption><pre>${t.body}</pre></figure>
+  </div>`,
+    )
+    .join("")}
+</div>`;
 
 function node(x: number, y: number, w: number, title: string, sub: string, you = false): string {
   return `<g class="node${you ? " node--you" : ""}"><rect x="${x}" y="${y}" width="${w}" height="58" rx="6"/><text class="t" x="${x + 14}" y="${y + 25}">${title}</text><text class="s" x="${x + 14}" y="${y + 44}">${sub}</text></g>`;
@@ -36,7 +74,7 @@ const map = `<div class="map" data-reveal-map>
   <path class="edge" d="M610 121 H680"/>
   <path class="edge" d="M830 121 H860"/>
   <path class="edge" d="M970 150 V215 M745 215 H1022 M745 215 V262 M887 215 V262 M1022 215 V262"/>
-  ${node(20, 92, 150, "OSV dumps", "osv.dev + change feed")}
+  ${node(20, 92, 150, "OSV", "GHSA, PyPA, OpenSSF")}
   ${node(220, 92, 180, "fastvuln-build", "full daily, delta /10 min")}
   ${node(430, 92, 180, "Stream", "OCI tag or S3 prefix")}
   ${node(680, 92, 150, "fastvuln sync", "/10 min, at install")}
@@ -65,22 +103,6 @@ const tabs: { id: string; label: string; lang: string; code: string; note: strin
     code: `fastvuln scan --strict --sync .
 # 0 clean · 1 vulnerable or malicious · 2 no answer`,
     note: "Fail the job on any non-zero exit. <a href=\"ci.html\">The CI guide</a> has a full workflow.",
-  },
-  {
-    id: "installs",
-    label: "Installs",
-    lang: "sh",
-    code: `# Bun: bunfig.toml
-#   [install.security]
-#   scanner = "fastvuln-bun-scanner"
-
-# pnpm and Poetry
-fastvuln hook install pnpm
-fastvuln hook install poetry
-
-# npm, pip and uv
-alias npm="fastvuln npm" pip="fastvuln pip" uv="fastvuln uv"`,
-    note: "Malware and high or critical vulnerabilities are refused before anything is written, and the database syncs first when it is due. <a href=\"install-hooks.html\">Install hooks</a>.",
   },
   {
     id: "go",
@@ -127,11 +149,11 @@ export const landing = `
 <section class="hero">
   <div class="wrap hero__grid">
     <div>
-      <span class="label">CLI · install hooks · Go SDK</span>
+      <span class="label">Bun · pnpm · Poetry · npm · pip · uv</span>
       <h1>Check the version <span class="signal">before it installs.</span></h1>
-      <p class="hero__lede">fastvuln answers, for an exact package version or a whole lockfile: vulnerable, malicious, or no answer. The database is built from OSV and lives on your disk, so the check needs no network and takes milliseconds.</p>
+      <p class="hero__lede">One setup step per package manager, and every install is checked first. Malware and high or critical vulnerabilities are refused before they install. The check answers from a copy of OSV on your disk that keeps itself fresh, in milliseconds.</p>
       <div class="hero__cta">
-        <a class="btn btn--primary" href="security.html">Read the security guide</a>
+        <a class="btn btn--primary" href="install-hooks.html">Set up install hooks</a>
         <a class="btn btn--ghost" href="quickstart.html">Quick start</a>
       </div>
     </div>
@@ -159,9 +181,9 @@ export const landing = `
 <section class="section" aria-labelledby="ways">
   <div class="wrap ways">
     <div class="section__head reveal">
-      <span class="label">Up in a minute</span>
-      <h2 id="ways">Four ways in, one answer.</h2>
-      <p>The CLI, the Go SDK and the TypeScript client share one report and one exit code, so a gate means the same thing everywhere. The install hooks map the same report onto refusals and warnings, for every package manager.</p>
+      <span class="label">Beyond installs</span>
+      <h2 id="ways">In CI and in your own tools.</h2>
+      <p>The CLI, the Go SDK and the TypeScript client share one report and one exit code, so a gate means the same thing everywhere.</p>
     </div>
     <div class="reveal">${ways}</div>
   </div>

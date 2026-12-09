@@ -28,6 +28,8 @@ local      last reached the stream 3m2s ago (2026-12-08 18:45:54)
 last sync  3m2s ago (2026-12-08 18:45:54) by timer, unchanged, 41.0 ms
 ```
 
+[The states of the local database](diagrams/freshness.html)
+
 ## The max age is 2 hours
 
 `check`, `scan`, the install hooks and the Bun scanner treat a database whose `verified_at` is older than 2 hours as stale: no finding exits `2`, and an install is refused. With the publisher stamping every 10 minutes, 2 hours leaves room for a slow scheduler and a missed run, and no more. `--max-age` (or `FASTVULN_MAX_AGE` for the hooks) changes it.

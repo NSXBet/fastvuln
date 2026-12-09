@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { build, frontMatter, render } from "../build.ts";
@@ -27,6 +27,11 @@ describe("the built site", () => {
         const [file, anchor] = href.split("#");
         const target = file === "" ? name : file!;
         if (target.endsWith(".css") || target.endsWith(".svg")) continue;
+        // Fonts and the diagram pages are files beside the pages.
+        if (target.startsWith("fonts/") || target.startsWith("diagrams/")) {
+          if (!existsSync(join(dist, target))) broken.push(`${name}: ${href}`);
+          continue;
+        }
         const page = pages[target];
         if (!page) broken.push(`${name}: ${href}`);
         else if (anchor && !ids(page).has(anchor)) broken.push(`${name}: ${href} (no #${anchor})`);

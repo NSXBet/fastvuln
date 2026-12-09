@@ -1,0 +1,39 @@
+{
+  "schema_version": 3,
+  "diagram_type": "lifecycle",
+  "meta": {
+    "title": "Local database freshness",
+    "output": "apps/docs-web/diagrams/freshness.html",
+    "quality_profile": "showcase"
+  },
+  "mainPath": ["missing", "fresh", "due"],
+  "states": [
+    { "id": "missing", "type": "start", "label": "Missing", "sublabel": "no database yet", "tag": "refused" },
+    { "id": "fresh", "type": "success", "label": "Fresh", "sublabel": "verified_at under 2h", "tag": "answers" },
+    { "id": "due", "type": "waiting", "label": "Due", "sublabel": "last poll over 10 min", "tag": "sync-after" },
+    { "id": "stale", "type": "failure", "label": "Stale", "sublabel": "installs refused, retry 1/min", "tag": "verified_at over 2h" },
+    { "id": "warn", "type": "neutral", "label": "Stale, allowed", "sublabel": "warns only", "tag": "break-glass" }
+  ],
+  "transitions": [
+    { "id": "missing-fresh", "from": "missing", "to": "fresh", "label": "sync" },
+    { "id": "fresh-due", "from": "fresh", "to": "due", "label": "poll gets old" },
+    { "id": "due-fresh", "from": "due", "to": "fresh", "label": "sync: same or new" },
+    { "id": "fresh-stale", "from": "fresh", "to": "stale", "label": "publisher stops", "variant": "security" },
+    { "id": "due-stale", "from": "due", "to": "stale", "label": "syncs fail past 2h", "variant": "security" },
+    { "id": "stale-fresh", "from": "stale", "to": "fresh", "label": "sync succeeds", "variant": "emphasis" },
+    { "id": "stale-warn", "from": "stale", "to": "warn", "label": "ALLOW_STALE=1", "variant": "dashed" },
+    { "id": "warn-fresh", "from": "warn", "to": "fresh", "label": "sync succeeds" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Two clocks",
+      "items": ["verified_at is the publisher's clock and decides freshness", "Last poll is this machine's clock and decides whether a sync is due"]
+    },
+    {
+      "dot": "rose",
+      "title": "Stale, allowed",
+      "items": ["Installs warn instead of refusing", "Malware and fatal vulnerabilities are still refused"]
+    }
+  ]
+}

@@ -11,7 +11,9 @@ fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package ve
 
 ## The data path
 
-1. **OSV.** The publisher downloads the [OSV](https://osv.dev) dumps for the ecosystems it is configured for, then follows OSV's change feed every 10 minutes.
+[The data path, from OSV to a check](diagrams/data-path.html)
+
+1. **OSV.** The publisher downloads the [OSV](https://osv.dev) dumps for the ecosystems it is configured for, then follows OSV's change feed every 10 minutes. OSV is the only source: it already aggregates the GitHub Advisory Database, PyPA, the Go vulnerability database and the OpenSSF malicious packages list (the `MAL-*` records), among others.
 2. **Build.** Each ecosystem becomes a shard: package names in a finite state transducer, the affected version ranges packed next to it, advisory metadata (ids, aliases, severity, malware or vulnerability) in a table. Withdrawn advisories are skipped.
 3. **Publish.** The bundle is written to the stream (an OCI registry tag or an S3 prefix) as an immutable, content-addressed object, then a small pointer names it with its SHA-256, size and per-shard cursors.
 4. **Sync.** `fastvuln sync` reads the pointer with a conditional request. When it changed, the bundle is downloaded, checked against the pointer, every file checked against the manifest, and installed into a new directory that replaces the old one in a single rename. A check never sees a half-written database.

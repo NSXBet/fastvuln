@@ -175,3 +175,18 @@ setupPalette();
 setupTabs();
 setupCopy();
 setupMotion();
+
+// ---------- diagrams: the frame takes the height of the drawing ----------
+{
+  document.querySelectorAll<HTMLIFrameElement>("iframe[data-diagram]").forEach((frame) => {
+    const fit = () => {
+      const box = frame.contentDocument?.querySelector("svg")?.getBoundingClientRect();
+      if (box?.height) frame.style.height = `${Math.ceil(box.bottom) + 24}px`;
+    };
+    frame.addEventListener("load", () => {
+      fit();
+      setTimeout(fit, 600);
+    });
+    if (frame.contentDocument?.readyState === "complete") fit();
+  });
+}

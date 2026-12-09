@@ -52,6 +52,10 @@ export function render(slug: string, src: string): Doc {
   html = html.replace(/href="([a-z0-9-]+)\.md(#[^"]*)?"/g, (_, p: string, h = "") => `href="${p}.html${h}"`);
   html = html.replace(/<table>/g, '<div class="table-wrap"><table>').replace(/<\/table>/g, "</table></div>");
   html = html.replace(/<blockquote>\n<p><strong>Gap:<\/strong>/g, `<blockquote class="gap">\n<p>${icon("triangle-alert")}<strong>Gap:</strong>`);
+  // A paragraph that is only a link to diagrams/<name>.html becomes the diagram itself, with the link under it.
+  html = html.replace(/<p><a href="(diagrams\/[a-z0-9-]+\.html)">([^<]+)<\/a><\/p>/g, (_, src: string, label: string) =>
+    `<figure class="diagram"><iframe src="${src}?embed=1" title="${label}" loading="lazy" data-diagram></iframe><figcaption>${label} <a href="${src}">${icon("maximize-2")}Open full page</a></figcaption></figure>`,
+  );
   const headings: { id: string; text: string }[] = [];
   html = html.replace(/<(h[23]) id="([^"]+)">([\s\S]*?)<\/\1>/g, (_, tag: string, id: string, inner: string) => {
     if (tag === "h2") headings.push({ id, text: stripTags(inner) });
@@ -122,6 +126,11 @@ export async function build(out = dist): Promise<string[]> {
     write(`${d.slug}.html`, page({ title: d.title, description: d.description, current: `${d.slug}.html`, body: docsBody(d, docs, d.html), index, fonts }));
   }
   writeFileSync(join(out, "favicon.svg"), readFileSync(join(root, "src/favicon.svg")));
+  // The interactive diagrams: standalone pages rendered by Archify (see diagrams/README.md).
+  mkdirSync(join(out, "diagrams"));
+  for (const f of readdirSync(join(root, "diagrams")).filter((f) => f.endsWith(".html"))) {
+    copyFileSync(join(root, "diagrams", f), join(out, "diagrams", f));
+  }
   return written;
 }
 
@@ -130,7 +139,7 @@ if (import.meta.main) {
   console.log(`docs-web: ${pages.length} pages in dist/`);
   if (process.argv.includes("--serve")) {
     let pending: Timer | undefined;
-    for (const dir of ["content", "src"]) {
+    for (const dir of ["content", "src", "diagrams"]) {
       watch(join(root, dir), { recursive: true }, () => {
         clearTimeout(pending);
         pending = setTimeout(() => build().then((p) => console.log(`rebuilt ${p.length} pages`), (e) => console.error(e)), 100);

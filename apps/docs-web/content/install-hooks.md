@@ -18,6 +18,8 @@ A CI gate catches a bad dependency at merge time; an install hook catches it bef
 
 Every hook checks the packages about to be installed before they are downloaded or written, syncs the database first when it is due, and records the check in the [metrics log](freshness.md#metrics).
 
+[What happens on an install](diagrams/install-check.html)
+
 ## The policy
 
 | Finding | Effect |
