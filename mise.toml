@@ -16,6 +16,23 @@ description = "Run everything CI runs: lint, tests, typecheck and build, through
 depends = ["install"]
 run = "bunx turbo run lint test typecheck build"
 
+[tasks.docs-preview]
+description = "Build the docs site under a base path and serve it (DOCS_BASE sets the base, default /fastvuln/; DOCS_PORT the port, default 4321)"
+depends = ["install"]
+dir = "apps/docs-web"
+run = '''
+export DOCS_BASE="${DOCS_BASE:-/fastvuln/}"
+bun --bun vitepress build
+echo "Serving the site at http://localhost:${DOCS_PORT:-4321}${DOCS_BASE}"
+bun --bun vitepress preview --port "${DOCS_PORT:-4321}"
+'''
+
+[tasks.docs-build]
+description = "Build the docs site for GitHub Pages into apps/docs-web/dist (DOCS_BASE sets the base, default /)"
+depends = ["install"]
+dir = "apps/docs-web"
+run = "bun --bun vitepress build"
+
 [tasks.bootstrap]
 description = "Download the Go modules of the SDK and the CLI"
 run = [
