@@ -132,6 +132,57 @@ written once, untimed, then opened). The mmap open is
 what makes one `fastvuln check` process per install cheap: the bundle pages
 stay in the OS page cache, not in each process's heap.
 
+## What a sync downloads (ADR-0016)
+
+`go run ./bench/cmd/syncbytes` publishes a bundle to a stream in memory with
+the real publisher, syncs a fresh local database from it, publishes the next
+bundle and syncs again. It counts the bytes of every blob the sync reads.
+Measured 2026-12-09 on one Linux x86-64 machine, on bundles built that day.
+
+npm + PyPI, 23,747,984 B in 11 files. The delta is a real one
+(`fastvuln-build apply-delta` against OSV: one advisory, one npm package).
+
+| | One tar per bundle (before) | Per file, built-in zstd | Per file, `zstd -19` |
+|---|---:|---:|---:|
+| First sync | 23,757,312 B | 7,897,852 B | 5,139,997 B |
+| Sync after the delta | 23,757,312 B | 1,193 B (2 files; 11 reused) | 1,164 B |
+| Publisher upload for the delta | 23,758,336 B | 1,193 B | 1,164 B |
+| Sync after a delta of 5 packages per shard | | 1,729 B | 1,708 B |
+| Sync after a delta of 50 packages per shard | | 10.3 kB | 9.1 kB |
+| Sync after a delta of 500 packages per shard | | 124.1 kB | 101.8 kB |
+
+npm + PyPI + Go, 24,440,894 B in 16 files (the tar is 24,454,144 B):
+
+| | Per file, built-in zstd | Per file, `zstd -19` |
+|---|---:|---:|
+| First sync | 8,193,624 B | 5,397,795 B |
+| Sync after a delta of 5 packages per shard | 3,454 B (4 files; 15 reused) | 3,359 B |
+| Sync from the npm + PyPI delta chain above to this full build | 4,404,872 B (10 files; 7 reused) | |
+
+The last row is what a daily full build costs a machine: PyPI had not changed
+since the chain's base, the build is deterministic, and its files were reused.
+The first sync took 64 ms and the sync after a delta 12 ms against the stream
+in memory (hashing the reused files included); the network is not in these
+numbers. The pointer is 6.0 kB for 19 files.
+
+Compressing the 11 files of the npm + PyPI bundle, one core:
+
+| Encoder | Stored | Compress | Decompress |
+|---|---:|---:|---:|
+| gzip -6 (Go standard library) | 8,672,062 B | | |
+| gzip -9 (Go standard library) | 8,656,485 B | 871 ms | 80 ms |
+| zstd, `klauspost/compress`, default | 8,650,392 B | | |
+| zstd, `klauspost/compress`, best (built in) | 7,897,824 B | 1,036 ms | 40 ms |
+| zstd 1.6.0 command, `-9` | 7,589,242 B | | |
+| zstd 1.6.0 command, `-15` | 7,488,518 B | | |
+| zstd 1.6.0 command, `-19` | 5,140,793 B | 3,147 ms | 40 ms |
+| zstd 1.6.0 command, `--ultra -22` | 5,140,699 B | | |
+| xz -9 | 4,462,504 B | | |
+
+Most of the gap between the built-in encoder and `zstd -19` is one file,
+`PyPI/ranges.bin` (12,701,419 B): 3,237,509 B against 1,315,694 B. The zstd
+decoder adds 242 kB to the stripped CLI binary (13,938,980 B → 14,180,644 B).
+
 ## fastvuln scan vs osv-scanner --offline (measured)
 
 `mise run compare` runs `fastvuln scan --json` and osv-scanner 2.7.0
@@ -147,7 +198,7 @@ repository's go.mod. Same Linux x86-64 machine, 2026-12-08:
 | advisory ids only one tool reports | 0 | 0 |
 | scan, median of 5 | 10 ms | 16.8 s |
 | database on disk | 24 MB (npm, PyPI, Go) | 263 MB (what the corpus needs) |
-| first download | 31.6 s (built from the OSV dumps; the stream is one ~24 MB bundle) | 22.8 s (download and first scan) |
+| first download | 31.6 s (built from the OSV dumps; a sync from the stream downloads 8.2 MB, see below) | 22.8 s (download and first scan) |
 
 One advisory is listed by id in one report and only as an alias in the
 other; the comparison counts it as the same issue. osv-scanner's scan time

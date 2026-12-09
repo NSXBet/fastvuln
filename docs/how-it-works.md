@@ -73,6 +73,13 @@ Both extract `affected[].ranges[].events[]` (symbolic) **and**
 `affected[].versions[]` (enumerated points) into the per-pkg range blob — so
 all OSV advisories are covered, not just those with enumerated versions.
 
+A stream stores each file of the bundle as its own compressed blob, named by
+its hash, behind a pointer that lists them
+([ADR-0016](adr/0016-incremental-compressed-sync.md)). A delta rewrites only
+`manifest.json` and the `secondary.bin` of the shards it touched, so a publish
+after a delta uploads those, and `fastvuln sync` downloads those and reuses
+the rest from the database it replaces.
+
 ## 5. How a consumer loads a snapshot
 
 `vulndb.Open` is the entry point for a long-running process. It takes a

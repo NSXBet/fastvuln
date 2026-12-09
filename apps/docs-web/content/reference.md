@@ -42,7 +42,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--oci` | sync, check, scan, service | `$FASTVULN_OCI_REPO`, else the public stream | the OCI stream to sync from |
 | `--trigger` | sync, check, scan | `$FASTVULN_TRIGGER`, else `cli` | who runs the command, recorded in the metrics log |
 | `--min-interval` | sync | `1h` | skip the request when the last sync was more recent; `0` always asks |
-| `--force` | sync | off | download even if unchanged |
+| `--force` | sync | off | download every file again, even if unchanged |
 | `--verify` | sync | off | rehash every local file against the manifest, then exit |
 | `--from` | sync | none | build the database on this machine from these sources instead of downloading a bundle; a comma-separated list, and `osv` (the public OSV dumps) is the only source today |
 | `--ecosystems` | sync | `npm,PyPI,Go` | with `--from`: the ecosystems to build |

@@ -15,7 +15,7 @@ icon: cloud-upload
 | Workflow | When | What it does |
 |---|---|---|
 | `build-full` | daily, 03:00 UTC, and on demand | builds every shard from the OSV dumps, catches up with the change feed, compares with the live chain (drift), publishes |
-| `build-delta` | every 10 minutes | fetches the live bundle, applies the OSV changes since its cursor, publishes if anything changed, else renews `verified_at` (at most every 5 minutes) |
+| `build-delta` | every 10 minutes | fetches the live bundle, applies the OSV changes since its cursor, publishes if anything changed (only the files that changed are uploaded), else renews `verified_at` (at most every 5 minutes) |
 
 Both share the `fastvuln-publish` concurrency group, so only one writes at a time.
 
@@ -29,10 +29,12 @@ The workflows pick the first that is configured:
 
 | Stream | Repository variables | Notes |
 |---|---|---|
-| S3 | `FASTVULN_S3_BUCKET`, `FASTVULN_AWS_ROLE_ARN`, optionally `FASTVULN_S3_PREFIX` (`fastvuln/v3`), `AWS_REGION` | the pointer write is conditional (`If-Match`); enable versioning; never expire `bundles/` by age |
+| S3 | `FASTVULN_S3_BUCKET`, `FASTVULN_AWS_ROLE_ARN`, optionally `FASTVULN_S3_PREFIX` (`fastvuln/v3`), `AWS_REGION` | the pointer write is conditional (`If-Match`); enable versioning; never expire `blobs/` by age: a file that has not changed for months is still part of the live bundle |
 | OCI registry | `FASTVULN_OCI_REPO`, e.g. `ghcr.io/your-org/fastvuln-bundle:current` | pushes with `GITHUB_TOKEN` (`packages: write`); a tag write is not conditional, so keep one writer; GHCR creates the package private |
 
 Set `FASTVULN_ECOSYSTEMS` to every ecosystem your consumers install, e.g. `npm,PyPI,Go,Maven,NuGet`. The default is `npm`.
+
+Each file of the bundle is stored compressed with Zstandard. `fastvuln-build publish` has an encoder built in. Set `FASTVULN_ZSTD` to a command line, e.g. `zstd -19`, to compress with the `zstd` program on the runner instead: for npm, PyPI and Go a first sync then downloads 5.4 MB instead of 8.2 MB. `publish` decodes what the command wrote before it stores it.
 
 ## Guards to keep on
 

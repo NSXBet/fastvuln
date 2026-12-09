@@ -1,6 +1,6 @@
 # ADR-0011: OCI registry (GHCR) as the public bundle stream
 
-**Status:** Proposed
+**Status:** Proposed (the single bundle layer is replaced by one layer per file, [ADR-0016](0016-incremental-compressed-sync.md))
 
 Complements [ADR-0010](0010-s3-distribution.md): same pointer, same publish
 rules, a second backend. Revisits the GH Releases half of

@@ -16,8 +16,8 @@ fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package ve
 
 1. **OSV.** The publisher downloads the [OSV](https://osv.dev) dumps for the ecosystems it is configured for, then follows OSV's change feed every 10 minutes. OSV is the only source: it already aggregates the GitHub Advisory Database, PyPA, the Go vulnerability database and the OpenSSF malicious packages list (the `MAL-*` records), among others.
 2. **Build.** Each ecosystem becomes a shard: package names in a finite state transducer, the affected version ranges packed next to it, advisory metadata (ids, aliases, severity, malware or vulnerability) in a table. Withdrawn advisories are skipped.
-3. **Publish.** The bundle is written to the stream (an OCI registry tag or an S3 prefix) as an immutable, content-addressed object, then a small pointer names it with its SHA-256, size and per-shard cursors.
-4. **Sync.** `fastvuln sync` reads the pointer with a conditional request. When it changed, the bundle is downloaded, checked against the pointer, every file checked against the manifest, and installed into a new directory that replaces the old one in a single rename. A check never sees a half-written database.
+3. **Publish.** Each file of the bundle is written to the stream (an OCI registry tag or an S3 prefix) compressed, as an immutable, content-addressed object. A file that did not change since the last publish is not uploaded again. Then a small pointer names every file with its SHA-256 and size, and the per-shard cursors.
+4. **Sync.** `fastvuln sync` reads the pointer with a conditional request. When it changed, only the files the local database does not already hold are downloaded: after one of the publisher's 10-minute updates that is a few kilobytes. Every file, downloaded or kept, is checked against the manifest, and the database is built in a new directory that replaces the old one in a single rename. A check never sees a half-written database.
 5. **Check.** `check` and `scan` map the shards into memory and look each version up: no network, no lock, microseconds per query.
 
 ## What a verdict means
@@ -45,7 +45,9 @@ Measured on the full public catalog for npm, PyPI and Go (about a million versio
 
 | What | Result |
 |---|---|
-| Bundle size | 24.4 MB |
+| Database on disk | 24.4 MB |
+| First sync, download | 8.2 MB |
+| Sync after an update that touches 5 packages per ecosystem, download | 3.5 kB |
 | Open the local database (mmap) | ~0.4 ms, ~8.7 MiB resident |
 | Open into the heap (a service) | ~25 ms, ~31 MiB Go heap |
 | `fastvuln check`, one package | ~2 ms per process, open included (median of 100 runs, p95 2.3 ms; npm and PyPI synced) |

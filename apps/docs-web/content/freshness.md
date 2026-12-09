@@ -57,7 +57,7 @@ The install hooks, the wrappers and the Bun scanner sync in front of their check
 | stale | at most once a minute, so a broken stream does not slow every install |
 | fresh | when the last poll is older than 10 minutes (`--sync-after`) |
 
-The request is conditional: an unchanged bundle costs one small round trip, and a changed one downloads only then. A sync that takes longer than 20 seconds (`--sync-timeout`, `FASTVULN_SYNC_TIMEOUT`) or fails is abandoned, and the check answers from the database already installed, whose freshness then decides. Concurrent installs share one sync through a lock in the database directory; the others wait for it instead of downloading the same bundle.
+The request is conditional: an unchanged bundle costs one small round trip. A changed one downloads only the files that changed: a few kilobytes after one of the publisher's 10-minute updates, and the files of an ecosystem again, compressed, when the publisher rebuilds them (megabytes; the full build runs once a day). A sync that takes longer than 20 seconds (`--sync-timeout`, `FASTVULN_SYNC_TIMEOUT`) or fails is abandoned, and the check answers from the database already installed, whose freshness then decides. Concurrent installs share one sync through a lock in the database directory; the others wait for it instead of downloading the same bundle.
 
 A sync never moves the database backwards: a pointer older than the installed bundle from the same origin is refused, and `verified_at` never goes back.
 
@@ -77,7 +77,7 @@ Every sync and every check appends one line to `events.jsonl` in the database di
 
 | Table | Columns |
 |---|---|
-| syncs | count; skipped, unchanged, verified, installed and failed; megabytes downloaded; p50, p95 and max duration |
+| syncs | count; skipped, unchanged, verified, installed and failed; files downloaded and files reused from the previous database; bytes downloaded; p50, p95 and max duration |
 | checks | count; packages checked; p50 and p95 duration; microseconds per package; how many synced first (and the p95 of that sync); how many syncs failed; exits `0`/`1`/`2`; p95 of the data age |
 | findings | the advisory ids found, by how many checks found them |
 
