@@ -5,7 +5,7 @@ index while fastvuln checks every install against a database built and
 published on the spot. Nothing under test comes from the internet.
 
 ```sh
-make e2e                        # every manager on PATH
+mise run e2e                        # every manager on PATH
 E2E_ONLY=npm,uv bun e2e/run.ts  # some of them
 ```
 

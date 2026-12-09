@@ -36,7 +36,7 @@ tag current → OCI image manifest
   shrink check in the CLI), `Verified`, `Download` and the engine's `Source`.
   `stream/s3` and `stream/oci` implement its `Backend`
   interface, and both pass the same conformance suite
-  (`stream/streamtest`) against fakes in `make test` and
+  (`stream/streamtest`) against fakes in `mise run test` and
   against LocalStack and a real `registry:3` in CI.
 - **Pointer version = manifest digest.** A consumer refresh is one `HEAD` of
   the tag (the registry's `Docker-Content-Digest`); equal digest means "not

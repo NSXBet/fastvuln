@@ -25,10 +25,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
-      - run: make bootstrap
+      - run: mise run bootstrap
 
       - name: Validate the FST engine
-        run: make validate VALIDATE_ECO=${{ matrix.ecosystem }}
+        env:
+          VALIDATE_ECO: ${{ matrix.ecosystem }}
+        run: mise run validate
 
       - name: Append report to job summary
         if: always()

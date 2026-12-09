@@ -1,4 +1,4 @@
-// make compare: fastvuln scan vs osv-scanner --offline on the same lockfiles,
+// mise run compare: fastvuln scan vs osv-scanner --offline on the same lockfiles,
 // both with a database downloaded at the start of the run.
 //
 //   bun bench/compare/run.ts [workdir]

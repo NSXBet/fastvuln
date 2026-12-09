@@ -130,4 +130,4 @@ The hooks, the wrappers and the Bun scanner read the same variables.
 | `FASTVULN_BIN` | the binary that installed the hook | the `fastvuln` the hook runs |
 | `FASTVULN_CACHE_DIR`, `FASTVULN_OCI_REPO` | | where the database lives, and the stream it syncs from |
 
-Every hook was checked end to end against a local registry and index: `make e2e` installs a clean, a low, a high and a malicious package with each manager, against a fresh, a stale and a missing database, with a working and a failing sync.
+Every hook was checked end to end against a local registry and index: `mise run e2e` installs a clean, a low, a high and a malicious package with each manager, against a fresh, a stale and a missing database, with a working and a failing sync.

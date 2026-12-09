@@ -89,7 +89,7 @@ With the `replace` gone, `main` would require an SDK version that must exist
 before CI can pass on the very commit that names it, and `go mod tidy` (which
 ignores `go.work`) would resolve the CLI against the last released SDK, so it
 fails as soon as the CLI uses something the SDK gained since. Keeping the
-`replace` on `main` keeps `make fmt`, `go.work`, CI and local work as they are.
+`replace` on `main` keeps `mise run fmt`, `go.work`, CI and local work as they are.
 
 The cost: a release commit is not an ancestor of `main` nor of the next release
 commit, so GoReleaser cannot find the previous tag by itself. The workflow sets

@@ -63,7 +63,7 @@ jobs:
 
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
 
-      - run: make bootstrap
+      - run: mise run bootstrap
 
       # No actions/cache step here on purpose. `ensureDataset` keeps zips and
       # extracted copies side by side, so the cacheable path is the whole
@@ -96,9 +96,9 @@ jobs:
 
           set +e
           if [ "$TARGET" = "all" ]; then
-            make ram-compare-all
+            mise run ram-compare-all
           else
-            make ram-compare
+            mise run ram-compare
           fi
           rc=$?
           set -e

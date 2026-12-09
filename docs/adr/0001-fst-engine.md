@@ -137,7 +137,7 @@ From `bench/cmd/ramcompare` (216 k vulnerable names, 247 k ranges):
 - One engine, one code path: an FST walk + an interval check, sub-µs, no network,
   no registry. Vellum is immutable, so incremental refresh uses the LSM layering
   in [ADR-0004](0004-lsm-incremental.md).
-- The choice is validated against the real OSV corpus by `make validate`
+- The choice is validated against the real OSV corpus by `mise run validate`
   (exact recall, safe-version exclusion, a differential oracle, no false
   positives, determinism).
 - Other rejected *layout* alternatives (Roaring, Protobuf/FlatBuffers,

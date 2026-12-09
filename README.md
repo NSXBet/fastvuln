@@ -167,11 +167,11 @@ workspaces.
 
 ```sh
 bun install --frozen-lockfile
-make ci
-make e2e
+mise run ci
+mise run e2e
 ```
 
-`make ci` runs lint, tests, typecheck and build. `make e2e` runs every
+`mise run ci` runs lint, tests, typecheck and build. `mise run e2e` runs every
 hook against a local registry, index and database: fresh, stale and
 missing, with a working and a failing sync.
 
@@ -182,10 +182,10 @@ FST that maps a package name to a packed list of vulnerable version ranges.
 Checks are exact for the queried version, and a version published after the
 build is still judged correctly. Why an FST and not a bloom filter is in
 [`docs/adr/0001-fst-engine.md`](docs/adr/0001-fst-engine.md).
-`make validate` checks the engine against the real OSV dump.
+`mise run validate` checks the engine against the real OSV dump.
 
 Memory needed to hold npm's complete vulnerable-range catalog, by
-representation (reproduce with `make ram-compare`):
+representation (reproduce with `mise run ram-compare`):
 
 <!-- BENCH_TABLE_START -->
 | Representation | Entries | HeapAlloc | HeapInuse | Serialized | Bytes/entry | Build (ms) | Notes |

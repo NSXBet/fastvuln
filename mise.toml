@@ -7,4 +7,173 @@ bun = "1.4.5"
 minimum_release_age = "7d"
 
 [tasks.install]
+description = "Install the JavaScript dependencies from the lockfile"
 run = "bun install --frozen-lockfile"
+
+[tasks.ci]
+description = "Run everything CI runs: lint, tests, typecheck and build, through turbo"
+depends = ["install"]
+run = "bunx turbo run lint test typecheck build"
+
+[tasks.bootstrap]
+description = "Download the Go modules of the SDK and the CLI"
+run = [
+  "cd packages/fastvuln && go mod download",
+  "cd apps/cli && go mod download",
+]
+
+[tasks.lint]
+description = "Lint every package, through turbo"
+depends = ["install"]
+run = "bunx turbo run lint"
+
+[tasks.fmt]
+description = "Format the Go code and tidy both Go modules"
+run = [
+  "gofmt -w packages apps",
+  "cd packages/fastvuln && go mod tidy",
+  "cd apps/cli && go mod tidy",
+]
+
+[tasks.test]
+description = "Run the tests of every package, through turbo"
+depends = ["install"]
+run = "bunx turbo run test"
+
+[tasks.test-ts]
+description = "Run tests and typecheck of the TypeScript packages"
+depends = ["install"]
+run = "bunx turbo run test typecheck --filter=fastvuln-client --filter=@nsxbet/fastvuln-bun-scanner --filter=docs-web"
+
+[tasks.e2e]
+description = "Run the real package managers (Bun, pnpm, Poetry, npm, pip, uv) against a local registry, index and database"
+depends = ["install"]
+run = [
+  "bunx tsc --noEmit -p e2e",
+  "bun e2e/run.ts",
+]
+
+[tasks.test-property]
+description = "Run the property tests"
+dir = "packages/fastvuln"
+run = "go test -tags=property -run=Property -count=20 ./..."
+
+[tasks.bench]
+description = "Run the Go benchmarks and write bench/latest.txt"
+dir = "packages/fastvuln"
+run = "go test -bench=. -benchmem -run='^$' -count=10 ./... | tee bench/latest.txt"
+
+[tasks.bench-compare]
+description = "Compare bench/latest.txt with bench/main.txt using benchstat"
+run = '''
+test -f packages/fastvuln/bench/main.txt || { echo "bench/main.txt missing; run 'mise run bench' on main first"; exit 1; }
+go install golang.org/x/perf/cmd/benchstat@latest
+cd packages/fastvuln && benchstat bench/main.txt bench/latest.txt
+'''
+
+[tasks.validate]
+description = "Validate the FST engine against real OSV; writes bench/validation-<eco>.md (VALIDATE_ECO sets the ecosystem, default npm)"
+dir = "packages/fastvuln"
+run = '''
+go run ./bench/cmd/validate \
+  -ecosystem "${VALIDATE_ECO:-npm}" \
+  -markdown "bench/validation-${VALIDATE_ECO:-npm}.md"
+'''
+
+[tasks.ram-compare]
+description = "Compare in-memory representations of the OSV npm shard; downloads the OSV dump on first run (RAMCOMPARE_ECO sets the ecosystem, BENCH_CACHE the cache)"
+dir = "packages/fastvuln"
+run = '''
+go run ./bench/cmd/ramcompare \
+  -mode all \
+  -ecosystem "${RAMCOMPARE_ECO:-npm}" \
+  -out "bench/ramcompare-${RAMCOMPARE_ECO:-npm}.json" \
+  -markdown bench/RAMCOMPARE.md
+echo
+echo "Wrote bench/RAMCOMPARE.md and bench/ramcompare-${RAMCOMPARE_ECO:-npm}.json"
+'''
+
+[tasks.ram-compare-all]
+description = "Run the range-aware FST over every OSV ecosystem, then aggregate; first run downloads 1-2 GB of zips"
+dir = "packages/fastvuln"
+run = '''
+go run ./bench/cmd/ramcompare \
+  -mode fst -ecosystem all \
+  -out bench/ramcompare-all.json \
+  -markdown bench/RAMCOMPARE-ALL.md
+echo
+echo "Wrote bench/RAMCOMPARE-ALL.md and bench/ramcompare-all.json"
+'''
+
+[tasks.ram-compare-subset]
+description = "Run the FST over a subset of shards: npm, Go and PyPI (RAMCOMPARE_SUBSET overrides, for example npm,Go,PyPI,Maven)"
+dir = "packages/fastvuln"
+run = '''
+go run ./bench/cmd/ramcompare \
+  -mode fst -ecosystem "${RAMCOMPARE_SUBSET:-npm,Go,PyPI}" \
+  -out bench/ramcompare-subset.json \
+  -markdown bench/RAMCOMPARE-SUBSET.md
+echo
+echo "Wrote bench/RAMCOMPARE-SUBSET.md and bench/ramcompare-subset.json"
+'''
+
+[tasks.clean]
+description = "Remove tmp and the benchmark output"
+run = "rm -rf tmp packages/fastvuln/bench/latest.txt"
+
+[tasks.lsm-bench]
+description = "Bench secondary LSM structure candidates; writes bench/LSM-SECONDARY.md"
+dir = "packages/fastvuln"
+run = '''
+go run ./bench/cmd/lsmsecondary \
+  -mode all \
+  -out bench/lsm-secondary.json \
+  -markdown bench/LSM-SECONDARY.md
+echo
+echo "Wrote bench/LSM-SECONDARY.md and bench/lsm-secondary.json"
+'''
+
+[tasks.run-embed]
+description = "Run the embedding example on this repo (FASTVULN_FROM_OSV=1 builds the database from OSV)"
+dir = "packages/fastvuln"
+run = "go run ./examples/embed ../.."
+
+[tasks.readme-bench-table]
+description = "Regenerate RAMCOMPARE.md and embed the table into README.md"
+depends = ["ram-compare"]
+run = "bash scripts/embed-bench-table.sh"
+
+[tasks.act-check]
+description = "Fail when act is not installed"
+hide = true
+run = '''
+command -v act >/dev/null 2>&1 || { echo "act not installed; install it from https://github.com/nektos/act"; exit 1; }
+'''
+
+[tasks.act-build]
+description = "Run the build-full workflow locally via act"
+depends = ["act-check"]
+run = "act workflow_dispatch -W .github/workflows/build.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest"
+
+[tasks.act-delta]
+description = "Run the build-delta workflow locally via act"
+depends = ["act-check"]
+run = "act workflow_dispatch -W .github/workflows/delta.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest"
+
+[tasks.act-validate]
+description = "Run the validate-engine workflow locally via act"
+depends = ["act-check"]
+run = "act workflow_dispatch -W .github/workflows/validate.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest"
+
+[tasks.act-ram-compare]
+description = "Run the ram-compare workflow locally via act"
+depends = ["act-check"]
+run = "act workflow_dispatch -W .github/workflows/ram-compare.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest"
+
+[tasks.release-snapshot]
+description = "Build every release archive into dist/ without publishing (GoReleaser)"
+run = "mise x goreleaser@2.20.0 -- goreleaser release --snapshot --clean --skip=publish"
+
+[tasks.compare]
+description = "fastvuln scan vs osv-scanner --offline on packages/fastvuln/bench/compare/corpus (downloads both databases)"
+run = "bun packages/fastvuln/bench/compare/run.ts"

@@ -14,9 +14,9 @@ _Go go1.25.0 on darwin/arm64 · dataset 344643219 bytes uncompressed · generate
 
 ## Reproduce
 ```bash
-make ram-compare                                     # all modes, npm shard
-RAMCOMPARE_ECO=PyPI make ram-compare                 # different shard
-make ram-compare-all                                 # every OSV shard, the engine
+mise run ram-compare                                     # all modes, npm shard
+RAMCOMPARE_ECO=PyPI mise run ram-compare                 # different shard
+mise run ram-compare-all                                 # every OSV shard, the engine
 go run ./bench/cmd/ramcompare -mode fst_ranges -ecosystem npm
 ```
 
