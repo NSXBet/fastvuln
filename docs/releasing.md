@@ -1,6 +1,6 @@
 # Releasing
 
-A release is a `v*` tag. Pushing it builds the binaries, creates the GitHub
+A release is a `v*` tag (plus two Go module tags, see below). Pushing it builds the binaries, creates the GitHub
 release, updates the Homebrew tap and publishes the npm packages.
 
 ## One-time setup (the owner, by hand)
@@ -35,24 +35,91 @@ release, updates the Homebrew tap and publishes the npm packages.
 
 ## Cutting a release
 
-Tag the commit on `main` and push the tag:
+A release is three tags on one commit, the release commit:
+
+| Tag | Used by |
+| --- | --- |
+| `packages/fastvuln/vX.Y.Z` | the Go SDK: `go get github.com/NSXBet/fastvuln/packages/fastvuln@vX.Y.Z` |
+| `apps/cli/vX.Y.Z` | `go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@vX.Y.Z` |
+| `vX.Y.Z` | the release workflow (GoReleaser, Homebrew, npm) |
+
+Go finds a module that lives in a subdirectory by the tag
+`<subdirectory>/vX.Y.Z`, so each Go module needs its own tag. `go install` also
+refuses a module whose `go.mod` has a `replace`, and on `main`
+`apps/cli/go.mod` has one (it builds against the SDK in the repository, see
+ADR-0015). The release commit is therefore a commit **made from `main` and
+kept off it**. It differs from `main` only in `apps/cli/go.mod` (requires
+`packages/fastvuln vX.Y.Z`, no `replace`) and `apps/cli/go.sum` (the hashes of
+that SDK version, computed from the files before the tag exists).
 
 ```sh
-git switch main
-git pull
+git fetch origin
+git switch --detach origin/main      # the script refuses to run on a branch
+bun scripts/release.ts v1.2.3        # edits apps/cli/go.mod and go.sum, prints the rest
+git diff                             # two files, a few lines
+git commit -am "chore(release): v1.2.3"
+git tag packages/fastvuln/v1.2.3
+git tag apps/cli/v1.2.3
 git tag v1.2.3
-git push origin v1.2.3
+git push origin refs/tags/packages/fastvuln/v1.2.3 refs/tags/apps/cli/v1.2.3
+git push origin refs/tags/v1.2.3     # last: this one starts the release workflow
+git switch main
 ```
 
-Use a prerelease tag such as `v1.2.3-rc.1` to try the pipeline: the GitHub
+The script prints the commands from `git commit` on; it does not run them. Do
+not push the commit to a branch and do not merge it. The order matters: the
+workflow builds a commit that requires `packages/fastvuln v1.2.3`, so that tag
+has to be on GitHub before the `v` tag starts the run.
+
+Use a prerelease version such as `v1.2.3-rc.1` to try the pipeline: the GitHub
 release is marked as a prerelease, the cask is not pushed to the tap, and npm
 gets the dist-tag `next` instead of `latest`.
+
+Check the result once the tags are up (the repository has to be public, or
+`GOPRIVATE=github.com/NSXBet/fastvuln` set with git access to it):
+
+```sh
+GOBIN=$(mktemp -d) go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@v1.2.3
+"$GOBIN/fastvuln" version   # fastvuln 1.2.3
+```
+
+### Why the release is not committed on main
+
+With the `replace` gone, `main` would require an SDK version that must exist
+before CI can pass on the very commit that names it, and `go mod tidy` (which
+ignores `go.work`) would resolve the CLI against the last released SDK, so it
+fails as soon as the CLI uses something the SDK gained since. Keeping the
+`replace` on `main` keeps `make fmt`, `go.work`, CI and local work as they are.
+
+The cost: a release commit is not an ancestor of `main` nor of the next release
+commit, so GoReleaser cannot find the previous tag by itself. The workflow sets
+`GORELEASER_CURRENT_TAG` and `GORELEASER_PREVIOUS_TAG`. The release commit
+message starts with `chore(release):`, which the changelog filter drops.
+
+### A tag that is wrong
+
+The Go proxy and the checksum database remember a version for good, so a tag
+that anyone has fetched cannot be moved or reused. If a release is bad, publish
+the next patch version. Before anyone has fetched it, a tag may be deleted from
+GitHub and cut again.
+
+### `go install`, the SDK and a private repository
+
+`go install` and `go get` of the CLI or the SDK work only when Go can read the
+repository. While `NSXBet/fastvuln` is private, users need
+`GOPRIVATE=github.com/NSXBet/fastvuln` and git credentials for it. Once it is
+public nothing is needed: the Go proxy fetches a tag on the first request,
+which can take a minute. A `go install` build has no ldflags, so
+`fastvuln version` reads the module version from the binary and prints the same
+as the release archives.
 
 ## What the workflow does
 
 `.github/workflows/release.yml`, one run at a time (`concurrency`):
 
-1. Checks out the full history and installs Go and Bun with mise.
+1. Checks out the full history and installs Go and Bun with mise. While the
+   repository is private it lets Go read the SDK tag from GitHub; it always
+   names the current and previous tag for GoReleaser.
 2. Runs GoReleaser (pinned in the workflow): builds `fastvuln` for
    linux/darwin/windows on amd64/arm64 and `fastvuln-build` for linux,
    archives them, writes `checksums.txt`, publishes the GitHub release, and

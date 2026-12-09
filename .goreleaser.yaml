@@ -56,7 +56,7 @@ snapshot:
 changelog:
   sort: asc
   filters:
-    exclude: ["^docs:", "^test:", "^chore:"]
+    exclude: ["^docs:", "^test:", "^chore:", "^chore\\(release\\):"]
 
 # Not a draft: the Homebrew cask and the npm packages are built from these
 # assets, and a draft's download URLs answer 404 to everyone but the

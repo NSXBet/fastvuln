@@ -6,6 +6,7 @@
     "packages/client",
     "packages/bun-scanner",
     "packages/cli-npm",
+    "scripts",
     "apps/docs-web"
   ],
   "packageManager": "bun@1.4.5",

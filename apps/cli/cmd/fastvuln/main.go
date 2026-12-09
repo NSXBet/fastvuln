@@ -13,10 +13,17 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"runtime/debug"
+	"strings"
 )
 
-// version is set at release time (-ldflags "-X main.version=…").
-var version = "dev"
+// defaultVersion is what version holds when no release build set it.
+const defaultVersion = "dev"
+
+// version is set by the release build (-ldflags "-X main.version=…"). A
+// "go install …@vX.Y.Z" passes no ldflags, so currentVersion also reads the
+// module version the Go toolchain stamped into the binary.
+var version = defaultVersion
 
 const usage = `usage: fastvuln <command> [flags]
 
@@ -73,13 +80,39 @@ func main() {
 	case "npm", "pip", "uv":
 		os.Exit(wrap(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "version", "--version":
-		fmt.Println("fastvuln", version)
+		fmt.Println("fastvuln", currentVersion())
 	case "help", "-h", "--help":
 		fmt.Print(usage)
 	default:
 		fmt.Fprintf(os.Stderr, "fastvuln: unknown command %q\n\n%s", os.Args[1], usage)
 		os.Exit(2)
 	}
+}
+
+// currentVersion is the version of this binary: the ldflags value of a
+// release archive, else the module version of a "go install" build.
+func currentVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return resolveVersion(version, nil)
+	}
+	return resolveVersion(version, info)
+}
+
+// resolveVersion prefers the ldflags value. Only when that is still the
+// default does it use the module version recorded in the build info, without
+// the leading "v" so that a release archive and a "go install" of the same tag
+// print the same thing (GoReleaser's .Version has no "v" either). A build from
+// a checkout records "(devel)", which says nothing, so it stays "dev".
+func resolveVersion(ldflags string, info *debug.BuildInfo) string {
+	if ldflags != defaultVersion || info == nil {
+		return ldflags
+	}
+	mod := info.Main.Version
+	if mod == "" || mod == "(devel)" {
+		return ldflags
+	}
+	return strings.TrimPrefix(mod, "v")
 }
 
 // ociFlags select a bundle stream on an OCI registry.

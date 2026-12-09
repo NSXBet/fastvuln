@@ -1,0 +1,9 @@
+{
+  "name": "fastvuln-scripts",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  }
+}

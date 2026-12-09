@@ -54,6 +54,8 @@ require (
 	www.velocidex.com/golang/go-ntfs v0.2.0 // indirect
 )
 
-// Until the first tag of packages/fastvuln, the CLI builds against the SDK
-// in this repository (go.work does the same for local work).
+// Day-to-day, the CLI builds against the SDK in this repository (go.work does
+// the same). `go install pkg@version` refuses a replace, so the release commit
+// (scripts/release.ts, docs/releasing.md) drops this line and pins a real SDK
+// version; that commit is tagged but never merged into main.
 replace github.com/NSXBet/fastvuln/packages/fastvuln => ../../packages/fastvuln
