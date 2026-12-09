@@ -43,6 +43,8 @@ const (
 	// cleanupGrace keeps a replaced data directory this long, so a process
 	// that read CURRENT just before the swap can still open it.
 	cleanupGrace = 10 * time.Minute
+	// Verify tolerates small clock differences without trusting future freshness.
+	clockSkew = 2 * time.Minute
 )
 
 // ErrMissing means the stream has no local database yet.
@@ -84,7 +86,7 @@ const (
 )
 
 // Freshness reports whether the database is within maxAge of its VerifiedAt,
-// and its age. A zero VerifiedAt is infinitely old.
+// and its age. A missing or future VerifiedAt is not fresh.
 func (s *State) Freshness(now time.Time, maxAge time.Duration) (Freshness, time.Duration) {
 	if s == nil {
 		return Missing, 0
@@ -94,7 +96,7 @@ func (s *State) Freshness(now time.Time, maxAge time.Duration) (Freshness, time.
 	}
 	age := now.Sub(s.VerifiedAt)
 	if age < 0 {
-		age = 0
+		return Stale, 0
 	}
 	if age > maxAge {
 		return Stale, age
@@ -178,10 +180,13 @@ func readState(dir string) (*State, error) {
 
 // Install makes bundle, a bundle tarball held in memory, the live database.
 // The bundle is verified and fully written before it replaces the old one.
-// st's Source, BuiltAt and Shards are taken from the bundle, and sha is
-// recorded as its BundleSha256; CheckedAt defaults to now.
+// The caller's sha must be hexadecimal. State takes its bundle identity from
+// the on-disk manifest, and CheckedAt defaults to now.
 func (d *DB) Install(bundle []byte, st State, sha string) error {
-	_, err := d.install(st, sha, func(dir string) (*fst.Manifest, InstallReport, error) {
+	if !isHex(sha) {
+		return fmt.Errorf("localdb: bundle sha256 %q is not hex", sha)
+	}
+	_, err := d.install(st, func(dir string) (*fst.Manifest, InstallReport, error) {
 		m, err := fst.WriteBundleDir(bytes.NewReader(bundle), dir)
 		return m, InstallReport{}, err
 	})
@@ -211,8 +216,7 @@ type InstallReport = fst.DirReport
 // before every file matches the manifest and the new directory opens. st is
 // completed as by Install.
 func (d *DB) InstallFiles(f Files, st State) (InstallReport, error) {
-	sum := sha256.Sum256(f.Manifest)
-	return d.install(st, hex.EncodeToString(sum[:]), func(dir string) (*fst.Manifest, InstallReport, error) {
+	return d.install(st, func(dir string) (*fst.Manifest, InstallReport, error) {
 		prev := ""
 		if !f.NoReuse {
 			if cur, err := d.current(); err == nil {
@@ -224,10 +228,7 @@ func (d *DB) InstallFiles(f Files, st State) (InstallReport, error) {
 }
 
 // install swaps in the data directory write builds.
-func (d *DB) install(st State, sha string, write func(dir string) (*fst.Manifest, InstallReport, error)) (InstallReport, error) {
-	if !isHex(sha) {
-		return InstallReport{}, fmt.Errorf("localdb: bundle sha256 %q is not hex", sha)
-	}
+func (d *DB) install(st State, write func(dir string) (*fst.Manifest, InstallReport, error)) (InstallReport, error) {
 	// Owner only: which packages a machine checks, and the database it
 	// trusts, are nobody else's business or to replace.
 	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
@@ -240,6 +241,10 @@ func (d *DB) install(st State, sha string, write func(dir string) (*fst.Manifest
 	defer os.RemoveAll(tmp) // a no-op once renamed
 	data := filepath.Join(tmp, "db")
 	m, rep, err := write(data)
+	if err != nil {
+		return InstallReport{}, err
+	}
+	sha, err := manifestHash(data)
 	if err != nil {
 		return InstallReport{}, err
 	}
@@ -358,13 +363,43 @@ func (s *Snapshot) Engine(ecosystems []string, logger *slog.Logger) (*vulndb.Eng
 	return vulndb.OpenDir(s.dir, vulndb.DirOptions{Ecosystems: ecosystems, Logger: logger})
 }
 
-// Verify checks every file of the live database against its manifest.
+// Verify checks the manifest against the live state and every file against
+// the manifest. This checks disk consistency, not origin authenticity.
 func (d *DB) Verify() error {
-	dir, err := d.current()
+	snapshot, err := d.Snapshot()
 	if err != nil {
 		return err
 	}
-	return fst.VerifyDir(dir)
+	sha, err := manifestHash(snapshot.dir)
+	if err != nil {
+		return err
+	}
+	st := snapshot.State
+	if sha != st.BundleSha256 {
+		return errors.New("localdb: manifest sha256 does not match state")
+	}
+	limit := d.now().Add(clockSkew)
+	for _, field := range []struct {
+		name string
+		at   time.Time
+	}{
+		{"built_at", st.BuiltAt}, {"verified_at", st.VerifiedAt},
+		{"checked_at", st.CheckedAt}, {"failed_at", st.FailedAt},
+	} {
+		if field.at.After(limit) {
+			return fmt.Errorf("localdb: %s is in the future", field.name)
+		}
+	}
+	return fst.VerifyDir(snapshot.dir)
+}
+
+func manifestHash(dir string) (string, error) {
+	body, err := os.ReadFile(filepath.Join(dir, fst.ManifestPath))
+	if err != nil {
+		return "", fmt.Errorf("localdb: %w", err)
+	}
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func writeState(dir string, st *State) error {

@@ -130,9 +130,9 @@ The step also writes a job summary: the counts, the findings by severity with th
 
 ### The database cache
 
-The cache key includes the workflow, runner, CLI version, stream origin and UTC day. The action uses only exact hits from its own ref or the default branch. It skips caching for pull requests targeting any other branch.
+The cache key includes the workflow, runner, CLI version, stream origin and UTC day. GitHub scopes caches by ref, not by workflow. The action uses only exact hits from its own ref or the default branch. It skips caching for pull requests targeting any other branch.
 
-Before a scan or shim setup, fastvuln fetches the pointer and manifest from the origin. It checks for rollback and reuses cached files only if they match that manifest. A failed sync stops the action without producing a verdict, even if the cached copy is still fresh. Set `cache: false` to start with an empty database directory each time.
+Before a scan or shim setup, fastvuln fetches the pointer and manifest from the origin. It checks for rollback and reuses cached files only if they match that manifest. A failed verification or sync discards the local copy and stops the action without producing a verdict, even if the cached copy is still fresh. Set `cache: false` to start with an empty database directory each time.
 
 Do not run the gate under `pull_request_target`. It runs with the secrets and the write token of your repository, and a workflow that then checks out the pull request is running a stranger's code with them. The gate needs no secrets: use `pull_request` with `permissions: contents: read`.
 

@@ -108,7 +108,7 @@ func TestSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := fastvuln.SyncOptions{Store: st}
+	opts := fastvuln.SyncOptions{Store: st, MinInterval: fastvuln.DefaultMinInterval}
 	sync := func() (*fastvuln.SyncResult, error) { return db.Sync(ctx, opts) }
 
 	// Nothing published yet: an error, and no local database.
@@ -207,6 +207,40 @@ func TestSync(t *testing.T) {
 	}
 }
 
+func TestSyncNonpositiveIntervalAlwaysPolls(t *testing.T) {
+	ctx := context.Background()
+	mem := &memStream{}
+	clock := func() time.Time { return s0 }
+	st := &stream.Store{Backend: mem, Now: clock}
+	root := t.TempDir()
+	local, err := localdb.Open(root, fastvuln.DefaultName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: root, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Publish(ctx, fixture.MalwareBundle("known", s0), stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st}); err != nil {
+		t.Fatal(err)
+	}
+	for _, interval := range []time.Duration{0, -time.Second} {
+		if _, err := local.Update(func(s *localdb.State) {
+			s.CheckedAt, s.FailedAt = s0.Add(time.Hour), s0.Add(time.Hour)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		polls := mem.polls
+		res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, MinInterval: interval})
+		if err != nil || res.Outcome != fastvuln.SyncUnchanged || mem.polls != polls+1 {
+			t.Fatalf("interval %s: %+v %v, polls %d -> %d", interval, res, err, polls, mem.polls)
+		}
+	}
+}
+
 func TestSyncRevalidatesCachedState(t *testing.T) {
 	ctx := context.Background()
 	mem := &memStream{}
@@ -231,7 +265,7 @@ func TestSyncRevalidatesCachedState(t *testing.T) {
 	// Local hashes pass verification, but the restored state makes a false
 	// claim about what the origin confirmed.
 	if _, err := local.Update(func(s *localdb.State) {
-		s.VerifiedAt = s0.Add(24 * time.Hour)
+		s.VerifiedAt = s0.Add(time.Minute)
 	}); err != nil {
 		t.Fatal(err)
 	}

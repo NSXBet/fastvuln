@@ -23,7 +23,7 @@ func runSync(args []string) {
 	from := fs.String("from", "", "build the database on this machine from these sources instead of downloading a bundle (comma-separated; known: osv)")
 	ecosystems := fs.String("ecosystems", "npm,PyPI,Go", "with --from: ecosystems to build")
 	baseURL := fs.String("base-url", "", "with --from osv: OSV base URL (empty = public)")
-	verify := fs.Bool("verify", false, "check every file of the local database against its manifest, then exit")
+	verify := fs.Bool("verify", false, "check local database state, the manifest and all files, then exit")
 	jsonOut := fs.Bool("json", false, "print the database state as JSON on stdout")
 	trigger := addTriggerFlag(fs)
 	of := addOCIFlags(fs)
@@ -54,9 +54,6 @@ func runSync(args []string) {
 		res, err = db.SyncFromOSV(ctx, fastvuln.OSVOptions{Ecosystems: strings.Split(*ecosystems, ","), BaseURL: *baseURL})
 	} else {
 		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force, Revalidate: *revalidate}
-		if *minInterval == 0 {
-			opts.MinInterval = -1 // the flag's 0 means "always ask"; the SDK's zero means the default
-		}
 		if opts.Store, err = of.store(); err != nil {
 			fail("%v", err)
 		}

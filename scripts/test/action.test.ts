@@ -23,9 +23,13 @@ echo "$*" >> "$FAKE_LOG"
 case "$1" in
   version) echo "fastvuln 1.2.3" ;;
   sync)
-    [ -z "\${FAKE_SYNC_FAIL:-}" ] || exit 1
-    mkdir -p "$FASTVULN_CACHE_DIR"
-    echo ok > "$FASTVULN_CACHE_DIR/manifest" ;;
+    if [ "\${2:-}" = --verify ]; then
+      [ -z "\${FAKE_VERIFY_FAIL:-}" ] || exit 1
+    else
+      [ -z "\${FAKE_SYNC_FAIL:-}" ] || exit 1
+      mkdir -p "$FASTVULN_CACHE_DIR"
+      printf '{"outcome":"%s"}\\n' "\${FAKE_SYNC_OUTCOME:-installed}"
+    fi ;;
   scan) [ -z "\${FAKE_REPORT:-}" ] || cat "$FAKE_REPORT"; exit "\${FAKE_EXIT:-0}" ;;
   shims) mkdir -p "$4" ;;
 esac
@@ -231,14 +235,15 @@ describe("prepare-db.sh", () => {
   test("syncs from the origin, always asking, and shares the directory with later steps", () => {
     const r = run("prepare-db.sh", { CACHE_DIR: join(work, "db1") }, bin);
     expect(r.code, r.stderr).toBe(0);
-    expect(r.files.log).toBe("sync --revalidate --trigger ci\n");
+    expect(r.files.log).toBe("sync --revalidate --json --trigger ci\n");
     expect(outputs(r).synced).toBe("true");
     expect(r.files.env).toBe(`FASTVULN_CACHE_DIR=${join(work, "db1")}\n`);
   });
 
   test("a restored cache must revalidate its pointer and manifest at the origin", () => {
+    mkdirSync(join(work, "db"), { recursive: true });
     const r = run("prepare-db.sh", env(work, { RESTORED: "true" }), bin);
-    expect(r.files.log).toBe("sync --revalidate --trigger ci\n");
+    expect(r.files.log).toBe("sync --verify\nsync --revalidate --json --trigger ci\n");
     expect(outputs(r).synced).toBe("true");
   });
 
@@ -256,19 +261,28 @@ describe("prepare-db.sh", () => {
     mkdirSync(db, { recursive: true });
     symlinkSync(work, join(db, "linked"));
     const r = run("prepare-db.sh", { CACHE_DIR: db, RESTORED: "true" }, bin);
-    expect(r.code).toBe(0);
-    expect(r.stdout).toContain("::warning");
-    expect(existsSync(join(db, "linked"))).toBe(false);
-    expect(outputs(r).synced).toBe("true");
+    expect(r.code).toBe(2);
+    expect(r.stdout).toContain("non-regular or unreadable entries");
+    expect(existsSync(db)).toBe(false);
+    expect(outputs(r).synced).toBe("false");
   });
 
-  test("a failed sync refuses to use the cached database", () => {
-    const r = run("prepare-db.sh", { CACHE_DIR: join(work, "db2"), FAKE_SYNC_FAIL: "1" }, bin);
-    expect(r.code).toBe(1);
-    expect(outputs(r).synced).toBe("false");
-    expect(r.stdout).toContain("::error title=fastvuln::database sync failed");
-    expect(r.files.env).toBe("");
+  test("failed or inconclusive restores are removed and give no verdict", () => {
+    for (const failure of [
+      { FAKE_SYNC_FAIL: "1" }, { FAKE_VERIFY_FAIL: "1" },
+      { FAKE_SYNC_OUTCOME: "skipped" }, { FAKE_SYNC_OUTCOME: "unexpected" },
+    ] as Record<string, string>[]) {
+      const db = mkdtempSync(join(work, "failed-db-"));
+      writeFileSync(join(db, "cached"), "x");
+      const r = run("prepare-db.sh", { CACHE_DIR: db, RESTORED: "true", ...failure }, bin);
+      expect(r.code).toBe(2);
+      expect(outputs(r).synced).toBe("false");
+      expect(r.stdout).toContain("no verdict was produced");
+      expect(r.files.env).toBe("");
+      expect(existsSync(db)).toBe(false);
+    }
   });
+
 });
 
 const FINDINGS = {
@@ -548,7 +562,7 @@ describe.skipIf(!hasGo)("with the real CLI", () => {
     const env = { FASTVULN_CACHE_DIR: join(work, "real-db"), FASTVULN_OCI_REPO: "127.0.0.1:1/none", FASTVULN_NO_EVENTS: "1" };
 
     const sync = run("prepare-db.sh", { CACHE_DIR: env.FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO: env.FASTVULN_OCI_REPO }, binDir);
-    expect(sync.code, sync.stderr).toBe(1);
+    expect(sync.code, sync.stderr).toBe(2);
     expect(outputs(sync).synced).toBe("false");
 
     // A lockfile and no database: exit 2, and a report the summary can read.

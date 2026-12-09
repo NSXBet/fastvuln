@@ -7,23 +7,39 @@
 set -eu
 
 dir=${CACHE_DIR:?}
+fail() {
+  rm -rf "$dir"
+  printf '::error title=fastvuln::%s; no verdict was produced\n' "$1"
+  printf 'synced=false\n' >>"${GITHUB_OUTPUT:?}"
+  exit 2
+}
+
 if [ "${RESTORED:-}" != true ]; then
   # The cache service can return a prefix match even without restore-keys.
   rm -rf "$dir"
 elif ! unusual=$(find "$dir" ! -type f ! -type d -print) || [ -n "$unusual" ]; then
-  printf '::warning title=fastvuln::discarding database cache with non-regular entries\n'
-  rm -rf "$dir"
+  fail "restored database cache has non-regular or unreadable entries"
 fi
 mkdir -p "$dir"
 FASTVULN_CACHE_DIR=$dir
 export FASTVULN_CACHE_DIR
 
+if [ "${RESTORED:-}" = true ]; then
+  fastvuln sync --verify || fail "restored database failed verification"
+fi
+
 # A restored state can claim that the origin's pointer is unchanged. Require
 # the origin manifest and rehash any reused files against it instead.
-if ! fastvuln sync --revalidate --trigger ci; then
-  printf '::error title=fastvuln::database sync failed; no verdict was produced\n'
-  printf 'synced=false\n' >>"${GITHUB_OUTPUT:?}"
-  exit 1
-fi
+result=$(fastvuln sync --revalidate --json --trigger ci) ||
+  fail "database sync failed"
+outcome=$(jq -er '.outcome' <<EOF_JSON
+$result
+EOF_JSON
+) || fail "could not read database sync outcome"
+case $outcome in
+  unchanged | verified | installed) ;;
+  *) fail "database sync did not confirm the origin" ;;
+esac
+
 printf 'FASTVULN_CACHE_DIR=%s\n' "$dir" >>"${GITHUB_ENV:?}"
 printf 'synced=true\n' >>"${GITHUB_OUTPUT:?}"

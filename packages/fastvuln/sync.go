@@ -23,8 +23,7 @@ import (
 // SyncOptions names none.
 const DefaultStream = "ghcr.io/nsxbet/fastvuln-bundle:current"
 
-// DefaultMinInterval is the least time between two Syncs that reach the
-// network, when SyncOptions.MinInterval is zero.
+// DefaultMinInterval is the throttling interval used by the CLI.
 const DefaultMinInterval = time.Hour
 
 // DefaultPollAfter is how old the last poll of the stream may be before
@@ -75,8 +74,8 @@ type SyncOptions struct {
 	// (stream/oci with a token, stream/s3). It overrides Stream.
 	Store *stream.Store
 	// MinInterval skips the network when the last Sync of this database
-	// reached the same stream less than this ago; zero means
-	// DefaultMinInterval, negative always reaches the network. It is what
+	// reached the same stream less than this ago. Zero or negative always
+	// reaches the network. It is what
 	// keeps a Sync on every install from polling the registry.
 	MinInterval time.Duration
 	// Force ignores MinInterval and downloads the whole bundle, even when it
@@ -123,10 +122,6 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		}
 		st = oci.New(be)
 	}
-	minInterval := opts.MinInterval
-	if minInterval == 0 {
-		minInterval = DefaultMinInterval
-	}
 	// One sync at a time per database: a second one (an install while the
 	// background timer syncs) waits, then reads the state the first left
 	// and normally skips the network.
@@ -144,11 +139,14 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		cur = nil
 	}
 	same := cur != nil && cur.Origin == origin
-	if same && !opts.Force && !opts.Revalidate && now.Sub(cur.CheckedAt) < minInterval {
-		return &SyncResult{Outcome: SyncSkipped, State: cur}, nil
-	}
-	if same && !opts.Force && !opts.Revalidate && !cur.FailedAt.IsZero() && now.Sub(cur.FailedAt) < min(minInterval, SyncFailureBackoff) {
-		return nil, fmt.Errorf("%w (%s ago: %s)", ErrSyncBackoff, now.Sub(cur.FailedAt).Round(time.Second), cur.LastError)
+	if same && !opts.Force && !opts.Revalidate && opts.MinInterval > 0 {
+		if elapsed := now.Sub(cur.CheckedAt); elapsed >= 0 && elapsed < opts.MinInterval {
+			return &SyncResult{Outcome: SyncSkipped, State: cur}, nil
+		}
+		if elapsed := now.Sub(cur.FailedAt); !cur.FailedAt.IsZero() &&
+			elapsed >= 0 && elapsed < min(opts.MinInterval, SyncFailureBackoff) {
+			return nil, fmt.Errorf("%w (%s ago: %s)", ErrSyncBackoff, elapsed.Round(time.Second), cur.LastError)
+		}
 	}
 	// A failure is recorded on the live database of this origin, so the next
 	// Sync backs off; a caller canceling is not the origin failing. With no
