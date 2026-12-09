@@ -3,6 +3,7 @@ title: Quick start
 description: Install the CLI, sync the database, check a version and scan a lockfile.
 group: Start
 order: 1
+icon: rocket
 ---
 
 # Quick start

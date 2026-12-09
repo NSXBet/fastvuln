@@ -1,6 +1,7 @@
 /* Hallmark · genre: modern-minimal · theme: Cobalt
  * axes: cool light paper / grotesk-sans display / electric cobalt accent
- * Every colour, font, space, radius and easing on the site comes from here. */
+ * Every colour, font, space, radius and easing of the site comes from here;
+ * style.css maps them onto the variables of the VitePress default theme. */
 :root {
   --color-paper: oklch(98.5% 0.004 250);
   --color-paper-2: oklch(96.4% 0.006 252);
@@ -10,6 +11,7 @@
   --color-rule: oklch(90.5% 0.008 254);
   --color-rule-2: oklch(84% 0.01 255);
   --color-accent: oklch(52% 0.2 256);
+  --color-accent-2: oklch(45% 0.2 256);
   --color-accent-ink: oklch(98.5% 0.004 250);
   --color-accent-soft: oklch(94% 0.035 256);
   --color-focus: oklch(52% 0.2 256);
@@ -28,7 +30,6 @@
   --color-nav: oklch(98.5% 0.004 250 / 0.88);
   --color-shadow-soft: oklch(24% 0.02 258 / 0.05);
   --color-shadow: oklch(24% 0.02 258 / 0.18);
-  color-scheme: light dark;
 
   --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
   --font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
@@ -68,29 +69,29 @@
   --dur-slow: 600ms;
 }
 
-/* Dark: follows the system setting. Paper goes graphite, the graphite band
- * and code cards go one step darker so they still read as a separate band. */
-@media (prefers-color-scheme: dark) {
-  :root {
-    --color-paper: oklch(19% 0.014 260);
-    --color-paper-2: oklch(23% 0.016 260);
-    --color-ink: oklch(93% 0.006 255);
-    --color-ink-2: oklch(84% 0.01 255);
-    --color-muted: oklch(70% 0.014 256);
-    --color-rule: oklch(30% 0.016 260);
-    --color-rule-2: oklch(38% 0.018 260);
-    --color-accent: oklch(72% 0.15 256);
-    --color-accent-ink: oklch(17% 0.02 260);
-    --color-accent-soft: oklch(30% 0.06 256);
-    --color-focus: oklch(72% 0.15 256);
-    --color-graphite: oklch(14.5% 0.012 260);
-    --color-graphite-2: oklch(19% 0.014 260);
-    --color-graphite-rule: oklch(28% 0.016 260);
-    --color-bad-ink: oklch(74% 0.15 25);
-    --color-warn-ink: oklch(80% 0.12 80);
-    --color-overlay: oklch(8% 0.01 260 / 0.6);
-    --color-nav: oklch(19% 0.014 260 / 0.88);
-    --color-shadow-soft: oklch(0% 0 0 / 0.3);
-    --color-shadow: oklch(0% 0 0 / 0.5);
-  }
+/* Dark: the class VitePress sets from the system setting or the switch in the
+ * nav. Paper goes graphite; the graphite band and code cards go one step
+ * darker so they still read as a separate band. */
+.dark {
+  --color-paper: oklch(19% 0.014 260);
+  --color-paper-2: oklch(23% 0.016 260);
+  --color-ink: oklch(93% 0.006 255);
+  --color-ink-2: oklch(84% 0.01 255);
+  --color-muted: oklch(70% 0.014 256);
+  --color-rule: oklch(30% 0.016 260);
+  --color-rule-2: oklch(38% 0.018 260);
+  --color-accent: oklch(72% 0.15 256);
+  --color-accent-2: oklch(80% 0.12 256);
+  --color-accent-ink: oklch(17% 0.02 260);
+  --color-accent-soft: oklch(30% 0.06 256);
+  --color-focus: oklch(72% 0.15 256);
+  --color-graphite: oklch(14.5% 0.012 260);
+  --color-graphite-2: oklch(19% 0.014 260);
+  --color-graphite-rule: oklch(28% 0.016 260);
+  --color-bad-ink: oklch(74% 0.15 25);
+  --color-warn-ink: oklch(80% 0.12 80);
+  --color-overlay: oklch(8% 0.01 260 / 0.6);
+  --color-nav: oklch(19% 0.014 260 / 0.88);
+  --color-shadow-soft: oklch(0% 0 0 / 0.3);
+  --color-shadow: oklch(0% 0 0 / 0.5);
 }

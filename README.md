@@ -148,7 +148,7 @@ TypeScript packages through Bun workspaces.
 | [`packages/client`](packages/client) | `fastvuln-client`, a typed TypeScript client for the CLI |
 | [`packages/bun-scanner`](packages/bun-scanner) | `fastvuln-bun-scanner`, a Bun install security scanner |
 | [`apps/cli`](apps/cli) | Go module: the `fastvuln` CLI |
-| [`apps/docs-web`](apps/docs-web) | the documentation site: landing page, security guide, reference (static, built with Bun) |
+| [`apps/docs-web`](apps/docs-web) | the documentation site: landing page, guides, reference (VitePress, a static build on the Vite+ core) |
 | [`e2e`](e2e) | the end-to-end run: real package managers against a local registry, index and database |
 
 ```sh

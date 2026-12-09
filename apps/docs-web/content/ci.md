@@ -3,6 +3,7 @@ title: CI gate
 description: Fail a pull request on a known vulnerability, a reported malicious package, or a missing answer.
 group: Guides
 order: 2
+icon: workflow
 ---
 
 # CI gate

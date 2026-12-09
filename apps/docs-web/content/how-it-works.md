@@ -3,6 +3,7 @@ title: How it works
 description: From the OSV dumps to a lookup in memory, and what each step guarantees.
 group: Reference
 order: 2
+icon: cog
 ---
 
 # How it works
@@ -11,7 +12,7 @@ fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package ve
 
 ## The data path
 
-[The data path, from OSV to a check](diagrams/data-path.html)
+<Diagram name="data-path" title="The data path, from OSV to a check" />
 
 1. **OSV.** The publisher downloads the [OSV](https://osv.dev) dumps for the ecosystems it is configured for, then follows OSV's change feed every 10 minutes. OSV is the only source: it already aggregates the GitHub Advisory Database, PyPA, the Go vulnerability database and the OpenSSF malicious packages list (the `MAL-*` records), among others.
 2. **Build.** Each ecosystem becomes a shard: package names in a finite state transducer, the affected version ranges packed next to it, advisory metadata (ids, aliases, severity, malware or vulnerability) in a table. Withdrawn advisories are skipped.

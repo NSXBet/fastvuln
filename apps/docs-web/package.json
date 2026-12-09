@@ -3,8 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun run build.ts --serve",
-    "build": "bun run build.ts",
+    "dev": "bun --bun vitepress dev --port 4321",
+    "build": "bun --bun vitepress build",
+    "preview": "bun --bun vitepress preview --port 4321",
+    "lint": "bun --bun vp lint .vitepress test",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
@@ -14,6 +16,9 @@
     "@fontsource/space-grotesk": "5.3.0"
   },
   "devDependencies": {
-    "lucide-static": "1.85.0"
+    "lucide-static": "1.85.0",
+    "vite-plus": "1.8.0",
+    "vitepress": "2.0.0-alpha.21",
+    "vue": "3.5.46"
   }
 }

@@ -3,6 +3,7 @@ title: Install hooks
 description: Check every package before bun, pnpm, Poetry, npm, pip or uv installs it.
 group: Guides
 order: 3
+icon: package-check
 ---
 
 # Install hooks
@@ -18,7 +19,7 @@ A CI gate catches a bad dependency at merge time; an install hook catches it bef
 
 Every hook checks the packages about to be installed before they are downloaded or written, syncs the database first when it is due, and records the check in the [metrics log](freshness.md#metrics).
 
-[What happens on an install](diagrams/install-check.html)
+<Diagram name="install-check" title="What happens on an install" />
 
 ## The policy
 

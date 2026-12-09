@@ -3,6 +3,7 @@ title: Run the publisher
 description: Build the database from OSV and publish it to a registry or bucket only your team can write.
 group: Operate
 order: 2
+icon: cloud-upload
 ---
 
 # Run the publisher
@@ -18,7 +19,9 @@ order: 2
 
 Both share the `fastvuln-publish` concurrency group, so only one writes at a time.
 
-> **Gap:** the workflows run on `self-hosted-amd64` runners and pin actions from the `nsx-actions` mirror organisation. In a fork, point `runs-on` at your runners and the `uses:` lines at the upstream actions, pinned by commit.
+::: warning Gap
+The workflows run on `self-hosted-amd64` runners and pin actions from the `nsx-actions` mirror organisation. In a fork, point `runs-on` at your runners and the `uses:` lines at the upstream actions, pinned by commit.
+:::
 
 ## Where it publishes
 
@@ -58,4 +61,6 @@ After a change of bundle format, dispatch `build-full` right away: `build-delta`
 - The publisher: write on the stream, nothing else. On AWS, a GitHub OIDC role with `s3:GetObject` and `s3:PutObject` on the prefix.
 - Consumers: read only (`s3:GetObject` on the prefix, or anonymous pull on a public package).
 
-> **Gap:** bundles are not signed. A consumer trusts whoever can write the stream, so the write permission is the security boundary.
+::: warning Gap
+Bundles are not signed. A consumer trusts whoever can write the stream, so the write permission is the security boundary.
+:::

@@ -3,6 +3,7 @@ title: Security guide
 description: How to adopt fastvuln so that it protects you, and where it stops.
 group: Guides
 order: 1
+icon: shield-check
 ---
 
 # Security guide
@@ -49,7 +50,9 @@ A failed sync keeps the previous database answering and records the failure in t
 
 A query for an ecosystem the database does not hold is never looked at. It exits `2` (reason `no_database`) with or without `--strict`, and every install hook refuses the install. Make sure the stream you sync carries every ecosystem your lockfiles use: `fastvuln sync` prints the shards it installed.
 
-> **Gap:** the public stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`, npm, PyPI and Go by default in the workflows). Check the shard list before you rely on another ecosystem, or run your own publisher.
+::: warning Gap
+The public stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`, npm, PyPI and Go by default in the workflows). Check the shard list before you rely on another ecosystem, or run your own publisher.
+:::
 
 ## 5. Put a hook in front of every install
 
@@ -67,13 +70,17 @@ The Bun scanner, the pnpm and Poetry hooks and `fastvuln-client` spawn `fastvuln
 
 Files are hashed when a bundle is installed; a check opens them without rehashing, which is what keeps it fast. When the database directory comes back from a CI cache, run `fastvuln sync --verify`: it rehashes every file against the manifest and exits non-zero on a mismatch. The manifest and the freshness state live in the same directory, so this catches corruption, not a writer who replaced both. Restore only caches your own trusted jobs wrote; anything else, sync from the origin with `--min-interval 0`.
 
-> **Gap:** release archives come with `checksums.txt` but no signature and no SLSA provenance yet. Verify the checksum against the release page you trust, or build from source.
+::: warning Gap
+Release archives come with `checksums.txt` but no signature and no SLSA provenance yet. Verify the checksum against the release page you trust, or build from source.
+:::
 
 ## 7. Decide who may publish the database you trust
 
 `fastvuln sync` reads `ghcr.io/nsxbet/fastvuln-bundle:current` unless you point it elsewhere with `--oci` or `FASTVULN_OCI_REPO` (credentials in `FASTVULN_OCI_USERNAME` and `FASTVULN_OCI_PASSWORD`). Every download is checked against the pointer's SHA-256 and size, and every file against the manifest; a bundle that fails is never installed, and the previous one keeps answering. A database from a different origin is replaced, not merged.
 
-> **Gap:** consumers do not verify a signature on the bundle. Integrity comes from the digest in the pointer, so trust reduces to the registry and its write access. If that is not enough, [run your own publisher](publish.md) into a registry only your team can write.
+::: warning Gap
+Consumers do not verify a signature on the bundle. Integrity comes from the digest in the pointer, so trust reduces to the registry and its write access. If that is not enough, [run your own publisher](publish.md) into a registry only your team can write.
+:::
 
 ## 8. Embed without treating unknown as clean
 
@@ -112,4 +119,6 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 - **Severity comes from CVSS v3 or the advisory's own label.** A CVSS v4-only advisory without a label has severity `unknown`, which ranks below every `FASTVULN_FATAL_SEVERITY` threshold: the install hooks warn instead of refusing. The CI gate is not affected; any finding exits `1`.
 - **Withdrawn advisories are skipped**, as OSV intends: they stay in the dumps with their ranges intact.
 
-> **Gap:** until the first tagged release, the Go API is v0 and the npm packages are not published.
+::: warning Gap
+Until the first tagged release, the Go API is v0 and the npm packages are not published.
+:::

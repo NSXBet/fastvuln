@@ -3,13 +3,16 @@ title: Embed it
 description: The Go SDK, the TypeScript client, and a long-running service that refreshes itself.
 group: Guides
 order: 5
+icon: blocks
 ---
 
 # Embed it
 
 The CLI is a thin shell over a Go SDK. A tool that wants the check built in imports the same packages, and gets the same report and the same exit code.
 
-> **Gap:** the Go API is v0 until the first tag. The import path is `github.com/NSXBet/fastvuln/packages/fastvuln`.
+::: warning Gap
+The Go API is v0 until the first tag. The import path is `github.com/NSXBet/fastvuln/packages/fastvuln`.
+:::
 
 ## Go: check a project
 
@@ -99,4 +102,6 @@ if (exitCode(report) !== 0) process.exit(exitCode(report));
 
 `check` and `scan` resolve with the report whatever it says. Deciding is up to the caller: call `exitCode` or `requireDatabase`.
 
-> **Gap:** `fastvuln-client` is not on npm until the first release.
+::: warning Gap
+`fastvuln-client` is not on npm until the first release.
+:::

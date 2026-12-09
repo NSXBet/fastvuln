@@ -1,71 +1,80 @@
+// Checks the built site (dist/, written by `bun run build`; turbo runs the
+// build before this). VitePress already fails the build on a dead link to a
+// page; these cover what it does not: anchors, the sidebar, files beside the
+// pages, and what must never reach a public page.
 import { beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, readdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { build, frontMatter, render } from "../build.ts";
+import { GROUPS, frontMatter, pages as docs } from "../.vitepress/config.ts";
 
-// Its own directory: turbo may run build (into dist/) at the same time.
-const dist = mkdtempSync(join(tmpdir(), "docs-web-"));
+const root = join(import.meta.dir, "..");
+const dist = join(root, "dist");
 const pages: Record<string, string> = {};
 
-beforeAll(async () => {
-  for (const name of await build(dist)) pages[name] = readFileSync(join(dist, name), "utf8");
+beforeAll(() => {
+  if (!existsSync(join(dist, "index.html"))) throw new Error("dist/ is missing: run `bun run build` first");
+  for (const name of readdirSync(dist).filter((f) => f.endsWith(".html") && f !== "404.html")) {
+    pages[name] = readFileSync(join(dist, name), "utf8");
+  }
 });
 
 describe("the built site", () => {
   test("has the landing page and every content page", () => {
-    const content = readdirSync(join(import.meta.dir, "..", "content")).filter((f) => f.endsWith(".md"));
-    expect(Object.keys(pages).sort()).toEqual(["index.html", ...content.map((f) => f.replace(/\.md$/, ".html"))].sort());
+    const content = readdirSync(join(root, "content")).filter((f) => f.endsWith(".md"));
+    expect(Object.keys(pages).sort()).toEqual(content.map((f) => f.replace(/\.md$/, ".html")).sort());
   });
 
   test("every internal link and anchor resolves", () => {
     const ids = (html: string) => new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));
     const broken: string[] = [];
     for (const [name, html] of Object.entries(pages)) {
-      for (const [, href] of html.matchAll(/href="([^"]+)"/g)) {
+      for (const [, href] of html.matchAll(/<a\s[^>]*href="([^"]+)"/g)) {
         if (!href || /^(https?:|mailto:)/.test(href)) continue;
-        const [file, anchor] = href.split("#");
-        const target = file === "" ? name : file!;
-        if (target.endsWith(".css") || target.endsWith(".svg")) continue;
-        // Fonts and the diagram pages are files beside the pages.
-        if (target.startsWith("fonts/") || target.startsWith("diagrams/")) {
+        const [path, anchor] = href.split("#");
+        let target = path === "" ? name : path!.replace(/^\.?\//, "");
+        if (target === "") target = "index.html";
+        if (target.startsWith("diagrams/")) {
           if (!existsSync(join(dist, target))) broken.push(`${name}: ${href}`);
           continue;
         }
+        if (!target.endsWith(".html")) target += ".html";
         const page = pages[target];
         if (!page) broken.push(`${name}: ${href}`);
-        else if (anchor && !ids(page).has(anchor)) broken.push(`${name}: ${href} (no #${anchor})`);
+        else if (anchor && !ids(page).has(decodeURIComponent(anchor))) broken.push(`${name}: ${href} (no #${anchor})`);
       }
     }
     expect(broken).toEqual([]);
   });
 
-  test("the search index points at real pages and sections", () => {
-    const index = /<script type="application\/json" id="search-index">([\s\S]*?)<\/script>/.exec(pages["index.html"]!)?.[1];
-    const items = JSON.parse(index!) as { u: string }[];
-    expect(items.length).toBeGreaterThan(20);
-    for (const { u } of items) {
-      const [file, anchor] = u.split("#");
-      expect(pages[file!]).toBeDefined();
-      if (anchor) expect(pages[file!]).toContain(`id="${anchor}"`);
+  test("the sidebar lists every page, in a known group", () => {
+    const all = docs();
+    expect(all.length).toBe(Object.keys(pages).length - 1);
+    for (const p of all) {
+      expect(GROUPS as readonly string[]).toContain(p.group);
+      expect(pages["quickstart.html"], p.slug).toContain(`href="/${p.slug}.html"`);
     }
   });
 
-  test("a strict CSP, and no inline script that would need it relaxed", () => {
-    for (const [name, html] of Object.entries(pages)) {
-      expect(html, name).toContain(`http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'`);
-      const scripts = [...html.matchAll(/<script([^>]*)>/g)].map((m) => m[1]!);
-      for (const attrs of scripts) expect(attrs, name).toMatch(/src="client\.js"|type="application\/json"/);
-      expect(html, name).not.toMatch(/\sstyle="/);
-      expect(html, name).not.toMatch(/\son[a-z]+="/);
+  test("every diagram a page shows was rendered", () => {
+    for (const f of readdirSync(join(root, "content")).filter((f) => f.endsWith(".md"))) {
+      for (const [, name] of readFileSync(join(root, "content", f), "utf8").matchAll(/<Diagram name="([^"]+)"/g)) {
+        expect(existsSync(join(dist, "diagrams", `${name}.html`)), `${f}: ${name}`).toBe(true);
+      }
     }
   });
 
   test("nothing is loaded from another origin", () => {
-    const css = readFileSync(join(dist, "site.css"), "utf8");
-    expect(css).not.toMatch(/url\((https?:)?\/\//);
+    for (const css of readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".css"))) {
+      expect(readFileSync(join(dist, "assets", css), "utf8"), css).not.toMatch(/url\((["']?)(https?:)?\/\//);
+    }
     for (const [name, html] of Object.entries(pages)) {
-      expect(html, name).not.toMatch(/<(link|script|img)[^>]+(href|src)="(https?:)?\/\//);
+      expect(html, name).not.toMatch(/<(link|script|img|iframe)[^>]+(href|src)="(https?:)?\/\//);
+    }
+  });
+
+  test("every page preloads its fonts", () => {
+    for (const [name, html] of Object.entries(pages)) {
+      expect(html.match(/<link rel="preload"[^>]+as="font"/g)?.length, name).toBe(7);
     }
   });
 
@@ -83,22 +92,12 @@ describe("the built site", () => {
   });
 });
 
-describe("render", () => {
-  test("rewrites .md links, wraps tables, marks gaps, anchors h2", () => {
-    const d = render(
-      "x",
-      "---\ntitle: X\ndescription: d\ngroup: Guides\norder: 1\n---\n# X\n\nSee [ci](ci.md#gate).\n\n## A b\n\n| a |\n|---|\n| 1 |\n\n> **Gap:** not yet.\n",
-    );
-    expect(d.html).toContain('href="ci.html#gate"');
-    expect(d.html).toContain('<div class="table-wrap"><table>');
-    expect(d.html).toContain('<blockquote class="gap">');
-    expect(d.headings).toEqual([{ id: "a-b", text: "A b" }]);
-    expect(d.html).toContain('href="#a-b"');
+describe("front matter", () => {
+  test("is read as key: value lines", () => {
+    expect(frontMatter("---\ntitle: X\norder: 2\n---\n# X\n")).toEqual({ title: "X", order: "2" });
   });
 
-  test("refuses a page without its front matter", () => {
+  test("a page without it is refused", () => {
     expect(() => frontMatter("# no front matter")).toThrow();
-    expect(() => render("x", "---\ntitle: X\n---\n# X\n")).toThrow(/description/);
-    expect(() => render("x", "---\ntitle: X\ndescription: d\ngroup: Nope\norder: 1\n---\n# X\n")).toThrow(/group/);
   });
 });

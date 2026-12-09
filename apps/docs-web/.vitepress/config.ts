@@ -1,0 +1,109 @@
+// The documentation site: VitePress (static site generation) on the Vite+
+// core. Pages are content/*.md; their front matter (group, order) builds the
+// sidebar. `bun run dev` serves it with hot reload, `bun run build` writes
+// dist/.
+import { readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { type DefaultTheme, defineConfig } from "vitepress";
+
+const REPO = "https://github.com/NSXBet/fastvuln";
+const content = join(import.meta.dirname, "..", "content");
+
+export const GROUPS = ["Start", "Guides", "Operate", "Reference"] as const;
+
+const require = createRequire(import.meta.url);
+const icons = join(dirname(require.resolve("lucide-static/package.json")), "icons");
+
+/** The Lucide icon `name` as inline SVG, for a sidebar entry (their text is HTML). */
+function icon(name: string): string {
+  const svg = readFileSync(join(icons, `${name}.svg`), "utf8")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\s*\n\s*/g, " ")
+    .replace(/ class="[^"]*"/, "")
+    .trim();
+  return `<span class="fv-icon fv-icon--nav" aria-hidden="true">${svg}</span>`;
+}
+
+export interface PageMeta {
+  slug: string;
+  title: string;
+  description: string;
+  group: string;
+  order: number;
+  /** A Lucide icon name, shown beside the title in the sidebar. */
+  icon: string;
+}
+
+/** The front matter block of a page: one `key: value` per line. */
+export function frontMatter(src: string): Record<string, string> {
+  const m = /^---\n([\s\S]*?)\n---\n/.exec(src);
+  if (!m) throw new Error("missing front matter");
+  const meta: Record<string, string> = {};
+  for (const line of m[1]!.split("\n")) {
+    const i = line.indexOf(":");
+    if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return meta;
+}
+
+/** Every docs page (all of content/*.md but the home), with the front matter the sidebar needs. */
+export function pages(): PageMeta[] {
+  return readdirSync(content)
+    .filter((f) => f.endsWith(".md") && f !== "index.md")
+    .map((f) => {
+      const slug = f.replace(/\.md$/, "");
+      const meta = frontMatter(readFileSync(join(content, f), "utf8"));
+      for (const k of ["title", "description", "group", "order", "icon"]) {
+        if (!meta[k]) throw new Error(`${f}: front matter needs ${k}`);
+      }
+      if (!GROUPS.includes(meta.group as (typeof GROUPS)[number])) throw new Error(`${f}: unknown group ${meta.group}`);
+      return { slug, title: meta.title!, description: meta.description!, group: meta.group!, order: Number(meta.order), icon: meta.icon! };
+    });
+}
+
+function sidebar(): DefaultTheme.SidebarItem[] {
+  const all = pages();
+  return GROUPS.map((group) => ({
+    text: group,
+    items: all
+      .filter((p) => p.group === group)
+      .sort((a, b) => a.order - b.order)
+      .map((p) => ({ text: `${icon(p.icon)}${p.title}`, link: `/${p.slug}` })),
+  }));
+}
+
+export default defineConfig({
+  srcDir: "content",
+  outDir: "dist",
+  cacheDir: ".vitepress/cache",
+  lang: "en-US",
+  title: "fastvuln",
+  description: "Check exact package versions and lockfiles against OSV, offline, before they install.",
+  head: [
+    ["link", { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
+    ["meta", { name: "referrer", content: "no-referrer" }],
+  ],
+  // Preload the fonts, so a page is not drawn in a fallback first.
+  transformHead({ assets }) {
+    return assets
+      .filter((a) => /(inter|space-grotesk|jetbrains-mono)-latin-\d+-normal[^/]*\.woff2$/.test(a))
+      .map((href) => ["link", { rel: "preload", href, as: "font", type: "font/woff2", crossorigin: "" }]);
+  },
+  themeConfig: {
+    logo: "/favicon.svg",
+    nav: [
+      { text: "Docs", link: "/quickstart", activeMatch: "^/(?!security|reference)[a-z]" },
+      { text: "Security guide", link: "/security" },
+      { text: "Reference", link: "/reference" },
+    ],
+    sidebar: sidebar(),
+    outline: { level: 2, label: "On this page" },
+    search: { provider: "local" },
+    socialLinks: [{ icon: "github", link: REPO }],
+    footer: {
+      message: 'Offline vulnerability and malware checks. Advisory data via <a href="https://osv.dev">OSV</a>; each source keeps its own license.',
+      copyright: "MIT licensed",
+    },
+  },
+});

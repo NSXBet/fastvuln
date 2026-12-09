@@ -3,6 +3,7 @@ title: Keep the database fresh
 description: How old the database may be, how it stays current without anyone running sync, and how to watch it.
 group: Operate
 order: 1
+icon: refresh-cw
 ---
 
 # Keep the database fresh
@@ -28,7 +29,7 @@ local      last reached the stream 3m2s ago (2026-12-08 18:45:54)
 last sync  3m2s ago (2026-12-08 18:45:54) by timer, unchanged, 41.0 ms
 ```
 
-[The states of the local database](diagrams/freshness.html)
+<Diagram name="freshness" title="The states of the local database" />
 
 ## The max age is 2 hours
 

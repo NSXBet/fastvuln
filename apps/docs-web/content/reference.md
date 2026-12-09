@@ -3,6 +3,7 @@ title: Reference
 description: Commands, flags, environment variables, exit codes and the JSON report.
 group: Reference
 order: 1
+icon: square-terminal
 ---
 
 # Reference

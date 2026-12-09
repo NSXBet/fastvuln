@@ -3,6 +3,7 @@ title: Bun scanner
 description: Stop bun install before it writes a malicious or vulnerable package.
 group: Guides
 order: 4
+icon: package
 ---
 
 # Bun scanner
@@ -25,7 +26,9 @@ order: 4
    scanner = "fastvuln-bun-scanner"
    ```
 
-> **Gap:** the package is not on npm until the first release. Until then, use it from a checkout of this repository as a workspace or `file:` dependency.
+::: warning Gap
+The package is not on npm until the first release. Until then, use it from a checkout of this repository as a workspace or `file:` dependency.
+:::
 
 ## What stops an install
 

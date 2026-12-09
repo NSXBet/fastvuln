@@ -37,3 +37,4 @@ node_modules/
 /osv-proxy
 /ramcompare
 /lsmsecondary
+/apps/docs-web/.vitepress/cache/
