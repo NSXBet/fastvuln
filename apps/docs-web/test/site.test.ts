@@ -86,6 +86,10 @@ describe("the built site", () => {
     }
   });
 
+  test("serves the install script of the repository", () => {
+    expect(readFileSync(join(dist, "install.sh"), "utf8")).toBe(readFileSync(join(root, "..", "..", "install.sh"), "utf8"));
+  });
+
   test("no private infrastructure", () => {
     const banned = [/\bvps\b/i, /\.internal\b/i];
     for (const [name, html] of Object.entries(pages)) for (const re of banned) expect(html, name).not.toMatch(re);

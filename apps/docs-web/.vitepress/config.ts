@@ -2,7 +2,7 @@
 // core. Pages are content/*.md; their front matter (group, order) builds the
 // sidebar. `bun run dev` serves it with hot reload, `bun run build` writes
 // dist/.
-import { readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { type DefaultTheme, defineConfig } from "vitepress";
@@ -85,6 +85,11 @@ export default defineConfig({
     ["meta", { name: "referrer", content: "no-referrer" }],
   ],
   // Preload the fonts, so a page is not drawn in a fallback first.
+  // The install script lives at the repository root (its raw GitHub URL is
+  // the one the docs give); the site serves the same file as /install.sh.
+  buildEnd({ outDir }) {
+    copyFileSync(join(import.meta.dirname, "..", "..", "..", "install.sh"), join(outDir, "install.sh"));
+  },
   transformHead({ assets }) {
     return assets
       .filter((a) => /(inter|space-grotesk|jetbrains-mono)-latin-\d+-normal[^/]*\.woff2$/.test(a))
