@@ -5,6 +5,7 @@
 // serves dist/ on http://localhost:4321.
 import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { icon } from "./src/icons.ts";
 import { landing } from "./src/landing.ts";
 import { type NavPage, GROUPS, docsBody, esc, page } from "./src/layout.ts";
 
@@ -50,11 +51,11 @@ export function render(slug: string, src: string): Doc {
   let html = Bun.markdown.html(body, { headings: { ids: true } });
   html = html.replace(/href="([a-z0-9-]+)\.md(#[^"]*)?"/g, (_, p: string, h = "") => `href="${p}.html${h}"`);
   html = html.replace(/<table>/g, '<div class="table-wrap"><table>').replace(/<\/table>/g, "</table></div>");
-  html = html.replace(/<blockquote>\n<p><strong>Gap:<\/strong>/g, '<blockquote class="gap">\n<p><strong>Gap:</strong>');
+  html = html.replace(/<blockquote>\n<p><strong>Gap:<\/strong>/g, `<blockquote class="gap">\n<p>${icon("triangle-alert")}<strong>Gap:</strong>`);
   const headings: { id: string; text: string }[] = [];
   html = html.replace(/<(h[23]) id="([^"]+)">([\s\S]*?)<\/\1>/g, (_, tag: string, id: string, inner: string) => {
     if (tag === "h2") headings.push({ id, text: stripTags(inner) });
-    return `<${tag} id="${id}">${inner}<a class="anchor" href="#${id}" aria-label="Link to this section">#</a></${tag}>`;
+    return `<${tag} id="${id}">${inner}<a class="anchor" href="#${id}" aria-label="Link to this section">${icon("link")}</a></${tag}>`;
   });
   return { slug, title: meta.title!, description: meta.description!, group: meta.group!, order: Number(meta.order), headings, html };
 }

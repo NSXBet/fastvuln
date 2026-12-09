@@ -312,3 +312,11 @@ kbd {
   .map.is-in .node:nth-of-type(5) { transition-delay: 320ms; }
 }
 html:not(.js) .reveal, html:not(.js) .map .node { opacity: 1; transform: none; }
+
+/* ---------- icons (Lucide) ---------- */
+.icon { width: 1em; height: 1em; flex: none; vertical-align: -0.125em; stroke-width: 1.75; }
+.cmdk .icon { width: 1rem; height: 1rem; }
+.prose a.anchor .icon { width: 0.7em; height: 0.7em; vertical-align: 0.05em; }
+.prose blockquote.gap .icon { color: var(--color-warn-ink); margin-right: var(--space-xs); }
+.pager .label .icon { margin: 0 var(--space-2xs); }
+.steps li > .icon { display: block; width: 1.5rem; height: 1.5rem; color: var(--color-accent); margin-bottom: var(--space-sm); }

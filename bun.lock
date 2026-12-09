@@ -17,6 +17,9 @@
         "@fontsource/jetbrains-mono": "5.3.0",
         "@fontsource/space-grotesk": "5.3.0",
       },
+      "devDependencies": {
+        "lucide-static": "1.85.0",
+      },
     },
     "packages/bun-scanner": {
       "name": "fastvuln-bun-scanner",
@@ -100,6 +103,8 @@
     "fastvuln-bun-scanner": ["fastvuln-bun-scanner@workspace:packages/bun-scanner"],
 
     "fastvuln-client": ["fastvuln-client@workspace:packages/client"],
+
+    "lucide-static": ["lucide-static@1.85.0", "", {}, "sha512-xDHdPDFEPWlgdMyA0molkUwcqZQMo5mTO0TTAMa1gymr3VeGs7LMZjwrsIDwP4yUAqYuImaOyN0t1Ek54+HusQ=="],
 
     "turbo": ["turbo@2.11.13", "", { "optionalDependencies": { "@turbo/darwin-64": "2.11.13", "@turbo/darwin-arm64": "2.11.13", "@turbo/linux-64": "2.11.13", "@turbo/linux-arm64": "2.11.13", "@turbo/windows-64": "2.11.13", "@turbo/windows-arm64": "2.11.13" }, "bin": { "turbo": "bin/turbo" } }, "sha512-2EZ8StW6tqaj71HGF60oUOmJrPQHidmZ5dcwv2VORofya9JthVrfZhxbzRMx/QxjPwYi754i2h5RFsZSDzpnaQ=="],
 

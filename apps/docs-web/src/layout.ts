@@ -12,6 +12,8 @@ export interface NavPage {
   headings: { id: string; text: string }[];
 }
 
+import { icon } from "./icons.ts";
+
 export const GROUPS = ["Start", "Guides", "Operate", "Reference"] as const;
 
 // No inline script or style anywhere: the policy allows only this origin.
@@ -44,7 +46,7 @@ function nav(current: string): string {
       ${link("reference.html", "Reference")}
     </ul>
     <div class="nav__end">
-      <button class="cmdk" type="button" data-palette-open aria-haspopup="dialog"><span>Search docs</span><kbd>⌘K</kbd></button>
+      <button class="cmdk" type="button" data-palette-open aria-haspopup="dialog" aria-label="Search docs">${icon("search")}<span>Search docs</span><kbd>⌘K</kbd></button>
       <a class="btn btn--primary btn--sm" href="${REPO}">GitHub</a>
     </div>
   </div>
@@ -122,8 +124,8 @@ export function docsBody(p: NavPage, pages: NavPage[], html: string): string {
   const prev = ordered[i - 1];
   const next = ordered[i + 1];
   const pager = `<nav class="pager" aria-label="Pages">${
-    prev ? `<a href="${prev.slug}.html"><span class="label">Previous</span><span>${esc(prev.title)}</span></a>` : ""
-  }${next ? `<a class="next" href="${next.slug}.html"><span class="label">Next</span><span>${esc(next.title)}</span></a>` : ""}</nav>`;
+    prev ? `<a href="${prev.slug}.html"><span class="label">${icon("arrow-left")}Previous</span><span>${esc(prev.title)}</span></a>` : ""
+  }${next ? `<a class="next" href="${next.slug}.html"><span class="label">Next${icon("arrow-right")}</span><span>${esc(next.title)}</span></a>` : ""}</nav>`;
   return `<div class="wrap docs">
   <nav class="side" aria-label="Docs">${side}</nav>
   <article class="prose">${html}${pager}</article>

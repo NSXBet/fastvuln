@@ -1,3 +1,4 @@
+import { icon } from "./icons.ts";
 // The landing page: a code hero, then the data path as one diagram (where
 // trust is checked), the ways in, what the answers guarantee, and the
 // security rules in the one dark band.
@@ -147,10 +148,10 @@ export const landing = `
     </div>
     ${map}
     <ol class="steps">
-      <li><span class="label">Sync</span><h3>Stay current</h3><p>A conditional request every 10 minutes in the background, and before an install when due. A failed sync keeps the last good database.</p></li>
-      <li><span class="label">Verify</span><h3>Refuse a bad bundle</h3><p>Pointer digest, size and every file hash, before the swap.</p></li>
-      <li><span class="label">Check</span><h3>Answer offline</h3><p>Exact version against every advisory range; aliases grouped, malware kept apart.</p></li>
-      <li><span class="label">Decide</span><h3>Fail closed</h3><p>Stale, missing or partial data is exit 2, not a pass.</p></li>
+      <li>${icon("cloud-download")}<span class="label">Sync</span><h3>Stay current</h3><p>A conditional request every 10 minutes in the background, and before an install when due. A failed sync keeps the last good database.</p></li>
+      <li>${icon("shield-check")}<span class="label">Verify</span><h3>Refuse a bad bundle</h3><p>Pointer digest, size and every file hash, before the swap.</p></li>
+      <li>${icon("search-check")}<span class="label">Check</span><h3>Answer offline</h3><p>Exact version against every advisory range; aliases grouped, malware kept apart.</p></li>
+      <li>${icon("octagon-x")}<span class="label">Decide</span><h3>Fail closed</h3><p>Stale, missing or partial data is exit 2, not a pass.</p></li>
     </ol>
   </div>
 </section>
