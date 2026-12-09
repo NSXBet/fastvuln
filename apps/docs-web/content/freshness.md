@@ -59,7 +59,7 @@ The install hooks, the wrappers and the Bun scanner sync in front of their check
 
 The request is conditional: an unchanged bundle costs one small round trip. A changed one downloads only the files that changed: a few kilobytes after one of the publisher's 10-minute updates, and the files of an ecosystem again, compressed, when the publisher rebuilds them (megabytes; the full build runs once a day). A sync that takes longer than 20 seconds (`--sync-timeout`, `FASTVULN_SYNC_TIMEOUT`) or fails is abandoned, and the check answers from the database already installed, whose freshness then decides. Concurrent installs share one sync through a lock in the database directory; the others wait for it instead of downloading the same bundle.
 
-A sync never moves the database backwards: a pointer older than the installed bundle from the same origin is refused, and `verified_at` never goes back.
+A sync never moves the database backwards: a bundle from the same origin that was built earlier than the installed one, or that moves any ecosystem's cursor back (an older delta of the same build), is refused, and `verified_at` never goes back. `fastvuln sync --force` installs it anyway.
 
 ## Sync in the background
 

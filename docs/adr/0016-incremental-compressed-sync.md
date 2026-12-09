@@ -98,6 +98,19 @@ create-only anyway.
    before this point, and a sync that stops anywhere leaves the old database
    live and no partial directory.
 
+**Rollback guard per shard.** A sync from the origin the database came from
+refuses (`ErrRollback`) a pointer whose `built_at` is older than the
+installed one, as before, and now also a manifest that moves any shard's
+cursor back or drops a shard the installed database has. A delta tick does
+not advance `built_at`, so an older delta of the same full build passed the
+first check; each shard's cursor (the newest OSV `modified` the shard
+reflects) moves with every tick, and a publish already refuses to move it
+back without `--force`, so on an honest stream it never goes back. The
+check runs on the downloaded manifest against the live database's manifest,
+before any other file is reused or downloaded. `sync --force` skips it, as
+it skips the `built_at` check: the way to install an older database on
+purpose. A database from another origin is replaced without either check.
+
 **Reused files are verified, not trusted.** A lookup only checks file sizes
 when it opens the database, so a file damaged on disk would otherwise be
 carried into every later database. The cost is small: a sync after a delta,
@@ -221,6 +234,7 @@ are in [benchmarks](../benchmarks.md#what-a-sync-downloads-adr-0016).
   bundle sha256 is still that of the tar it built.
 - The pure-Go encoder leaves a third of the possible saving unused. The
   5.14 MB figure needs a `zstd` binary on the publisher (`FASTVULN_ZSTD`).
-- The rollback check compares `built_at`, which a delta does not advance. A
-  stream that replays an older delta of the same full build is not detected,
-  as before this ADR.
+- A stream that replays an older delta of the same full build is refused by
+  the per-shard cursor check. A publisher that rolls back on purpose
+  (`publish --force`) is refused by every consumer of the stream until it
+  runs `sync --force`, as for an older full build.

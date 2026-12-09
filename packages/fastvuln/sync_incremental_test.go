@@ -470,3 +470,42 @@ func TestSyncReusesFilesOfAnotherOrigin(t *testing.T) {
 		t.Fatalf("sync over another origin's database: %+v %v, downloaded %v", res, err, f.mem.downloads)
 	}
 }
+
+// A delta tick does not advance built_at, so a stream that serves an older
+// delta of the same full build (a fault, or a replay) passes the built_at
+// guard. The per-shard cursors catch it: the database keeps what it knows,
+// and Force still installs the older bundle on purpose.
+func TestSyncRefusesAnOlderDeltaOfTheSameBuild(t *testing.T) {
+	base := streamtest.Bundle(t, "lodash", s0)
+	d1 := streamtest.Delta(t, base, "left-pad", s0.Add(time.Minute))
+	d2 := streamtest.Delta(t, d1, "is-odd", s0.Add(2*time.Minute))
+	f := newSyncFixture(t)
+	f.publish(base)
+	f.publish(d1)
+	older := slices.Clone(f.mem.pointer)
+	p2 := f.publish(d2)
+	if _, err := f.sync(); err != nil {
+		t.Fatal(err)
+	}
+
+	f.mem.pointer = older
+	f.mem.version++
+	_, err := f.sync()
+	if !errors.Is(err, fastvuln.ErrRollback) || !strings.Contains(err.Error(), "shard npm cursor") {
+		t.Fatalf("an older delta: %v, want ErrRollback naming the shard", err)
+	}
+	if st, err := f.db.State(); err != nil || st.BundleSha256 != p2.Sha256 {
+		t.Fatalf("the installed database changed: %+v %v", st, err)
+	}
+	if got := f.knows("lodash", "left-pad", "is-odd"); !slices.Equal(got, []string{"lodash", "left-pad", "is-odd"}) {
+		t.Fatalf("database flags %v after the refused sync", got)
+	}
+
+	res, err := f.db.Sync(context.Background(), fastvuln.SyncOptions{Store: f.st, Force: true})
+	if err != nil || res.Outcome != fastvuln.SyncInstalled {
+		t.Fatalf("forced: %+v %v", res, err)
+	}
+	if got := f.knows("lodash", "left-pad", "is-odd"); !slices.Equal(got, []string{"lodash", "left-pad"}) {
+		t.Fatalf("database flags %v after the forced sync, want the older delta", got)
+	}
+}

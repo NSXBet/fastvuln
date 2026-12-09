@@ -284,6 +284,21 @@ func (d *DB) install(st State, sha string, write func(dir string) (*fst.Manifest
 	return rep, nil
 }
 
+// Cursors returns the cursors of the live database's manifest: per shard,
+// the newest OSV modified time it reflects. A sync refuses a bundle that
+// would move one back (fastvuln.ErrRollback).
+func (d *DB) Cursors() (map[string]time.Time, error) {
+	dir, err := d.current()
+	if err != nil {
+		return nil, err
+	}
+	m, err := fst.ReadDirManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+	return m.Cursors, nil
+}
+
 // Update rewrites the live database's state (a sync that found the bundle
 // unchanged but its pointer newer).
 func (d *DB) Update(fn func(*State)) (*State, error) {

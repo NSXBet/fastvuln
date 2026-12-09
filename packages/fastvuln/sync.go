@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/osvbuild"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
@@ -38,8 +41,10 @@ const staleDebounce = time.Minute
 const SyncFailureBackoff = 5 * time.Minute
 
 // ErrRollback means the stream names a bundle built before the one
-// installed from it: a registry serving an old pointer, by fault or by an
-// attacker replaying it. The local database is kept; Force installs it.
+// installed from it, or one that moves a shard's cursor back or drops a
+// shard (an older delta of the same build): a registry serving an old
+// pointer, by fault or by an attacker replaying it. The local database is
+// kept; Force installs it.
 var ErrRollback = errors.New("stream names an older bundle than the installed one")
 
 // ErrSyncBackoff means the last Sync of this database failed less than
@@ -196,6 +201,11 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	if err != nil {
 		return nil, failed(err)
 	}
+	if same && !opts.Force {
+		if err := db.refuseOlderCursors(manifest); err != nil {
+			return nil, failed(err)
+		}
+	}
 	next := localdb.State{Origin: origin, PointerVersion: newVersion, VerifiedAt: p.VerifiedAt, CheckedAt: now}
 	rep, err := db.local.InstallFiles(localdb.Files{
 		Manifest: manifest,
@@ -209,6 +219,38 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	}
 	installed, err := db.local.State()
 	return &SyncResult{Outcome: SyncInstalled, State: installed, Bytes: r.Bytes(), Files: r.Blobs(), Reused: rep.Reused}, err
+}
+
+// refuseOlderCursors is the rollback guard built_at cannot be: a delta tick
+// does not advance built_at, so an older delta of the same full build would
+// pass it. Each shard's cursor (the newest OSV modified time the shard
+// reflects) only moves forward on a stream, since a publish refuses to move
+// it back unless forced. A bundle that moves one back, or drops a shard,
+// knows less than the installed database. Like the built_at guard it applies
+// only to the origin the database came from, and Force skips it.
+func (db *DB) refuseOlderCursors(manifestJSON []byte) error {
+	m, err := fst.ParseManifest(manifestJSON)
+	if err != nil {
+		return err
+	}
+	installed, err := db.local.Cursors()
+	if err != nil {
+		// A live database whose manifest cannot be read must stay
+		// replaceable; the built_at guard above still applied.
+		return nil
+	}
+	for _, shard := range slices.Sorted(maps.Keys(installed)) {
+		have := installed[shard]
+		got, ok := m.Cursors[shard]
+		if !ok {
+			return fmt.Errorf("%w: shard %s is installed and missing from the stream's bundle", ErrRollback, shard)
+		}
+		if got.Before(have) {
+			return fmt.Errorf("%w: shard %s cursor %s, installed %s", ErrRollback, shard,
+				got.Format(time.RFC3339Nano), have.Format(time.RFC3339Nano))
+		}
+	}
+	return nil
 }
 
 // RefreshOptions configures Refresh.
