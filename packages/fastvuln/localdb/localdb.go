@@ -117,14 +117,21 @@ func (d *DB) SyncFailure() (SyncFailure, error) {
 }
 
 func (d *DB) WriteSyncFailure(failure SyncFailure) error {
-	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
-		return err
-	}
 	b, err := json.Marshal(failure)
 	if err != nil {
 		return err
 	}
 	return replaceFile(filepath.Join(d.Dir, "sync-failure.json"), b)
+}
+
+// ClearSyncFailure removes the marker after a successful sync. The caller
+// must hold the same lock used to record failures.
+func (d *DB) ClearSyncFailure() error {
+	err := os.Remove(filepath.Join(d.Dir, "sync-failure.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // FeedFailure reads the failure recorded before the first successful install.

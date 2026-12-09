@@ -114,7 +114,6 @@ func (s *localSources) syncFeed(ctx context.Context, opts fastvuln.SyncOptions, 
 		sourceNotice(stderr, fmt.Sprintf("%s: sync failed: %s\n", f.Name, f.Error))
 		// Feed diagnostics can include upstream input. Never store it in events.
 		f.Outcome, f.ErrorCode = "failed", errorCode(err)
-		recordSyncFailure(s.feed, f.ErrorCode)
 	} else {
 		f.Outcome, f.Bytes, f.Files, f.Reused = string(res.Outcome), res.Bytes, res.Files, res.Reused
 		if res.Outcome != fastvuln.SyncSkipped {
@@ -122,14 +121,6 @@ func (s *localSources) syncFeed(ctx context.Context, opts fastvuln.SyncOptions, 
 		}
 	}
 	return f
-}
-
-func recordSyncFailure(db *fastvuln.DB, code events.ErrorCode) {
-	if code == "" || code == events.ErrBackoff {
-		return
-	}
-	slot := localdb.DB{Dir: db.Dir()}
-	_ = slot.WriteSyncFailure(localdb.SyncFailure{At: time.Now().UTC(), Code: string(code)})
 }
 
 func (s *localSources) feedState() (*localdb.State, error) {

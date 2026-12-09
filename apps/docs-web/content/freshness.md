@@ -22,7 +22,8 @@ Freshness is the publisher's clock on purpose: a machine that synced a minute ag
 ```text
 $ fastvuln status
 database   /home/me/.cache/fastvuln/osv
-origin     osv, shards Go,PyPI,npm
+origin     osv-dumps
+shards     Go,PyPI,npm
 max age    2h0m0s
 osv: fresh, age 8m12s, last sync 3m2s ago …, last error none, …
 aikido: fresh, age 3m2s, last sync 3m2s ago …, last error none, …
@@ -52,6 +53,7 @@ A stale, missing or failed Aikido feed warns but does not block on its own. A re
 off. Their JSON `sources` entries include `age_seconds` and `last_sync`
 when known. An error appears as `last_error_code`, never as raw error
 text. The last successful local confirmation is still `checked_at`.
+Status omits custom origins, which may contain private paths or tokens.
 
 ## Sync at install
 
@@ -77,7 +79,8 @@ On Linux this writes a systemd user timer (`fastvuln-sync.timer`), on macOS a la
 
 Manual and scheduled syncs refresh both sources by default. To keep
 Aikido off for scheduled syncs, install the service with
-`FASTVULN_SOURCES=osv`.
+`FASTVULN_SOURCES=osv`. Reinstalling with the variable unset keeps that
+choice. Set `FASTVULN_SOURCES=osv,aikido` to turn the feed back on.
 
 ## Metrics
 

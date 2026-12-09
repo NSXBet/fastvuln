@@ -123,7 +123,7 @@ func aikidoSnapshotError(db *localdb.DB, err error) error {
 
 // SyncAikido installs both Aikido resources as one snapshot. A partial
 // refresh must not commit either resource's validator or freshness.
-func (db *DB) SyncAikido(ctx context.Context, a Aikido, opts SyncOptions) (*SyncResult, error) {
+func (db *DB) SyncAikido(ctx context.Context, a Aikido, opts SyncOptions) (result *SyncResult, syncErr error) {
 	if filepath.Base(db.Dir()) != aikidoSource.Name {
 		return nil, errors.New("open the aikido database before syncing Aikido")
 	}
@@ -132,6 +132,7 @@ func (db *DB) SyncAikido(ctx context.Context, a Aikido, opts SyncOptions) (*Sync
 		return nil, err
 	}
 	defer unlock()
+	defer func() { db.finishSync(result, syncErr) }()
 
 	snap, stateErr := db.local.Snapshot()
 	var st *localdb.State

@@ -19,6 +19,7 @@ import (
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream/streamtest"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
@@ -304,9 +305,9 @@ func TestSyncRefusesATamperedStream(t *testing.T) {
 			live := f.liveDir()
 			tc.tamper(f, f.publish(delta))
 
-			_, err := f.sync()
-			if err == nil || (tc.want != nil && !errors.Is(err, tc.want)) || !strings.Contains(err.Error(), tc.text) {
-				t.Fatalf("err = %v, want %v %q", err, tc.want, tc.text)
+			_, syncErr := f.sync()
+			if syncErr == nil || (tc.want != nil && !errors.Is(syncErr, tc.want)) || !strings.Contains(syncErr.Error(), tc.text) {
+				t.Fatalf("err = %v, want %v %q", syncErr, tc.want, tc.text)
 			}
 			st, err := f.db.State()
 			if err != nil || st.BundleSha256 != p1.Sha256 || !st.FailedAt.Equal(f.now) || f.liveDir() != live {
@@ -318,8 +319,16 @@ func TestSyncRefusesATamperedStream(t *testing.T) {
 			if got := f.knows("lodash", "left-pad"); !slices.Equal(got, []string{"lodash"}) {
 				t.Fatalf("database flags %v, want the base only", got)
 			}
-			// Nothing of the refused bundle stays, inside the database
-			// directory or around it.
+			// The sync may record the timestamp and error class, but no
+			// raw diagnostic or file from the refused bundle may stay.
+			marker := filepath.Join(f.db.Dir(), "sync-failure.json")
+			safe, err := json.Marshal(localdb.SyncFailure{At: f.now.UTC(), Code: string(fastvuln.SyncErrorCode(syncErr))})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := os.ReadFile(marker); err != nil || !bytes.Equal(got, safe) {
+				t.Fatalf("wrong classified failure: %q, %v", got, err)
+			}
 			for _, dir := range []string{f.db.Dir(), filepath.Dir(f.db.Dir())} {
 				entries, err := os.ReadDir(dir)
 				if err != nil {
@@ -328,6 +337,7 @@ func TestSyncRefusesATamperedStream(t *testing.T) {
 				for _, e := range entries {
 					switch name := e.Name(); {
 					case dir == f.db.Dir() && (name == "CURRENT" || name == "sync.lock" || name == filepath.Base(live)):
+					case dir == f.db.Dir() && name == filepath.Base(marker):
 					case dir != f.db.Dir() && name == filepath.Base(f.db.Dir()):
 					default:
 						t.Errorf("left %s in %s", name, dir)
@@ -340,6 +350,9 @@ func TestSyncRefusesATamperedStream(t *testing.T) {
 			p3 := f.publish(streamtest.Delta(t, delta, "is-odd", s0.Add(2*time.Minute)))
 			if _, err := f.sync(); err != nil {
 				t.Fatalf("sync after the stream was repaired: %v", err)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("sync recovery did not clear the failure: %v", err)
 			}
 			if st, err := f.db.State(); err != nil || st.BundleSha256 != p3.Sha256 || !st.FailedAt.IsZero() {
 				t.Fatalf("after the repair: %+v %v", st, err)

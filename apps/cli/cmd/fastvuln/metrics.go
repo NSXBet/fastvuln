@@ -120,7 +120,10 @@ func status(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "database   %s\n", out.Dir)
 	if st != nil {
-		fmt.Fprintf(stdout, "origin     %s, shards %s\n", out.Origin, strings.Join(st.Shards, ","))
+		if out.Origin != "" {
+			fmt.Fprintf(stdout, "origin     %s\n", out.Origin)
+		}
+		fmt.Fprintf(stdout, "shards     %s\n", strings.Join(st.Shards, ","))
 	}
 	fmt.Fprintf(stdout, "max age    %s\n", *maxAge)
 	for _, source := range out.Sources {

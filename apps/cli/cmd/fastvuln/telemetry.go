@@ -6,23 +6,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
-	"net"
 	"os"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
-	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
-	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
-	"github.com/NSXBet/fastvuln/packages/fastvuln/osvfetch"
-	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
-	"github.com/NSXBet/fastvuln/packages/fastvuln/stream/oci"
 )
 
 // processStart is as close to the process's start as Go code gets: package
@@ -213,59 +205,12 @@ func terminalText(s string) string {
 	return quoted[1 : len(quoted)-1]
 }
 
-// errorCode puts err in one of the log's categories, from the errors the
-// SDK and the standard library return.
+// errorCode handles CLI usage errors and shares the SDK's sync classes.
 func errorCode(err error) events.ErrorCode {
-	var (
-		dns    *net.DNSError
-		status *oci.StatusError
-		feed   *datasource.HTTPStatusError
-		netErr net.Error
-		opErr  *net.OpError
-		pathEr *fs.PathError
-	)
-	switch {
-	case err == nil:
-		return ""
-	case errors.Is(err, errUsage):
+	if errors.Is(err, errUsage) {
 		return events.ErrUsage
-	case errors.Is(err, localdb.ErrBusy):
-		return events.ErrLock
-	case errors.Is(err, context.Canceled):
-		return events.ErrCanceled
-	case errors.Is(err, fastvuln.ErrSyncBackoff):
-		return events.ErrBackoff
-	case errors.Is(err, fastvuln.ErrRollback), errors.Is(err, stream.ErrRegression):
-		return events.ErrRollback
-	case errors.Is(err, stream.ErrIntegrity), errors.Is(err, osvfetch.ErrCRCMismatch):
-		return events.ErrChecksum
-	case errors.As(err, &dns):
-		return events.ErrDNS
-	case errors.As(err, &status):
-		return httpErrorCode(status.Code)
-	case errors.As(err, &feed):
-		return httpErrorCode(feed.Code)
-	case errors.Is(err, oci.ErrUnauthorized):
-		return events.ErrHTTP4xx
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
-		return events.ErrTimeout
-	case errors.As(err, &opErr), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET):
-		return events.ErrNetwork
-	case errors.As(err, &pathEr), errors.Is(err, fs.ErrPermission), errors.Is(err, syscall.ENOSPC):
-		return events.ErrDisk
 	}
-	return events.ErrOther
-}
-
-func httpErrorCode(code int) events.ErrorCode {
-	switch code / 100 {
-	case 4:
-		return events.ErrHTTP4xx
-	case 5:
-		return events.ErrHTTP5xx
-	default:
-		return events.ErrOther
-	}
+	return fastvuln.SyncErrorCode(err)
 }
 
 // writeTree prints a line's phases, indented by nesting, for people. It

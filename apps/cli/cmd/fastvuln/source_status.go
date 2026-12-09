@@ -4,8 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
-	"strings"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
@@ -61,7 +59,7 @@ func readSourceStatus(db *fastvuln.DB, name string, st *localdb.State, err error
 	}
 	slot := localdb.DB{Dir: db.Dir()}
 	if last, err := slot.SyncFailure(); err == nil && !last.At.IsZero() &&
-		(row.CheckedAt == nil || last.At.After(*row.CheckedAt)) {
+		(row.CheckedAt == nil || !last.At.Before(*row.CheckedAt)) {
 		failedAt = last.At
 		row.LastErrorCode = safeErrorCode(last.Code)
 	}
@@ -120,20 +118,13 @@ func writeSourceStatus(w io.Writer, row sourceStatus, prefix string, now time.Ti
 	fmt.Fprintln(w)
 }
 
-// The OCI origin normally has no scheme. Strip any URL credentials before
-// printing even if the origin came from an older state file.
+// Status is often shared for diagnosis. Only print fixed public origins:
+// custom registry names and local paths can both carry credentials.
 func statusOrigin(origin string) string {
-	if !strings.ContainsAny(origin, "@?#") {
+	switch origin {
+	case fastvuln.DefaultStream, fastvuln.OSVOrigin:
 		return origin
-	}
-	raw := origin
-	if !strings.Contains(raw, "://") {
-		raw = "//" + raw
-	}
-	u, err := url.Parse(raw)
-	if err != nil {
+	default:
 		return ""
 	}
-	u.User, u.RawQuery, u.Fragment, u.ForceQuery = nil, "", "", false
-	return strings.TrimPrefix(u.String(), "//")
 }

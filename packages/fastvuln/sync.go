@@ -110,7 +110,7 @@ type SyncResult struct {
 // that its state records the failure (State.FailedAt, State.LastError) so
 // the next Sync backs off (ErrSyncBackoff); the returned error wraps the
 // cause (stream.ErrNoPointer, an oci.StatusError, …).
-func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
+func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, syncErr error) {
 	st := opts.Store
 	if st == nil {
 		ref := opts.Stream
@@ -131,6 +131,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		return nil, err
 	}
 	defer unlock()
+	defer func() { db.finishSync(result, syncErr) }()
 	now := db.now().UTC()
 	origin := st.Backend.String()
 	cur, stateErr := db.local.State()
@@ -315,15 +316,15 @@ type OSVOptions struct {
 // without a bundle stream: a full download of each ecosystem (tens of MB
 // for npm) and a build of a few seconds per ecosystem. Its answers are as
 // fresh as the dumps were when it started.
-func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (*SyncResult, error) {
+func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (result *SyncResult, syncErr error) {
 	ecosystems := opts.Ecosystems
 	if len(ecosystems) == 0 {
 		ecosystems = []string{"npm", "PyPI", "Go"}
 	}
 	started := db.now().UTC()
-	bundle, err := osvbuild.Bundle(ctx, opts.BaseURL, ecosystems, db.logger)
-	if err != nil {
-		return nil, err
+	bundle, buildErr := osvbuild.Bundle(ctx, opts.BaseURL, ecosystems, db.logger)
+	if buildErr != nil && ctx.Err() != nil {
+		return nil, buildErr
 	}
 	// The install takes the lock Sync holds: its cleanup removes temporary
 	// directories older than ten minutes, which without the lock could be
@@ -334,6 +335,10 @@ func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (*SyncResult, er
 		return nil, err
 	}
 	defer unlock()
+	defer func() { db.finishSync(result, syncErr) }()
+	if buildErr != nil {
+		return nil, buildErr
+	}
 	cur, stateErr := db.local.State()
 	if err := checkSyncState(cur, stateErr, DefaultName, opts.ReplaceSource); err != nil {
 		return nil, err
