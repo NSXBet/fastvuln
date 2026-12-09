@@ -122,6 +122,7 @@ are from interleaved runs on the same machine.
 | Open, heap (`fst.ReadBundle`) | ~25 ms, RSS ~52 MiB, Go heap 30.7 MiB, first lookup ~13 µs |
 | Open, local DB (`fst.OpenDir`, mmap) | ~0.4 ms, RSS ~8.7 MiB, Go heap ~1.8 MiB, first lookup ~26 µs |
 | `fastvuln sync --from osv` (3 ecosystems, cold) | 17.4 s |
+| `fastvuln check`, one package | ~2 ms per process, open included (median of 100 runs, p95 2.3 ms; npm and PyPI synced) |
 | `fastvuln check --stdin`, 10,000 queries | ~58 ms per process, open included |
 | Lookup vs Check agreement (`bench/cmd/validate`, CHECK 8) | 0 mismatches: npm 1,618,695 · PyPI 1,243,440 · Go 105,012 |
 
