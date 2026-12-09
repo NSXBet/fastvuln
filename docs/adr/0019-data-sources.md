@@ -28,14 +28,18 @@ database already separates stream names under the cache root (ADR-0013).
 - The SDK builds one FST shard per ecosystem with the OSV builder's FST
   primitives and uses the same bundle format and atomic local install.
   Each feed database's `state.json` stores its resource URL hash, validator,
-  body digest, fetch and verification times, record counts and last
-  error. A not-modified response advances verification only if the
-  installed database opens. Otherwise the client refetches unconditionally.
-  An identical body advances both times and updates the validator without
-  rebuilding if the installed database opens. When a response omits a
-  validator, the body digest still avoids redundant builds.
-- Sync refuses to replace a database of another source unless the caller
-  explicitly opts in with `--replace-source` or the SDK equivalent.
+  body digest, build and decoder revision, fetch and verification times,
+  record counts and last error. A revision change requires an unconditional
+  fetch and a rebuild, even for an identical body. A not-modified response
+  advances verification only if the installed database opens and its files
+  match the manifest hashes. Otherwise the client refetches unconditionally.
+  An identical body at the same revision advances both times and updates
+  the validator without rebuilding if the snapshot passes those same
+  checks. When a response omits a validator, the body digest still avoids
+  redundant builds.
+- Sync refuses to replace a database of another source or one whose
+  installed state cannot be read unless the caller explicitly opts in
+  with `--replace-source` or the SDK equivalent.
 - A local feed is limited to 16 MiB of response data and 100,000 records.
   The builder rejects empty feeds and bounds package names, version
   strings, records per package and distinct IDs per package. Empty
@@ -45,7 +49,9 @@ database already separates stream names under the cache root (ADR-0013).
   a factor of two by default. Removing or adding an ecosystem fails this
   comparison. Changing URLs or origins does not reset installed counts.
   For older feeds, the client recovers distinct counts from the installed
-  FST rather than using the previous raw row count.
+  FST rather than using the previous raw row count. If that baseline is
+  unreadable, sync warns and installs a fresh validated feed without
+  comparing it against the corrupt snapshot.
   SDK callers can set a different factor. Rejected updates
   keep the last good database and validator live.
 - ADR-0003 is amended. OSV is the default source, not the only one.
@@ -53,9 +59,11 @@ database already separates stream names under the cache root (ADR-0013).
   marker on every shard. Local feed builds do not set that marker.
   Neither a missing marker nor a mixed bundle is publishable, even with
   force. These markers prevent accidental publication of normal local
-  builds. They are not signed attestations and cannot establish the
-  origin of an edited manifest. Existing streams remain readable;
-  publishing an older unmarked bundle requires a fresh OSV build.
+  builds. They identify the builder path, not the data origin.
+  `build-full --base-url` can mark a custom dump, and editing the
+  manifest can also forge the marker. Sync still reads unmarked bundles
+  and treats legacy bundles that omit the source name as OSV. Publishing
+  an older unmarked bundle requires a fresh OSV build.
 
 ## Alternatives considered
 
