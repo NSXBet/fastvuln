@@ -92,6 +92,10 @@ func appendEvent(b []byte, ev *Event) []byte {
 		}
 		b = append(b, ']')
 	}
+	b = appendInt(b, "dropped_spans", int64(ev.DroppedSpans), true)
+	if ev.Truncated {
+		b = append(b, `,"truncated":true`...)
+	}
 	return append(b, '}')
 }
 

@@ -201,13 +201,19 @@ func (s *Span) UnmarshalJSON(b []byte) error {
 // Every method of a nil *Recorder does nothing, so code can be instrumented
 // unconditionally and a caller that records nothing pays a nil check.
 type Recorder struct {
-	t0    time.Time
-	spans []Span
-	open  int // the innermost open span, -1 for none
+	t0      time.Time
+	spans   []Span
+	open    int // the innermost open span, -1 for none
+	dropped int // spans past MaxSpans
 }
 
 // Ref names a span started by Start; End and Set take it.
 type Ref int
+
+// MaxSpans caps the spans of one line; past it Start records nothing and
+// counts the span in Dropped, so a long command (a session of requests)
+// cannot grow its line without bound.
+const MaxSpans = 64
 
 // NewRecorder returns a recorder whose spans count from t0, room for 32
 // spans made ahead.
@@ -218,6 +224,10 @@ func NewRecorder(t0 time.Time) *Recorder {
 // Start opens a span, a child of the innermost open one.
 func (r *Recorder) Start(name Name) Ref {
 	if r == nil {
+		return -1
+	}
+	if len(r.spans) == MaxSpans {
+		r.dropped++
 		return -1
 	}
 	d := time.Since(r.t0)
@@ -257,6 +267,14 @@ func (r *Recorder) Dur(ref Ref) time.Duration {
 		return 0
 	}
 	return time.Duration(r.spans[ref].DurUs) * time.Microsecond
+}
+
+// Dropped is how many spans Start did not record, past MaxSpans.
+func (r *Recorder) Dropped() int {
+	if r == nil {
+		return 0
+	}
+	return r.dropped
 }
 
 // Spans are the spans recorded so far, for Event.Spans.

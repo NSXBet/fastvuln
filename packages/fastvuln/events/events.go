@@ -35,6 +35,15 @@ const Version = 2
 // $FASTVULN_LOG_DAYS does not say otherwise.
 const DefaultRetention = 30 * 24 * time.Hour
 
+// MaxLogBytes caps the log directory: past it Prune deletes the oldest
+// daily files, whatever their age, but never today's.
+const MaxLogBytes = 32 << 20
+
+// MaxLineBytes caps one line. Past it Marshal drops the spans (counted in
+// DroppedSpans), then advisories (Truncated), so a scan of a huge tree
+// cannot write an unbounded line.
+const MaxLineBytes = 64 << 10
+
 // Kinds of Event.
 const (
 	KindSync  = "sync"
@@ -96,7 +105,11 @@ type Event struct {
 	Skipped    int      `json:"skipped,omitempty"`    // lockfile entries a scan could not check
 
 	// Spans are the command's phases, in the order they started.
-	Spans []Span `json:"spans,omitempty"`
+	// DroppedSpans counts those past MaxSpans or MaxLineBytes; Truncated
+	// says advisories were dropped to keep the line under MaxLineBytes.
+	Spans        []Span `json:"spans,omitempty"`
+	DroppedSpans int    `json:"dropped_spans,omitempty"`
+	Truncated    bool   `json:"truncated,omitempty"`
 }
 
 // Counts are findings by severity: "malware", "critical", "high", ….
@@ -179,10 +192,26 @@ func fileDate(name string) (time.Time, bool) {
 	return t, err == nil
 }
 
-// Marshal encodes ev as one line, newline included, at the current Version.
+// Marshal encodes ev as one line, newline included, at the current
+// Version, at most MaxLineBytes: past it the spans go first, then
+// advisories from the end, and ev records what went.
 func Marshal(ev *Event) ([]byte, error) {
 	ev.V = Version
-	return append(appendEvent(make([]byte, 0, 1024), ev), '\n'), nil
+	b := appendEvent(make([]byte, 0, 1024), ev)
+	if len(b) >= MaxLineBytes && len(ev.Spans) > 0 {
+		ev.DroppedSpans += len(ev.Spans)
+		ev.Spans = nil
+		b = appendEvent(b[:0], ev)
+	}
+	for len(b) >= MaxLineBytes && len(ev.Advisories) > 0 {
+		ev.Advisories, ev.Truncated = ev.Advisories[:len(ev.Advisories)/2], true
+		b = appendEvent(b[:0], ev)
+	}
+	if len(b) >= MaxLineBytes { // only free text is left to blame
+		ev.Error, ev.Truncated = "", true
+		b = appendEvent(b[:0], ev)
+	}
+	return append(b, '\n'), nil
 }
 
 // WriteLine appends line to the daily file of at in dir, creating the
@@ -216,24 +245,52 @@ func Append(dir string, ev Event) error {
 }
 
 // Prune deletes the daily files in dir whose day ended more than keep
-// before now. A missing directory is not an error.
-func Prune(dir string, now time.Time, keep time.Duration) error {
-	ents, err := os.ReadDir(dir)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
+// before now, then the oldest ones while the files total more than
+// maxBytes. Today's file (and a later one, from a clock that moved) is
+// never deleted nor truncated: a process may be appending to it. A
+// missing directory is not an error.
+func Prune(dir string, now time.Time, keep time.Duration, maxBytes int64) error {
+	names, err := files(dir, time.Time{}) // oldest first
 	if err != nil {
 		return err
 	}
-	var errs []error
-	for _, e := range ents {
-		day, ok := fileDate(e.Name())
-		if !ok || now.Sub(day.Add(24*time.Hour)) <= keep {
+	today := now.UTC().Truncate(24 * time.Hour)
+	type file struct {
+		name string
+		size int64
+		old  bool
+	}
+	all := make([]file, 0, len(names))
+	var total int64
+	for _, name := range names {
+		day, _ := fileDate(name)
+		if !day.Before(today) {
 			continue
 		}
-		if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, os.ErrNotExist) {
-			errs = append(errs, err)
+		var size int64
+		if fi, err := os.Stat(filepath.Join(dir, name)); err == nil {
+			size = fi.Size()
 		}
+		all = append(all, file{name, size, now.Sub(day.Add(24*time.Hour)) > keep})
+		total += size
+	}
+	for _, name := range names { // today's and later count, never go
+		if day, _ := fileDate(name); !day.Before(today) {
+			if fi, err := os.Stat(filepath.Join(dir, name)); err == nil {
+				total += fi.Size()
+			}
+		}
+	}
+	var errs []error
+	for _, f := range all {
+		if !f.old && total <= maxBytes {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, f.name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+			continue
+		}
+		total -= f.size
 	}
 	return errors.Join(errs...)
 }

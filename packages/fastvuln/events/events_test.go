@@ -77,21 +77,40 @@ func TestPrune(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := events.Prune(dir, now, 30*24*time.Hour); err != nil {
+	if err := events.Prune(dir, now, 30*24*time.Hour, events.MaxLogBytes); err != nil {
 		t.Fatal(err)
-	}
-	ents, _ := os.ReadDir(dir)
-	left := make([]string, 0, len(ents))
-	for _, e := range ents {
-		left = append(left, e.Name())
 	}
 	// The 30th of November ended 30 days and 10 hours ago; the 1st of
 	// December ended 29 days and 10 hours ago. Other files are not ours.
-	if strings.Join(left, " ") != "events-2026-12-01.jsonl events-2026-12-31.jsonl events.jsonl notes.txt" {
+	if left := ls(dir); left != "events-2026-12-01.jsonl events-2026-12-31.jsonl events.jsonl notes.txt" {
 		t.Fatalf("left %v", left)
 	}
-	if err := events.Prune(filepath.Join(dir, "none"), now, time.Hour); err != nil {
+	if err := events.Prune(filepath.Join(dir, "none"), now, time.Hour, 1); err != nil {
 		t.Fatalf("missing dir: %v", err)
+	}
+
+	// Past the size cap the oldest files go first, young or not; today's
+	// stays even alone over the cap, and so does a file from tomorrow.
+	dir = t.TempDir()
+	for name, size := range map[string]int{"events-2026-12-28.jsonl": 100, "events-2026-12-29.jsonl": 100, "events-2026-12-30.jsonl": 100, "events-2026-12-31.jsonl": 150, "events-2027-01-01.jsonl": 10} {
+		if err := os.WriteFile(filepath.Join(dir, name), make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := events.Prune(dir, now, 30*24*time.Hour, 300); err != nil {
+		t.Fatal(err)
+	}
+	if left := ls(dir); left != "events-2026-12-30.jsonl events-2026-12-31.jsonl events-2027-01-01.jsonl" {
+		t.Fatalf("size cap left %v", left)
+	}
+	if err := events.Prune(dir, now, 30*24*time.Hour, 1); err != nil {
+		t.Fatal(err)
+	}
+	if left := ls(dir); left != "events-2026-12-31.jsonl events-2027-01-01.jsonl" {
+		t.Fatalf("today went: left %v", left)
+	}
+	if fi, _ := os.Stat(filepath.Join(dir, "events-2026-12-31.jsonl")); fi.Size() != 150 {
+		t.Fatal("today's file was truncated")
 	}
 
 	t.Setenv("FASTVULN_LOG_DAYS", "7")
@@ -101,6 +120,44 @@ func TestPrune(t *testing.T) {
 	t.Setenv("FASTVULN_LOG_DAYS", "x")
 	if events.Retention() != events.DefaultRetention {
 		t.Fatalf("bad FASTVULN_LOG_DAYS: retention %v", events.Retention())
+	}
+}
+
+func ls(dir string) string {
+	ents, _ := os.ReadDir(dir)
+	names := make([]string, 0, len(ents))
+	for _, e := range ents {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
+}
+
+// Past MaxSpans a span is counted, not recorded; past MaxLineBytes the
+// spans go, then advisories.
+func TestCaps(t *testing.T) {
+	r := events.NewRecorder(time.Now())
+	for range events.MaxSpans + 5 {
+		r.End(r.Start(events.SpanCheckLookup))
+	}
+	if len(r.Spans()) != events.MaxSpans || r.Dropped() != 5 {
+		t.Fatalf("%d spans, %d dropped", len(r.Spans()), r.Dropped())
+	}
+
+	ev := events.Event{Kind: events.KindCheck, Spans: r.Spans(), DroppedSpans: r.Dropped()}
+	line, _ := events.Marshal(&ev)
+	if len(line) >= events.MaxLineBytes || len(ev.Spans) != events.MaxSpans {
+		t.Fatalf("a full recorder does not fit: %d bytes", len(line))
+	}
+	for i := range 5000 {
+		ev.Advisories = append(ev.Advisories, "GHSA-xxxx-yyyy-"+strings.Repeat("z", i%5))
+	}
+	line, _ = events.Marshal(&ev)
+	var back events.Event
+	if err := json.Unmarshal(line, &back); err != nil {
+		t.Fatal(err)
+	}
+	if len(line) > events.MaxLineBytes || back.Spans != nil || back.DroppedSpans != events.MaxSpans+5 || !back.Truncated || len(back.Advisories) == 0 {
+		t.Fatalf("capped line: %d bytes, %d spans, %d dropped, truncated %v, %d advisories", len(line), len(back.Spans), back.DroppedSpans, back.Truncated, len(back.Advisories))
 	}
 }
 
@@ -291,7 +348,7 @@ func TestMarshalMatchesEncodingJSON(t *testing.T) {
 		FastvulnVersion: "v", OS: "o", Arch: "a", Outcome: "x", Error: odd, ErrorCode: events.ErrDisk, Bytes: 5, Files: 12, Reused: 13,
 		Queries: 6, Vulnerable: 7, Malware: 8, Unknown: 9, Exit: &exit, Database: "fresh", AgeSeconds: &age, SyncUs: 10,
 		Advisories: []string{"GHSA-1", odd}, Severities: events.Counts{"low": 1, "critical": 2, "high": 0}, Skipped: 11,
-		Spans: r.Spans(),
+		Spans: r.Spans(), DroppedSpans: 2, Truncated: true,
 	}
 	zero := 0
 	for _, ev := range []events.Event{full, {}, {Exit: &zero, At: time.Date(2026, 1, 1, 0, 0, 0, 0, time.FixedZone("x", 3600))}} {
