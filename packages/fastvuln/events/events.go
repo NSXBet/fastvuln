@@ -47,7 +47,12 @@ type Event struct {
 	// Sync. Outcome is empty when it failed, Error set.
 	Outcome string `json:"outcome,omitempty"`
 	Error   string `json:"error,omitempty"`
-	Bytes   int64  `json:"bytes,omitempty"` // bundle bytes downloaded
+	// Bytes is what the sync downloaded of the bundle: the compressed size
+	// of the Files it fetched. Reused counts the files it took from the
+	// database it replaced, because they had not changed.
+	Bytes  int64 `json:"bytes,omitempty"`
+	Files  int   `json:"files,omitempty"`
+	Reused int   `json:"reused,omitempty"`
 
 	// Check (and scan). SyncUs is the part of DurationUs spent on the sync in
 	// front of it (check --sync), with that sync's outcome in Outcome.

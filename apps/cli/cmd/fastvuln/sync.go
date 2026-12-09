@@ -69,18 +69,34 @@ func runSync(args []string) {
 		}
 		fail("sync: %v", err)
 	}
-	fmt.Fprintln(os.Stderr, describeSync(res.Outcome, res.State, time.Now()))
+	fmt.Fprintln(os.Stderr, describeSync(res, time.Now()))
 	if *jsonOut {
 		// The state, with what this sync did.
 		b, _ := json.MarshalIndent(struct {
 			Outcome fastvuln.SyncOutcome `json:"outcome"`
 			*localdb.State
-		}{res.Outcome, res.State}, "", "  ")
+			Downloaded *syncDownload `json:"downloaded,omitempty"`
+		}{res.Outcome, res.State, downloadOf(res)}, "", "  ")
 		fmt.Println(string(b))
 	}
 }
 
-func describeSync(outcome fastvuln.SyncOutcome, st *localdb.State, now time.Time) string {
+// syncDownload is what an installing sync moved, in `sync --json`.
+type syncDownload struct {
+	Bytes  int64 `json:"bytes"`  // compressed bytes downloaded
+	Files  int   `json:"files"`  // files downloaded
+	Reused int   `json:"reused"` // files kept from the database it replaced
+}
+
+func downloadOf(res *fastvuln.SyncResult) *syncDownload {
+	if res.Outcome != fastvuln.SyncInstalled {
+		return nil
+	}
+	return &syncDownload{Bytes: res.Bytes, Files: res.Files, Reused: res.Reused}
+}
+
+func describeSync(res *fastvuln.SyncResult, now time.Time) string {
+	st := res.State
 	short := st.BundleSha256
 	if len(short) > 12 {
 		short = short[:12]
@@ -91,7 +107,11 @@ func describeSync(outcome fastvuln.SyncOutcome, st *localdb.State, now time.Time
 		fastvuln.SyncUnchanged: "up to date",
 		fastvuln.SyncVerified:  "up to date (publisher confirmed it)",
 		fastvuln.SyncInstalled: "installed",
-	}[outcome]
+	}[res.Outcome]
+	if res.Outcome == fastvuln.SyncInstalled && res.Files > 0 {
+		// A sync from a stream: say how much of the bundle it had to fetch.
+		what = fmt.Sprintf("installed (downloaded %d files, %s; kept %d unchanged)", res.Files, byteSize(res.Bytes), res.Reused)
+	}
 	return fmt.Sprintf("%s: %s, bundle %s from %s, shards %s, verified %s ago",
 		st.Source, what, short, st.Origin, strings.Join(st.Shards, ","), age.Round(time.Minute))
 }

@@ -44,7 +44,7 @@ func syncEvent(trigger string, start time.Time, res *fastvuln.SyncResult, err er
 		ev.Error = clip(err.Error())
 		return ev
 	}
-	ev.Outcome, ev.Bytes = string(res.Outcome), res.Bytes
+	ev.Outcome, ev.Bytes, ev.Files, ev.Reused = string(res.Outcome), res.Bytes, res.Files, res.Reused
 	return ev
 }
 
@@ -209,8 +209,10 @@ type Summary struct {
 type SyncStats struct {
 	Trigger  string         `json:"trigger"`
 	Count    int            `json:"count"`
-	Outcomes map[string]int `json:"outcomes"` // skipped, unchanged, verified, installed, failed
-	Bytes    int64          `json:"bytes"`
+	Outcomes map[string]int `json:"outcomes"`    // skipped, unchanged, verified, installed, failed
+	Bytes    int64          `json:"bytes"`       // downloaded: the compressed files that had changed
+	Files    int            `json:"files"`       // files downloaded
+	Reused   int            `json:"reused"`      // files kept from the database a sync replaced
 	Duration Percentiles    `json:"duration_us"` // of the syncs that reached the network
 }
 
@@ -270,6 +272,8 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 			}
 			s.Outcomes[outcome]++
 			s.Bytes += ev.Bytes
+			s.Files += ev.Files
+			s.Reused += ev.Reused
 			if outcome != string(fastvuln.SyncSkipped) {
 				syncDur[ev.Trigger] = append(syncDur[ev.Trigger], ev.DurationUs)
 			}
@@ -330,6 +334,18 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 	return sum
 }
 
+// byteSize prints a byte count in the unit that keeps it readable: a sync
+// after a delta moves about a kilobyte, a first sync megabytes.
+func byteSize(n int64) string {
+	switch {
+	case n >= 1e6:
+		return fmt.Sprintf("%.1f MB", float64(n)/1e6)
+	case n >= 1e3:
+		return fmt.Sprintf("%.1f kB", float64(n)/1e3)
+	}
+	return fmt.Sprintf("%d B", n)
+}
+
 func writeStats(w io.Writer, s Summary) {
 	fmt.Fprintf(w, "last %s\n", time.Duration(s.SinceSeconds)*time.Second)
 	if len(s.Syncs) == 0 && len(s.Checks) == 0 {
@@ -337,11 +353,11 @@ func writeStats(w io.Writer, s Summary) {
 		return
 	}
 	if len(s.Syncs) > 0 {
-		fmt.Fprintln(w, "\nsyncs        count  skipped unchanged verified installed failed  MB      p50 ms  p95 ms  max ms")
+		fmt.Fprintln(w, "\nsyncs        count  skipped unchanged verified installed failed  files reused  downloaded  p50 ms  p95 ms  max ms")
 		for _, x := range s.Syncs {
 			o := x.Outcomes
-			fmt.Fprintf(w, "%-12s %5d  %7d %9d %8d %9d %6d  %6.1f  %6.1f  %6.1f  %6.1f\n", x.Trigger, x.Count,
-				o["skipped"], o["unchanged"], o["verified"], o["installed"], o["failed"], float64(x.Bytes)/1e6,
+			fmt.Fprintf(w, "%-12s %5d  %7d %9d %8d %9d %6d  %5d %6d  %10s  %6.1f  %6.1f  %6.1f\n", x.Trigger, x.Count,
+				o["skipped"], o["unchanged"], o["verified"], o["installed"], o["failed"], x.Files, x.Reused, byteSize(x.Bytes),
 				ms(x.Duration.P50), ms(x.Duration.P95), ms(x.Duration.Max))
 		}
 	}
