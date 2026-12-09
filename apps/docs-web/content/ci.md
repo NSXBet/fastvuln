@@ -13,13 +13,13 @@ Put the gate before the install. `fastvuln scan` reads the lockfiles in the repo
 That order is the point of the gate. A scan after `bun install`, `npm ci`, `pnpm install`, `uv sync` or `pip install` may still fail the job, but a malicious package could already have run with the runner's network and any secrets the job holds.
 
 ```sh
-fastvuln scan --strict --sync .
+fastvuln sync --revalidate --trigger ci && fastvuln scan --strict .
 ```
 
 | Flag | Why |
 |---|---|
 | `--strict` | an unknown verdict or a skipped entry (a range in `requirements.txt`, an ecosystem fastvuln does not support) exits `2` instead of `0` |
-| `--sync` | download the database first when the job has none, or bring it up to date; a sync that fails leaves the scan to answer from what is installed, and a stale database then exits `2` |
+| `--revalidate` | check the pointer, manifest and any reused files against the origin before scanning |
 | `--json` | keep the report as a build artifact; it follows the [JSON schema](reference.md#json-report) and says whether the scan synced |
 
 The default `--max-age` of 2 hours already suits a gate: the publisher confirms the database every 10 minutes while it is healthy. Do not raise it to make a stale database pass.
@@ -140,24 +140,34 @@ Run the same job on a schedule, not only on pull requests: a dependency that was
 
 ## Other CI systems
 
-Install the CLI by hand, with the same order: the install of fastvuln, the gate, then the install of your dependencies.
+Set `FASTVULN_INSTALLER_COMMIT` to the full commit SHA of the release you reviewed and `FASTVULN_INSTALLER_SHA256` to the SHA-256 of `install.sh` from that reviewed checkout. Store both in trusted CI configuration. Do not compute the expected digest from the download you are about to run.
 
 ```sh
-# 1. fastvuln: a release you reviewed, checked against its checksums.txt
+set -eu
+commit=${FASTVULN_INSTALLER_COMMIT:?}
+case $commit in *[!0-9a-f]*) exit 1 ;; esac
+test "${#commit}" -eq 40
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
 base=https://raw.githubusercontent.com/NSXBet/fastvuln
-curl -fsSL "$base/v1.2.3/install.sh" | FASTVULN_VERSION=v1.2.3 sh
+curl -fsSL "$base/$commit/install.sh" -o "$tmp/install.sh"
+printf '%s  %s\n' "${FASTVULN_INSTALLER_SHA256:?}" "$tmp/install.sh" \
+  > "$tmp/installer.sha256"
+shasum -a 256 -c "$tmp/installer.sha256"
+FASTVULN_VERSION=v1.2.3 sh "$tmp/install.sh"
 export PATH="$HOME/.local/bin:$PATH"
 
-# 2. the gate: any non-zero exit stops the job
-fastvuln scan --strict --sync --json . > fastvuln.json
+fastvuln sync --revalidate --trigger ci
+fastvuln scan --strict --json --lockfile bun.lock > fastvuln.json
 
-# 3. only now the install
+test ! -e bun.lockb
+test ! -L bun.lockb
 bun install --frozen-lockfile
 ```
 
-Let the job stop at the first non-zero exit (`set -e`, which most CI systems use by default). Pin the version: the install script and the binary then both come from that tag. Keep `fastvuln.json` as a build artifact.
+The pinned digest verifies the installer. By default the standalone installer checks the archive against the release's checksum for download integrity, which is not independent proof of its provenance. The GitHub Action verifies the archive's build attestation.
 
-Caching the database directory (`FASTVULN_CACHE_DIR`) saves the download; `--sync` still asks the stream when the cached copy is stale or its last poll is older than 10 minutes. Restore only caches this pipeline wrote, run `fastvuln sync --verify` after the restore, and see the [security guide](security.md#6-pin-the-binary-the-hooks-run) for what that does and does not prove. Run the job on a schedule and make it a required check, as above.
+Keep `fastvuln.json` as a build artifact. If you cache `FASTVULN_CACHE_DIR`, restore only caches your pipeline wrote. The required sync checks the origin before the scan and can reuse matching files. Run the job on a schedule and make it a required check, as above.
 
 ## Reading a failure
 

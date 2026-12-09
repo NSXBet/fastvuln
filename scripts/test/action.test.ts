@@ -420,6 +420,61 @@ describe("CI guide", () => {
     expect(shims).toContain("source distribution before the verdict");
   });
 
+  test("the portable example verifies a complete installer before running it", () => {
+    const code = guide.split("## Other CI systems")[1]?.match(/```sh\n([\s\S]*?)```/)?.[1] ?? "";
+    expect(code).not.toBe("");
+    const commit = "a".repeat(40);
+    const url = `https://raw.githubusercontent.com/NSXBet/fastvuln/${commit}/install.sh`;
+    const installer = 'printf "installer\\n" >> "$FAKE_LOG"\n';
+    const hash = createHash("sha256").update(installer).digest("hex");
+    for (const scenario of ["partial", "bad digest", "valid"]) {
+      const dir = mkdtempSync(join(work, "portable-"));
+      const fake = (name: string, body: string) =>
+        writeFileSync(join(dir, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
+      fake("curl", `
+out=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift ;;
+    https://*) url=$1 ;;
+  esac
+  shift
+done
+if [ -z "$out" ]; then
+  printf '%s' "$STUB_INSTALLER"
+else
+  [ "$url" = "$STUB_URL" ]
+  printf '%s' "$STUB_INSTALLER" > "$out"
+fi
+[ "$STUB_DOWNLOAD" != partial ]`);
+      fake("fastvuln", 'printf "%s\\n" "$1" >> "$FAKE_LOG"');
+      fake("bun", 'printf "bun\\n" >> "$FAKE_LOG"');
+      const log = join(dir, "log");
+      writeFileSync(log, "");
+      const result = Bun.spawnSync(["sh", "-c", code], {
+        cwd: dir,
+        env: {
+          PATH: `${dir}:${process.env.PATH}`,
+          HOME: dir,
+          TMPDIR: dir,
+          FAKE_LOG: log,
+          STUB_INSTALLER: installer,
+          STUB_URL: url,
+          STUB_DOWNLOAD: scenario,
+          FASTVULN_INSTALLER_COMMIT: commit,
+          FASTVULN_INSTALLER_SHA256: scenario === "bad digest" ? "0".repeat(64) : hash,
+        },
+      });
+      if (scenario === "valid") {
+        expect(result.exitCode, result.stderr.toString()).toBe(0);
+        expect(readFileSync(log, "utf8")).toBe("installer\nsync\nscan\nbun\n");
+      } else {
+        expect(result.exitCode, scenario).not.toBe(0);
+        expect(readFileSync(log, "utf8"), scenario).toBe("");
+      }
+    }
+  });
+
   test("bases malware containment on exposure, not publication", () => {
     const triage = guide.split("## When CI catches")[1];
     expect(triage).toContain("publication date does not rule out exposure");
