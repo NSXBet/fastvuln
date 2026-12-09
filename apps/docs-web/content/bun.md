@@ -26,10 +26,6 @@ icon: package
    scanner = "@nsxbet/fastvuln-bun-scanner"
    ```
 
-::: warning Gap
-The package is not on npm until the first release. Until then, use it from a checkout of this repository as a workspace or `file:` dependency.
-:::
-
 ## What stops an install
 
 The policy is the one every [install hook](install-hooks.md#the-policy) applies.

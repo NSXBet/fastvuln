@@ -28,24 +28,16 @@ The default `--max-age` of 2 hours already suits a gate: the publisher confirms 
 jobs:
   fastvuln:
     runs-on: ubuntu-latest
+    env:
+      FASTVULN_VERSION: <release tag>   # a release you reviewed, such as v1.2.3
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/checkout@v4      # fastvuln itself, at a commit you reviewed
-        with:
-          repository: NSXBet/fastvuln
-          ref: <commit sha>
-          path: fastvuln-src
-          persist-credentials: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "1.25"
-          cache: false
       - name: Install fastvuln
-        run: go build -o "$RUNNER_TEMP/fastvuln" ./apps/cli/cmd/fastvuln
-        working-directory: fastvuln-src
-      - name: Scan
         run: |
-          "$RUNNER_TEMP/fastvuln" scan --strict --sync --json . > fastvuln.json
+          curl -fsSL "https://raw.githubusercontent.com/NSXBet/fastvuln/$FASTVULN_VERSION/install.sh" | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Scan
+        run: fastvuln scan --strict --sync --json . > fastvuln.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -53,7 +45,7 @@ jobs:
           path: fastvuln.json
 ```
 
-Run it on pull requests and on a schedule, and make the job a required status check: a gate nobody is required to pass protects nothing. Pin `ref` to a commit (or, after the first release, download a tagged binary and check it against `checksums.txt`).
+Run it on pull requests and on a schedule, and make the job a required status check: a gate nobody is required to pass protects nothing. Pin `FASTVULN_VERSION` to a release: the install script and the binary then both come from that tag, and the script checks the binary against the `checksums.txt` of the release.
 
 Caching the database directory (`FASTVULN_CACHE_DIR`) saves the download; `--sync` still asks the stream when the cached copy is stale or its last poll is older than 10 minutes. Restore only caches this workflow wrote, run `fastvuln sync --verify` after the restore, and see the [security guide](security.md#6-pin-the-binary-the-hooks-run) for what that does and does not prove.
 

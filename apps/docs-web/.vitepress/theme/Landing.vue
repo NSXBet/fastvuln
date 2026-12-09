@@ -257,8 +257,8 @@ function onKey(e: KeyboardEvent, tab: { value: number }, count: number) {
               </figure>
           </div>
           <p class="install__note">
-            No release is tagged yet: these installs start working with the first one. See the
-            <a :href="withBase('/quickstart')">Quick start</a> and the <a :href="withBase('/mise')">mise guide</a>.
+            The <a :href="withBase('/quickstart')">Quick start</a> goes on from here, and the
+            <a :href="withBase('/mise')">mise guide</a> protects a whole project from its <code>mise.toml</code>.
           </p>
         </div>
       </div>

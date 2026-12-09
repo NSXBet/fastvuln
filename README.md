@@ -46,8 +46,6 @@ Or use a package manager:
 | npm | `npm install -g fastvuln` |
 | Go 1.25+ | `go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest` |
 
-No release is tagged yet. These installs start working with the first one.
-
 With npm, `npx fastvuln ...` and `bunx fastvuln ...` run it without
 installing, and it works on Windows too. The `fastvuln` package is a small
 launcher: the binary comes from `@nsxbet/fastvuln-<os>-<cpu>`, installed as
@@ -132,8 +130,8 @@ go get github.com/NSXBet/fastvuln/packages/fastvuln
 
 A runnable example is
 [`examples/embed`](packages/fastvuln/examples/embed/main.go). The report is
-the CLI's `--json` output. The API is v0 until the first tagged release
-([ADR-0014](docs/adr/0014-sdk-layout.md)).
+the CLI's `--json` output. The packages are described in
+[ADR-0014](docs/adr/0014-sdk-layout.md).
 
 | Package | Use it for |
 |---|---|

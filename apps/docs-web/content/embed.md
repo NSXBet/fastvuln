@@ -101,7 +101,3 @@ if (exitCode(report) !== 0) process.exit(exitCode(report));
 ```
 
 `check` and `scan` resolve with the report whatever it says. Deciding is up to the caller: call `exitCode` or `requireDatabase`.
-
-::: warning Gap
-`fastvuln-client` is not on npm until the first release.
-:::
