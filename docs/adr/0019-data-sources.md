@@ -15,27 +15,47 @@ database already separates stream names under the cache root (ADR-0013).
   redistribution policy and a licence or terms note. The stable name is
   the directory name under the cache root. A local feed accepts the
   previous validator, such as an ETag, and returns either not modified or
-  a body with the next validator.
+  a body with the next validator. Validators are scoped to the exact
+  resource URL. The HTTP adapter refuses cross-origin redirects and
+  sends no conditional header when following a same-origin redirect.
 - A feed decodes records with ecosystem, package name, kind
   (vulnerability or malware) and advisory ID. The builder normalizes
-  package names exactly as the engine does. An exact version becomes a
+  valid package names exactly as the engine does. Feed versions must
+  follow the ecosystem's syntax; OSV retains its own tolerant parsing.
+  An exact version becomes a
   point, all versions become an unbounded range, and feeds can also
   describe bounded intervals.
 - The SDK builds one FST shard per ecosystem with the OSV builder's FST
   primitives and uses the same bundle format and atomic local install.
-  Each feed database's `state.json` stores its validator, fetch time,
-  verification time, record count and last error. A not-modified response
-  advances verification without changing the database or its fetch time.
+  Each feed database's `state.json` stores its resource URL hash, validator,
+  body digest, fetch and verification times, record counts and last
+  error. A not-modified response advances verification only if the
+  installed database opens. Otherwise the client refetches unconditionally.
+  An identical body advances both times and updates the validator without
+  rebuilding if the installed database opens. When a response omits a
+  validator, the body digest still avoids redundant builds.
+- Sync refuses to replace a database of another source unless the caller
+  explicitly opts in with `--replace-source` or the SDK equivalent.
 - A local feed is limited to 16 MiB of response data and 100,000 records.
-  An empty feed is rejected. After the first install, the larger of the
-  new and previous counts may be at most twice the smaller by default.
-  SDK callers can set a different factor. Rejected updates keep the
-  last good database and validator live.
+  The builder rejects empty feeds and bounds package names, version
+  strings, records per package and distinct IDs per package. Empty
+  intervals are rejected before counting records. After the
+  first accepted count, each ecosystem's new and previous counts of
+  distinct normalized package and version targets may differ by at most
+  a factor of two by default. Removing or adding an ecosystem fails this
+  comparison. Changing URLs or origins does not reset installed counts.
+  For older feeds, the client recovers distinct counts from the installed
+  FST rather than using the previous raw row count.
+  SDK callers can set a different factor. Rejected updates
+  keep the last good database and validator live.
 - ADR-0003 is amended. OSV is the default source, not the only one.
-  Its redistribution is permitted and its OCI/S3 stream sync is
-  unchanged. The publisher accepts only sources with an approved
-  redistribution policy. An unnamed bundle retains its legacy OSV
-  interpretation. Force does not override the policy.
+  The stream publisher requires the OSV source name and the OSV build
+  marker on every shard. Local feed builds do not set that marker.
+  Neither a missing marker nor a mixed bundle is publishable, even with
+  force. These markers prevent accidental publication of normal local
+  builds. They are not signed attestations and cannot establish the
+  origin of an edited manifest. Existing streams remain readable;
+  publishing an older unmarked bundle requires a fresh OSV build.
 
 ## Alternatives considered
 
