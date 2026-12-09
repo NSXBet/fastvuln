@@ -102,7 +102,8 @@ type Event struct {
 	Severities Counts       `json:"severities,omitempty"` // findings by worst severity, malware apart
 	Skipped    int          `json:"skipped,omitempty"`    // lockfile entries a scan could not check
 
-	// Spans are the command's phases, in the order they started.
+	// Spans are the command's phases, in recorder order. Parents precede
+	// children. Some concurrent phases are appended when they finish.
 	// DroppedSpans counts those past MaxSpans or MaxLineBytes; Truncated
 	// says spans were dropped to keep the line under MaxLineBytes.
 	Spans        []Span `json:"spans,omitempty"`

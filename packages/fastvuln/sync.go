@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/osvbuild"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
@@ -111,6 +112,9 @@ type SyncResult struct {
 // the next Sync backs off (ErrSyncBackoff); the returned error wraps the
 // cause (stream.ErrNoPointer, an oci.StatusError, …).
 func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, syncErr error) {
+	rec := events.FromContext(ctx)
+	source := rec.Start(events.SpanSyncSource)
+	defer func() { endSyncSource(rec, source, events.ValueOSV, result, syncErr) }()
 	st := opts.Store
 	if st == nil {
 		ref := opts.Stream
@@ -167,7 +171,9 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, s
 	if same && !opts.Force && !opts.Revalidate {
 		version = cur.PointerVersion
 	}
+	query := rec.Start(events.SpanSyncQuery)
 	p, newVersion, notModified, err := st.Poll(ctx, version)
+	rec.End(query)
 	if err != nil {
 		return nil, failed(err)
 	}
@@ -199,11 +205,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, s
 	if err != nil {
 		return nil, failed(err)
 	}
-	manifest, err := r.Manifest(ctx)
-	if err != nil {
-		return nil, failed(err)
-	}
-	m, err := fst.ParseManifest(manifest)
+	manifest, m, err := readSyncManifest(ctx, rec, r)
 	if err != nil {
 		return nil, failed(err)
 	}
@@ -218,7 +220,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, s
 		}
 	}
 	next := localdb.State{Origin: origin, PointerVersion: newVersion, VerifiedAt: p.VerifiedAt, CheckedAt: now}
-	rep, err := db.local.InstallFiles(localdb.Files{
+	rep, err := db.local.InstallFilesContext(ctx, localdb.Files{
 		Manifest: manifest,
 		Fetch:    func(path string, w io.Writer) error { return r.File(ctx, path, w) },
 		NoReuse:  opts.Force,
@@ -230,6 +232,27 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, s
 	}
 	installed, err := db.local.State()
 	return &SyncResult{Outcome: SyncInstalled, State: installed, Bytes: r.Bytes(), Files: r.Blobs(), Reused: rep.Reused}, err
+}
+
+func readSyncManifest(ctx context.Context, rec *events.Recorder, r *stream.Reader) ([]byte, *fst.Manifest, error) {
+	sp := rec.Start(events.SpanSyncManifest)
+	defer rec.End(sp)
+	b, err := r.Manifest(ctx)
+	rec.Set(sp, events.Int64(events.AttrBytes, r.Bytes()), events.Int(events.AttrFiles, r.Blobs()))
+	if err != nil {
+		return nil, nil, err
+	}
+	m, err := fst.ParseManifest(b)
+	return b, m, err
+}
+
+func endSyncSource(rec *events.Recorder, sp events.Ref, source events.Value, res *SyncResult, err error) {
+	outcome := events.ValueFailed
+	if err == nil && res != nil {
+		outcome = events.Value(res.Outcome)
+	}
+	rec.Set(sp, events.Enum(events.AttrSource, source), events.Enum(events.AttrOutcome, outcome))
+	rec.End(sp)
 }
 
 // refuseOlderCursors is the rollback guard built_at cannot be: a delta tick
@@ -317,12 +340,17 @@ type OSVOptions struct {
 // for npm) and a build of a few seconds per ecosystem. Its answers are as
 // fresh as the dumps were when it started.
 func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (result *SyncResult, syncErr error) {
+	rec := events.FromContext(ctx)
+	source := rec.Start(events.SpanSyncSource)
+	defer func() { endSyncSource(rec, source, events.ValueOSV, result, syncErr) }()
 	ecosystems := opts.Ecosystems
 	if len(ecosystems) == 0 {
 		ecosystems = []string{"npm", "PyPI", "Go"}
 	}
 	started := db.now().UTC()
+	build := rec.Start(events.SpanSyncBuild)
 	bundle, buildErr := osvbuild.Bundle(ctx, opts.BaseURL, ecosystems, db.logger)
+	rec.End(build)
 	if buildErr != nil && ctx.Err() != nil {
 		return nil, buildErr
 	}
@@ -345,7 +373,7 @@ func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (result *SyncRes
 	}
 	sum := sha256.Sum256(bundle)
 	st := localdb.State{Origin: OSVOrigin, VerifiedAt: started, CheckedAt: started}
-	if err := db.local.Install(bundle, st, hex.EncodeToString(sum[:])); err != nil {
+	if err := db.local.InstallContext(ctx, bundle, st, hex.EncodeToString(sum[:])); err != nil {
 		return nil, err
 	}
 	installed, err := db.local.State()

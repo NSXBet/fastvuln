@@ -17,6 +17,7 @@ package localdb
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -29,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
@@ -271,11 +273,23 @@ func readState(dir string) (*State, error) {
 // The caller's sha must be hexadecimal. State takes its bundle identity from
 // the on-disk manifest, and CheckedAt defaults to now.
 func (d *DB) Install(bundle []byte, st State, sha string) error {
+	return d.InstallContext(context.Background(), bundle, st, sha)
+}
+
+// InstallContext is Install with optional phase recording from ctx.
+func (d *DB) InstallContext(ctx context.Context, bundle []byte, st State, sha string) error {
 	if !isHex(sha) {
 		return fmt.Errorf("localdb: bundle sha256 %q is not hex", sha)
 	}
-	_, err := d.install(st, func(dir string) (*fst.Manifest, InstallReport, error) {
+	rec := events.FromContext(ctx)
+	_, err := d.install(rec, st, func(dir string) (*fst.Manifest, InstallReport, error) {
+		sp := rec.Start(events.SpanSyncVerify)
+		defer rec.End(sp)
 		m, err := fst.WriteBundleDir(bytes.NewReader(bundle), dir)
+		rec.Set(sp, events.Int(events.AttrBytes, len(bundle)))
+		if sp >= 0 && m != nil {
+			rec.Set(sp, events.Int(events.AttrFiles, len(m.Files())+1))
+		}
 		return m, InstallReport{}, err
 	})
 	return err
@@ -304,19 +318,25 @@ type InstallReport = fst.DirReport
 // before every file matches the manifest and the new directory opens. st is
 // completed as by Install.
 func (d *DB) InstallFiles(f Files, st State) (InstallReport, error) {
-	return d.install(st, func(dir string) (*fst.Manifest, InstallReport, error) {
+	return d.InstallFilesContext(context.Background(), f, st)
+}
+
+// InstallFilesContext is InstallFiles with optional phase recording from ctx.
+func (d *DB) InstallFilesContext(ctx context.Context, f Files, st State) (InstallReport, error) {
+	rec := events.FromContext(ctx)
+	return d.install(rec, st, func(dir string) (*fst.Manifest, InstallReport, error) {
 		prev := ""
 		if !f.NoReuse {
 			if cur, err := d.current(); err == nil {
 				prev = cur
 			}
 		}
-		return fst.WriteDir(dir, f.Manifest, prev, f.Fetch)
+		return fst.WriteDirRecorded(rec, dir, f.Manifest, prev, f.Fetch)
 	})
 }
 
 // install swaps in the data directory write builds.
-func (d *DB) install(st State, write func(dir string) (*fst.Manifest, InstallReport, error)) (InstallReport, error) {
+func (d *DB) install(rec *events.Recorder, st State, write func(dir string) (*fst.Manifest, InstallReport, error)) (InstallReport, error) {
 	// Owner only: which packages a machine checks, and the database it
 	// trusts, are nobody else's business or to replace.
 	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
@@ -331,6 +351,11 @@ func (d *DB) install(st State, write func(dir string) (*fst.Manifest, InstallRep
 	m, rep, err := write(data)
 	if err != nil {
 		return InstallReport{}, err
+	}
+	sp := rec.Start(events.SpanSyncInstall)
+	defer rec.End(sp)
+	if sp >= 0 {
+		rec.Set(sp, events.Int(events.AttrFiles, len(m.Files())+1))
 	}
 	sha, err := manifestHash(data)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/osvfetch"
 )
@@ -33,6 +34,7 @@ func Build(ctx context.Context, baseURL string, ecosystems []string, logger *slo
 		logger = slog.Default()
 	}
 	fetcher := &osvfetch.HTTPFetcher{BaseURL: baseURL}
+	rec := events.FromContext(ctx)
 	shards := make([]string, 0, len(ecosystems))
 	results := make([]*fst.BuildShardResult, 0, len(ecosystems))
 	for _, eco := range ecosystems {
@@ -43,12 +45,19 @@ func Build(ctx context.Context, baseURL string, ecosystems []string, logger *slo
 			return nil, nil, &ShardError{eco, errors.New("no version comparator for this ecosystem")}
 		}
 		logger.Info("fetching zip", "shard", eco)
+		sp := rec.Start(events.SpanBuildDownload)
 		zipBytes, err := fetcher.FetchAllZip(ctx, eco)
+		files := 1
+		if err != nil {
+			files = 0
+		}
+		rec.Set(sp, events.Ecosystem(eco), events.Int(events.AttrBytes, len(zipBytes)), events.Int(events.AttrFiles, files))
+		rec.End(sp)
 		if err != nil {
 			return nil, nil, &ShardError{eco, fmt.Errorf("fetch: %w", err)}
 		}
 		logger.Info("building shard", "shard", eco, "zip_bytes", len(zipBytes))
-		result, err := fst.BuildShardFromZip(eco, zipBytes)
+		result, err := fst.BuildShardFromZipRecorded(rec, eco, zipBytes)
 		if err != nil {
 			return nil, nil, &ShardError{eco, fmt.Errorf("build: %w", err)}
 		}
@@ -74,7 +83,12 @@ func Bundle(ctx context.Context, baseURL string, ecosystems []string, logger *sl
 		return nil, err
 	}
 	var buf bytes.Buffer
-	if err := fst.PackBundleFromResults(&buf, manifest, results); err != nil {
+	rec := events.FromContext(ctx)
+	sp := rec.Start(events.SpanBuildPack)
+	err = fst.PackBundleFromResults(&buf, manifest, results)
+	rec.Set(sp, events.Int(events.AttrBytes, buf.Len()), events.Int(events.AttrEcosystems, len(results)))
+	rec.End(sp)
+	if err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	mmap "github.com/blevesearch/mmap-go"
+
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 )
 
 // A bundle directory is a bundle unpacked on disk: manifest.json plus
@@ -63,6 +65,11 @@ func WriteBundleDir(r io.Reader, dir string) (*Manifest, error) {
 // that exists is a complete bundle that matches its manifest and loads. On
 // error nothing is left behind.
 func WriteDir(dir string, manifestJSON []byte, prev string, fetch FetchFunc) (*Manifest, DirReport, error) {
+	return WriteDirRecorded(nil, dir, manifestJSON, prev, fetch)
+}
+
+// WriteDirRecorded is WriteDir with separate staging and open checks.
+func WriteDirRecorded(rec *events.Recorder, dir string, manifestJSON []byte, prev string, fetch FetchFunc) (*Manifest, DirReport, error) {
 	manifest, err := ParseManifest(manifestJSON)
 	if err != nil {
 		return nil, DirReport{}, err
@@ -70,7 +77,18 @@ func WriteDir(dir string, manifestJSON []byte, prev string, fetch FetchFunc) (*M
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		return nil, DirReport{}, fmt.Errorf("bundle dir: %w", err)
 	}
+	sp := rec.Start(events.SpanSyncDownload)
 	rep, err := writeDir(dir, manifest, manifestJSON, prev, fetch)
+	rec.Set(sp, events.Int64(events.AttrBytes, rep.FetchedBytes), events.Int(events.AttrFiles, rep.Fetched),
+		events.Int(events.AttrReused, rep.Reused))
+	rec.End(sp)
+	if err == nil {
+		verify := rec.Start(events.SpanSyncVerify)
+		rec.Set(verify, events.Int(events.AttrFiles, rep.Fetched+rep.Reused+1),
+			events.Int64(events.AttrBytes, rep.FetchedBytes+rep.ReusedBytes+int64(len(manifestJSON))))
+		err = verifyWrittenDir(dir)
+		rec.End(verify)
+	}
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		return nil, DirReport{}, err
@@ -124,13 +142,17 @@ func writeDir(dir string, manifest *Manifest, manifestJSON []byte, prev string, 
 		syncDir(filepath.Join(dir, name))
 	}
 	syncDir(dir)
+	return rep, nil
+}
+
+func verifyWrittenDir(dir string) error {
 	// Matching hashes say the files are the publisher's; opening them says
 	// this build can serve them (dictionaries decode, every FST loads).
 	e, err := OpenDir(dir, nil, slog.New(slog.DiscardHandler))
 	if err != nil {
-		return rep, err
+		return err
 	}
-	return rep, e.Close()
+	return e.Close()
 }
 
 // fetchFile writes one file from fetch, synced, and checks it against the

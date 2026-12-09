@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
@@ -124,6 +125,9 @@ func aikidoSnapshotError(db *localdb.DB, err error) error {
 // SyncAikido installs both Aikido resources as one snapshot. A partial
 // refresh must not commit either resource's validator or freshness.
 func (db *DB) SyncAikido(ctx context.Context, a Aikido, opts SyncOptions) (result *SyncResult, syncErr error) {
+	rec := events.FromContext(ctx)
+	source := rec.Start(events.SpanSyncSource)
+	defer func() { endSyncSource(rec, source, events.ValueAikido, result, syncErr) }()
 	if filepath.Base(db.Dir()) != aikidoSource.Name {
 		return nil, errors.New("open the aikido database before syncing Aikido")
 	}
@@ -147,7 +151,7 @@ func (db *DB) SyncAikido(ctx context.Context, a Aikido, opts SyncOptions) (resul
 		if !st.FailedAt.IsZero() && now.Sub(st.FailedAt) < min(opts.MinInterval, 5*time.Minute) {
 			return nil, fmt.Errorf("%w: %s", ErrSyncBackoff, st.LastError)
 		}
-		if st.FailedAt.IsZero() && now.Sub(st.CheckedAt) < opts.MinInterval && verifyAikido(snap) == nil {
+		if st.FailedAt.IsZero() && now.Sub(st.CheckedAt) < opts.MinInterval && verifyAikidoForSync(rec, snap) == nil {
 			return &SyncResult{Outcome: SyncSkipped, State: st}, nil
 		}
 	}
@@ -170,8 +174,16 @@ func (db *DB) SyncAikido(ctx context.Context, a Aikido, opts SyncOptions) (resul
 	return db.syncAikidoPair(ctx, a, snap, opts.Force, fail)
 }
 
+func verifyAikidoForSync(rec *events.Recorder, snap *localdb.Snapshot) error {
+	sp := rec.Start(events.SpanSyncVerify)
+	defer rec.End(sp)
+	rec.Set(sp, events.Int(events.AttrEcosystems, len(snap.State.Shards)))
+	return verifyAikido(snap)
+}
+
 func (db *DB) syncAikidoPair(ctx context.Context, a Aikido, snap *localdb.Snapshot, force bool, fail func(error) (*SyncResult, error)) (*SyncResult, error) {
-	verified := snap != nil && snap.State.Source == aikidoSource.Name && verifyAikido(snap) == nil
+	rec := events.FromContext(ctx)
+	verified := snap != nil && snap.State.Source == aikidoSource.Name && verifyAikidoForSync(rec, snap) == nil
 	reusable := verified && a.matches(snap.State) && !force
 	resources := a.resources()
 	var bodies [2][]byte
@@ -179,15 +191,26 @@ func (db *DB) syncAikidoPair(ctx context.Context, a Aikido, snap *localdb.Snapsh
 	var downloaded int
 	fetch := func(i int, validator string) error {
 		r := resources[i]
+		sp := rec.Start(events.SpanSyncFetch)
+		defer rec.End(sp)
+		rec.Set(sp, events.Ecosystem(r.eco))
 		result, err := r.Fetch(ctx, validator)
 		if err != nil {
 			return fmt.Errorf("%s resource: %w", r.eco, err)
 		}
 		if result.NotModified {
+			rec.Set(sp, events.Enum(events.AttrStatus, events.ValueHTTP304),
+				events.Int(events.AttrBytes, 0), events.Int(events.AttrFiles, 0))
 			return nil
 		}
 		defer result.Body.Close()
 		body, err := io.ReadAll(io.LimitReader(result.Body, int64(MaxSourceDownloadBytes-downloaded+1)))
+		files := 0
+		if err == nil {
+			files = 1
+		}
+		rec.Set(sp, events.Enum(events.AttrStatus, events.ValueHTTP200),
+			events.Int(events.AttrBytes, len(body)), events.Int(events.AttrFiles, files))
 		if err != nil {
 			return fmt.Errorf("%s resource: read body: %w", r.eco, err)
 		}
@@ -246,9 +269,15 @@ func (db *DB) syncAikidoPair(ctx context.Context, a Aikido, snap *localdb.Snapsh
 	built := db.now().UTC()
 	next := map[sourcePackage]*aikidoTarget{}
 	rows := 0
+	build := rec.Start(events.SpanSyncBuild)
 	bundle, _, err := buildFeedBundle(ctx, func(yield func(datasource.Record) error) error {
 		for i, r := range resources {
+			read := rec.Start(events.SpanBuildRead)
+			before := rows
 			dropped, err := decodeAikido(ctx, bodies[i], r.eco, &rows, next, yield)
+			rec.Set(read, events.Ecosystem(r.eco), events.Int(events.AttrBytes, len(bodies[i])),
+				events.Int(events.AttrFiles, 1), events.Int(events.AttrRecords, rows-before))
+			rec.End(read)
 			if err != nil {
 				return fmt.Errorf("%s resource: %w", r.eco, err)
 			}
@@ -256,6 +285,7 @@ func (db *DB) syncAikidoPair(ctx context.Context, a Aikido, snap *localdb.Snapsh
 		}
 		return nil
 	}, aikidoSource.Name, built, nil, DefaultSourceRecordChangeFactor)
+	rec.End(build)
 	if err != nil {
 		return fail(err)
 	}
@@ -285,7 +315,7 @@ func (db *DB) syncAikidoPair(ctx context.Context, a Aikido, snap *localdb.Snapsh
 	for _, n := range counts {
 		state.RecordCount += n
 	}
-	if err := db.local.Install(bundle, state, sourceSHA(bundle)); err != nil {
+	if err := db.local.InstallContext(ctx, bundle, state, sourceSHA(bundle)); err != nil {
 		return fail(err)
 	}
 	_ = db.local.ClearFeedFailure()

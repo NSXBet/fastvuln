@@ -25,22 +25,62 @@ const (
 	SpanCheckLookup   Name = "check.lookup"   // look every query up and build the report
 	SpanDBClose       Name = "db.close"       // unmap the database
 	SpanReportRender  Name = "report.render"  // print the answer
+	SpanSyncSource    Name = "sync.source"    // one source's sync attempt
+	SpanSyncQuery     Name = "sync.query"     // poll the stream's pointer
+	SpanSyncManifest  Name = "sync.manifest"  // fetch and check the manifest
+	SpanSyncDownload  Name = "sync.download"  // stage stream files
+	SpanSyncFetch     Name = "sync.fetch"     // fetch one feed resource
+	SpanSyncVerify    Name = "sync.verify"    // verify database files
+	SpanSyncInstall   Name = "sync.install"   // make the staged database live
+	SpanSyncBuild     Name = "sync.build"     // build a local bundle
+	SpanBuildDownload Name = "build.download" // download an ecosystem dump
+	SpanBuildRead     Name = "build.read"     // read a dump or parse a feed
+	SpanBuildFST      Name = "build.fst"      // build one ecosystem's FST
+	SpanBuildPack     Name = "build.pack"     // pack the bundle
+	SpanProxyRequests Name = "proxy.requests" // counts of judged requests
+	SpanProxyRequest  Name = "proxy.request"  // a sampled judged request
 )
+
+// Valid reports whether name is a declared phase.
+func (name Name) Valid() bool {
+	switch name {
+	case SpanFlags, SpanDBLocate, SpanRefresh, SpanLockfileParse, SpanCheck,
+		SpanDBOpen, SpanCheckLookup, SpanDBClose, SpanReportRender, SpanSyncSource,
+		SpanSyncQuery, SpanSyncManifest, SpanSyncDownload, SpanSyncFetch,
+		SpanSyncVerify, SpanSyncInstall, SpanSyncBuild, SpanBuildDownload,
+		SpanBuildRead, SpanBuildFST, SpanBuildPack, SpanProxyRequests, SpanProxyRequest:
+		return true
+	}
+	return false
+}
 
 // AttrKey names a span attribute; one of the constants below.
 type AttrKey string
 
 // Attribute keys.
 const (
-	AttrQueries    AttrKey = "queries"    // int: queries checked
-	AttrVulnerable AttrKey = "vulnerable" // int: vulnerable results
-	AttrUnknown    AttrKey = "unknown"    // int: unknown results
-	AttrEcosystems AttrKey = "ecosystems" // int: ecosystems mapped
-	AttrLockfiles  AttrKey = "lockfiles"  // int: lockfiles read
-	AttrSkipped    AttrKey = "skipped"    // int: entries a scan could not check
-	AttrStatus     AttrKey = "status"     // Value: the database's freshness
-	AttrOutcome    AttrKey = "outcome"    // Value: what a sync did
-	AttrJSON       AttrKey = "json"       // bool: the answer was JSON
+	AttrQueries    AttrKey = "queries"     // int: queries checked
+	AttrVulnerable AttrKey = "vulnerable"  // int: vulnerable results
+	AttrUnknown    AttrKey = "unknown"     // int: unknown results
+	AttrEcosystems AttrKey = "ecosystems"  // int: ecosystems mapped
+	AttrLockfiles  AttrKey = "lockfiles"   // int: lockfiles read
+	AttrSkipped    AttrKey = "skipped"     // int: entries a scan could not check
+	AttrStatus     AttrKey = "status"      // Value: the database's freshness
+	AttrOutcome    AttrKey = "outcome"     // Value: what a sync did
+	AttrJSON       AttrKey = "json"        // bool: the answer was JSON
+	AttrSource     AttrKey = "source"      // Value: data source
+	AttrEcosystem  AttrKey = "ecosystem"   // Value: one ecosystem
+	AttrBytes      AttrKey = "bytes"       // int: bytes handled by this phase
+	AttrFiles      AttrKey = "files"       // int: files handled by this phase
+	AttrReused     AttrKey = "reused"      // int: files reused from the database
+	AttrRecords    AttrKey = "records"     // int: records or ranges handled
+	AttrRequests   AttrKey = "requests"    // int: proxy requests judged
+	AttrAllowed    AttrKey = "allowed"     // int: proxy requests allowed
+	AttrRefused    AttrKey = "refused"     // int: proxy policy refusals
+	AttrNoAnswer   AttrKey = "no_answer"   // int: requests without a verdict
+	AttrVerdict    AttrKey = "verdict"     // Value: proxy policy decision
+	AttrJudgeUs    AttrKey = "judge_us"    // int: time deciding
+	AttrUpstreamUs AttrKey = "upstream_us" // int: time waiting for the upstream
 )
 
 // Value is a string attribute's value; one of the constants below. There is
@@ -58,12 +98,20 @@ const (
 	ValueVerified  Value = "verified"  // AttrOutcome
 	ValueInstalled Value = "installed" // AttrOutcome
 	ValueFailed    Value = "failed"    // AttrOutcome
+	ValueOSV       Value = "osv"       // AttrSource
+	ValueAikido    Value = "aikido"    // AttrSource
+	ValueHTTP200   Value = "200"       // AttrStatus for a feed
+	ValueHTTP304   Value = "304"       // AttrStatus for a feed
+	ValueAllowed   Value = "allowed"   // AttrVerdict
+	ValueRefused   Value = "refused"   // AttrVerdict
+	ValueNoAnswer  Value = "no_answer" // AttrVerdict
+	ValueOther     Value = "other"     // AttrEcosystem
 )
 
-// Values lists every Value, for a caller mapping its own enum onto them.
+// Values lists freshness and sync outcomes for callers mapping their enums.
 var Values = []Value{ValueFresh, ValueStale, ValueMissing, ValueSkipped, ValueUnchanged, ValueVerified, ValueInstalled, ValueFailed}
 
-// ValueOf returns the declared Value equal to s; ok false when there is
+// ValueOf returns the freshness or outcome Value equal to s; ok false when there is
 // none, and the caller records nothing.
 func ValueOf(s string) (Value, bool) {
 	for _, v := range Values {
@@ -72,6 +120,23 @@ func ValueOf(s string) (Value, bool) {
 		}
 	}
 	return "", false
+}
+
+// Ecosystem classifies a shard without passing unrecognized names through.
+func Ecosystem(shard string) Attr {
+	v := Value(shard)
+	if !knownEcosystem(v) {
+		v = ValueOther
+	}
+	return Enum(AttrEcosystem, v)
+}
+
+func knownEcosystem(v Value) bool {
+	switch v {
+	case "npm", "PyPI", "Go", "crates.io", "Maven", "NuGet", "RubyGems", "Packagist", "Pub", "Hex":
+		return true
+	}
+	return false
 }
 
 type attrKind uint8
@@ -91,7 +156,10 @@ type Attr struct {
 }
 
 // Int is an integer attribute.
-func Int(k AttrKey, n int) Attr { return Attr{Key: k, kind: attrInt, n: int64(n)} }
+func Int(k AttrKey, n int) Attr { return Int64(k, int64(n)) }
+
+// Int64 is an integer attribute for counts larger than a platform int.
+func Int64(k AttrKey, n int64) Attr { return Attr{Key: k, kind: attrInt, n: n} }
 
 // Bool is a boolean attribute.
 func Bool(k AttrKey, b bool) Attr {
@@ -104,6 +172,31 @@ func Bool(k AttrKey, b bool) Attr {
 
 // Enum is a Value attribute.
 func Enum(k AttrKey, v Value) Attr { return Attr{Key: k, kind: attrValue, v: v} }
+
+// Valid checks the key, type and enum value before recording or exporting.
+func (a Attr) Valid() bool {
+	switch a.Key {
+	case AttrQueries, AttrVulnerable, AttrUnknown, AttrEcosystems, AttrLockfiles,
+		AttrSkipped, AttrBytes, AttrFiles, AttrReused, AttrRecords, AttrRequests,
+		AttrAllowed, AttrRefused, AttrNoAnswer, AttrJudgeUs, AttrUpstreamUs:
+		return a.kind == attrInt
+	case AttrJSON:
+		return a.kind == attrBool
+	case AttrStatus:
+		return a.kind == attrValue && (a.v == ValueFresh || a.v == ValueStale ||
+			a.v == ValueMissing || a.v == ValueHTTP200 || a.v == ValueHTTP304)
+	case AttrOutcome:
+		return a.kind == attrValue && (a.v == ValueSkipped || a.v == ValueUnchanged ||
+			a.v == ValueVerified || a.v == ValueInstalled || a.v == ValueFailed)
+	case AttrSource:
+		return a.kind == attrValue && (a.v == ValueOSV || a.v == ValueAikido)
+	case AttrEcosystem:
+		return a.kind == attrValue && (knownEcosystem(a.v) || a.v == ValueOther)
+	case AttrVerdict:
+		return a.kind == attrValue && (a.v == ValueAllowed || a.v == ValueRefused || a.v == ValueNoAnswer)
+	}
+	return false
+}
 
 // Any is the attribute's value: int64, bool or Value.
 func (a Attr) Any() any {
@@ -256,6 +349,9 @@ func (r *Recorder) StartIn(parent Ref, name Name) Ref {
 }
 
 func (r *Recorder) add(name Name, parent int, d time.Duration) Ref {
+	if !name.Valid() {
+		return -1
+	}
 	if len(r.spans) == MaxSpans {
 		r.dropped++
 		return -1
@@ -265,6 +361,21 @@ func (r *Recorder) add(name Name, parent int, d time.Duration) Ref {
 	}
 	r.spans = append(r.spans, Span{Name: name, Parent: parent, start: d, StartUs: d.Microseconds()})
 	return Ref(len(r.spans) - 1)
+}
+
+// RecordIn appends a completed concurrent phase, as one operation. An
+// in-flight phase never appears as an unfinished span in a snapshot.
+func (r *Recorder) RecordIn(parent Ref, name Name, start time.Time, dur time.Duration, attrs ...Attr) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if ref := r.add(name, int(parent), start.Sub(r.t0)); ref >= 0 {
+		s := &r.spans[ref]
+		s.DurUs = dur.Microseconds()
+		s.set(attrs)
+	}
 }
 
 // End closes the span ref; when it was the innermost open span, its parent
@@ -296,10 +407,16 @@ func (r *Recorder) Set(ref Ref, attrs ...Attr) {
 	if int(ref) >= len(r.spans) {
 		return
 	}
-	s := &r.spans[ref]
+	r.spans[ref].set(attrs)
+}
+
+func (s *Span) set(attrs []Attr) {
 	for _, a := range attrs {
 		if s.nattrs == MaxAttrs {
 			return
+		}
+		if !a.Valid() {
+			continue
 		}
 		s.attrs[s.nattrs] = a
 		s.nattrs++

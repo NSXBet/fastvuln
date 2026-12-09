@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 )
@@ -231,6 +232,7 @@ func buildSourceBundle(ctx context.Context, feed datasource.Feed, body []byte, n
 }
 
 func buildFeedBundle(ctx context.Context, records func(func(datasource.Record) error) error, name string, builtAt time.Time, previousCounts map[string]int, factor int) ([]byte, map[string]int, error) {
+	rec := events.FromContext(ctx)
 	byShard := map[string][]fst.ExtractedRange{}
 	metadata := map[string]*fst.AdvisoryMeta{}
 	packages := map[sourcePackage]*feedPackageStats{}
@@ -288,7 +290,10 @@ func buildFeedBundle(ctx context.Context, records func(func(datasource.Record) e
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
+		sp := rec.Start(events.SpanBuildFST)
 		data, err := fst.BuildShardFromRanges(ecosystem, records)
+		rec.Set(sp, events.Ecosystem(ecosystem), events.Int(events.AttrRecords, len(records)))
+		rec.End(sp)
 		if err != nil {
 			return nil, nil, fmt.Errorf("build %s: %w", ecosystem, err)
 		}
@@ -296,7 +301,11 @@ func buildFeedBundle(ctx context.Context, records func(func(datasource.Record) e
 		results = append(results, &fst.BuildShardResult{Shard: ecosystem, Data: data})
 	}
 	var bundle bytes.Buffer
-	if err := fst.PackBundleFromResults(&bundle, manifest, results); err != nil {
+	sp := rec.Start(events.SpanBuildPack)
+	err = fst.PackBundleFromResults(&bundle, manifest, results)
+	rec.Set(sp, events.Int(events.AttrBytes, bundle.Len()), events.Int(events.AttrEcosystems, len(results)))
+	rec.End(sp)
+	if err != nil {
 		return nil, nil, err
 	}
 	return bundle.Bytes(), counts, nil

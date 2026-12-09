@@ -386,3 +386,24 @@ func TestMarshalMatchesEncodingJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestStage14RecorderRejectsPrivateAttributes(t *testing.T) {
+	r := events.NewRecorder(time.Now())
+	r.End(r.Start(events.Name("private-phase")))
+	sp := r.Start(events.SpanCheck)
+	r.Set(sp, events.Int("private-key", 1),
+		events.Enum(events.AttrStatus, "private-value"),
+		events.Int(events.AttrStatus, 200),
+		events.Bool(events.AttrQueries, false),
+		events.Enum(events.AttrStatus, events.ValueFresh),
+		events.Int(events.AttrQueries, 2))
+	r.End(sp)
+	spans := r.Spans()
+	if len(spans) != 1 || spans[0].Name != events.SpanCheck {
+		t.Fatalf("unexpected phases: %+v", spans)
+	}
+	attrs := spans[0].Attrs()
+	if len(attrs) != 2 || attrs[0].Any() != events.ValueFresh || attrs[1].Any() != int64(2) {
+		t.Fatalf("recorder did not enforce the key and value allowlist: %+v", attrs)
+	}
+}
