@@ -178,7 +178,7 @@ func TestRecorderConcurrent(t *testing.T) {
 }
 
 // Past MaxSpans a span is counted, not recorded; past MaxLineBytes the
-// spans go, then advisories.
+// spans go, then an oversized line is refused.
 func TestCaps(t *testing.T) {
 	r := events.NewRecorder(time.Now())
 	for range events.MaxSpans + 5 {
@@ -193,30 +193,9 @@ func TestCaps(t *testing.T) {
 	if len(line) >= events.MaxLineBytes || len(ev.Spans) != events.MaxSpans {
 		t.Fatalf("a full recorder does not fit: %d bytes", len(line))
 	}
-	for i := range 5000 {
-		ev.Advisories = append(ev.Advisories, "GHSA-xxxx-yyyy-"+strings.Repeat("z", i%5))
-	}
-	line, _ = events.Marshal(&ev)
-	var back events.Event
-	if err := json.Unmarshal(line, &back); err != nil {
-		t.Fatal(err)
-	}
-	if len(line) > events.MaxLineBytes || back.Spans != nil || back.DroppedSpans != events.MaxSpans+5 || !back.Truncated || len(back.Advisories) == 0 {
-		t.Fatalf("capped line: %d bytes, %d spans, %d dropped, truncated %v, %d advisories", len(line), len(back.Spans), back.DroppedSpans, back.Truncated, len(back.Advisories))
-	}
-}
-
-func TestErrorText(t *testing.T) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	got := events.ErrorText("open " + filepath.Join(home, ".cache", "x") + ": denied")
-	if strings.Contains(got, home) || !strings.HasPrefix(got, "open ~") {
-		t.Fatalf("error text %q", got)
-	}
-	if got := events.ErrorText(strings.Repeat("x", 500)); len(got) > 210 {
-		t.Fatalf("not clipped: %d bytes", len(got))
+	ev.Severities = events.Counts{strings.Repeat("x", events.MaxLineBytes+1): 1}
+	if _, err := events.Marshal(&ev); err == nil || ev.Spans != nil || ev.DroppedSpans != events.MaxSpans+5 || !ev.Truncated {
+		t.Fatalf("capped event: %d spans, %d dropped, truncated %v, err %v", len(ev.Spans), ev.DroppedSpans, ev.Truncated, err)
 	}
 }
 
@@ -372,6 +351,10 @@ func TestTraceparent(t *testing.T) {
 func TestMarshalMatchesEncodingJSON(t *testing.T) {
 	exit, age := 1, int64(42)
 	odd := "<a&b> \"q\" \\ \n\r\t\x01 \u00e9 \u2028 \u2029 \xff \u2026"
+	for i := range 32 {
+		odd += string(rune(i))
+	}
+	odd += "\x7f\xc0\x80\xed\xa0\x80\xf0\x9f"
 	r := events.NewRecorder(time.Now())
 	sp := r.Start(events.SpanCheck)
 	r.Set(sp, events.Int(events.AttrQueries, -3), events.Bool(events.AttrJSON, false))
@@ -379,9 +362,9 @@ func TestMarshalMatchesEncodingJSON(t *testing.T) {
 	full := events.Event{
 		Kind: odd, At: time.Date(2026, 12, 9, 3, 45, 11, 331548135, time.UTC), Trigger: odd, DurationUs: 228,
 		TraceID: "t", SpanID: "s", ParentSpanID: "p", ProcessUs: 1, CPUUserUs: 2, CPUSysUs: 3, MaxRSSKB: 4,
-		FastvulnVersion: "v", OS: "o", Arch: "a", Outcome: "x", Error: odd, ErrorCode: events.ErrDisk, Bytes: 5, Files: 12, Reused: 13,
+		FastvulnVersion: "v", OS: "o", Arch: "a", Outcome: "x", ErrorCode: events.ErrDisk, Bytes: 5, Files: 12, Reused: 13,
 		Queries: 6, Vulnerable: 7, Malware: 8, Unknown: 9, Exit: &exit, Database: "fresh", AgeSeconds: &age, SyncUs: 10,
-		Advisories: []string{"GHSA-1", odd}, Severities: events.Counts{"low": 1, "critical": 2, "high": 0}, Skipped: 11,
+		Severities: events.Counts{"low": 1, "critical": 2, "high": 0}, Skipped: 11,
 		Spans: r.Spans(), DroppedSpans: 2, Truncated: true,
 	}
 	zero := 0

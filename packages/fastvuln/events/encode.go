@@ -14,15 +14,11 @@ import (
 
 // appendEvent appends ev as encoding/json would, field by field in the
 // struct's order, honouring omitempty.
-func appendEvent(b []byte, ev *Event) []byte {
+func appendEvent(b []byte, ev *Event, at []byte) []byte {
 	b = append(b, `{"v":`...)
 	b = strconv.AppendInt(b, int64(ev.V), 10)
 	b = appendStr(b, "kind", ev.Kind, false)
 	b = append(b, `,"at":`...)
-	at, err := ev.At.MarshalJSON()
-	if err != nil {
-		at = []byte(`"0001-01-01T00:00:00Z"`)
-	}
 	b = append(b, at...)
 	b = appendStr(b, "trigger", ev.Trigger, false)
 	b = appendInt(b, "duration_us", ev.DurationUs, false)
@@ -37,7 +33,6 @@ func appendEvent(b []byte, ev *Event) []byte {
 	b = appendStr(b, "os", ev.OS, true)
 	b = appendStr(b, "arch", ev.Arch, true)
 	b = appendStr(b, "outcome", ev.Outcome, true)
-	b = appendStr(b, "error", ev.Error, true)
 	b = appendStr(b, "error_code", string(ev.ErrorCode), true)
 	b = appendInt(b, "bytes", ev.Bytes, true)
 	b = appendInt(b, "files", int64(ev.Files), true)
@@ -54,16 +49,6 @@ func appendEvent(b []byte, ev *Event) []byte {
 		b = appendInt(b, "age_seconds", *ev.AgeSeconds, false)
 	}
 	b = appendInt(b, "sync_us", ev.SyncUs, true)
-	if len(ev.Advisories) > 0 {
-		b = append(b, `,"advisories":[`...)
-		for i, id := range ev.Advisories {
-			if i > 0 {
-				b = append(b, ',')
-			}
-			b = appendQuoted(b, id)
-		}
-		b = append(b, ']')
-	}
 	if len(ev.Severities) > 0 {
 		keys := make([]string, 0, len(ev.Severities))
 		for k := range ev.Severities {
@@ -171,6 +156,10 @@ func appendQuoted(b []byte, s string) []byte {
 				b = append(b, '\\', 'n')
 			case '\r':
 				b = append(b, '\\', 'r')
+			case '\b':
+				b = append(b, '\\', 'b')
+			case '\f':
+				b = append(b, '\\', 'f')
 			case '\t':
 				b = append(b, '\\', 't')
 			default:

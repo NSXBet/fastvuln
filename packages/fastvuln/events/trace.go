@@ -17,7 +17,7 @@ type Trace struct {
 }
 
 // NewTrace makes this process's identity: it adopts the trace of a valid
-// traceparent (the TRACEPARENT a parent exported) and names that span its
+// traceparent (the FASTVULN_TRACEPARENT a fastvuln parent provided) and names that span its
 // parent; otherwise it starts a trace. Ids come from math/rand: unique
 // enough to join lines, not secrets, and no syscall.
 func NewTrace(traceparent string) Trace {
@@ -30,7 +30,7 @@ func NewTrace(traceparent string) Trace {
 	return t
 }
 
-// Traceparent is the header (and TRACEPARENT value) naming this process as
+// Traceparent is the W3C value naming this process as
 // the parent of what it starts.
 func (t Trace) Traceparent() string {
 	return "00-" + t.TraceID + "-" + t.SpanID + "-" + t.Flags
