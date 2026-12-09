@@ -254,7 +254,7 @@ func judgeProxy(rep *fastvuln.Report, ecosystem string, stderr io.Writer) (strin
 			return "", fmt.Errorf("unknown verdict for %s@%s (%s)", r.Name, r.Version, r.Reason)
 		}
 	}
-	return judge(rep, ecosystem, stderr), nil
+	return "", nil
 }
 
 // finish prints what the proxy kept back (warnings, then why downloads

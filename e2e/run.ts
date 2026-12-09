@@ -6,14 +6,14 @@
 //   E2E_ONLY=npm,uv bun e2e/run.ts some of them
 //   E2E_SHOW=1 bun e2e/run.ts      print what each tool printed
 //   E2E_REQUIRE=1                  a manager missing from PATH fails the run (CI)
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { childEnvironment } from "./child-env";
 import { POETRY_VERSION, startWheelIndex } from "./poetry";
-import { PACKAGES, startServer, VERSION } from "./server";
+import { BUILD_MARKER, EDITABLE, editableProject, HASH_PIN, MARKER_ENV, PACKAGES, PRIVATE_WHEEL, ROLLOVER, SOURCE_ONLY, startPipTLS, startServer, SUBPROJECT, VERSION } from "./server";
 
 const ROOT = resolve(import.meta.dir, "..");
 const WORK = mkdtempSync(join(tmpdir(), "fastvuln-e2e-"));
@@ -110,6 +110,7 @@ const env: Record<string, string | undefined> = {
   FASTVULN_SYNC: undefined,
   FASTVULN_MAX_AGE: undefined,
   FASTVULN_ALLOW_STALE: undefined,
+  FASTVULN_ALLOW_SOURCE_BUILD: undefined,
   FASTVULN_FATAL_SEVERITY: undefined,
   FASTVULN_HOOK: undefined,
   FASTVULN_TRIGGER: undefined,
@@ -206,8 +207,8 @@ const sitePackages = (venv: string, pkg: string) => {
   return readdirSync(lib).some((py) => existsSync(join(lib, py, "site-packages", pyMod(pkg))));
 };
 const packageJSON = (dir: string) => writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "e2e", version: "1.0.0", private: true }));
-const pyproject = (dir: string, extra = "") =>
-  writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "e2e"\nversion = "0.1.0"\nrequires-python = ">=3.9"\ndependencies = []\n${extra}`);
+const pyproject = (dir: string, extra = "", dependencies: string[] = []) =>
+  writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "e2e"\nversion = "0.1.0"\nrequires-python = ">=3.9"\ndependencies = ${JSON.stringify(dependencies)}\n${extra}`);
 
 const BUN_TEMPLATE = join(WORK, "bun-template");
 const POETRY_PLUGIN = join(WORK, "poetry-plugin");
@@ -318,7 +319,7 @@ const managers: Manager[] = [
   },
   {
     name: "pip",
-    tools: ["python3"],
+    tools: ["python3", "openssl"],
     async setup() {
       // pip comes from a venv: python -m venv bundles it, no download.
       const venv = join(WORK, "pip-venv");
@@ -432,6 +433,310 @@ for (const m of managers) {
     if (!ok) failed = true;
     results.push({ manager: m.name, case: c.name, ok, detail: ok ? got : `want ${c.want}, got ${got}; feed requests: ${server.feedRequests() - before}\n${indent(r.out)}`, ms: r.ms, code: r.code, out: r.out });
   }
+  if (m.name === "pip" || m.name === "uv") {
+    const installers: { name: string; install: Manager["install"]; installed: Manager["installed"]; project?: (dir: string, pkg: string) => void }[] = [
+      { name: m.name === "uv" ? "uv add" : "pip", install: m.install, installed: m.installed },
+    ];
+    if (m.name === "uv") {
+      installers.push({
+        name: "uv pip",
+        install: (pkg) => ["fastvuln", "uv", "pip", "install", "--quiet", "--target", "site", `${pkg}==${VERSION}`],
+        installed: (dir, pkg) => existsSync(join(dir, "site", pyMod(pkg))),
+      }, {
+        name: "uv sync",
+        install: () => ["fastvuln", "uv", "sync"],
+        installed: m.installed,
+        project: (dir, pkg) => pyproject(dir, "", [`${pkg}==${VERSION}`]),
+      });
+    }
+    for (const installer of installers) {
+      for (const optIn of [false, true]) {
+        const pkg = optIn ? PACKAGES.clean : SOURCE_ONLY;
+        const name = optIn ? "wheel install with source opt-in warns" : "source-only package refused";
+        const dir = join(WORK, "cases", `${installer.name}-source-${optIn}`);
+        mkdirSync(dir, { recursive: true });
+        (installer.project ?? m.project)(dir, pkg);
+        const before = server.sourceRequests();
+        const r = await run(installer.install(pkg), { cwd: dir, env: {
+          ...env,
+          FASTVULN_CACHE_DIR: FRESH,
+          FASTVULN_ALLOW_SOURCE_BUILD: optIn ? "1" : undefined,
+        } });
+        const installed = installer.installed(dir, pkg);
+        const expected = optIn ? /warning: FASTVULN_ALLOW_SOURCE_BUILD is set/ : /package code before the check.*FASTVULN_ALLOW_SOURCE_BUILD=1/;
+        const after = server.sourceRequests();
+        const checkRequests = m.name === "pip" && !optIn;
+        // pip rejects the index candidate before it needs the archive.
+        const requestsOK = !checkRequests || (after.index > before.index && after.archive === before.archive);
+        const requests = checkRequests ? `, source index requests ${after.index - before.index}, archive requests ${after.archive - before.archive}` : "";
+        const ok = r.code === (optIn ? 0 : 2) && installed === optIn && expected.test(r.out) && requestsOK;
+        if (!ok) failed = true;
+        results.push({
+          manager: m.name, case: `${installer.name}: ${name}`, ok, ms: r.ms, out: r.out,
+          detail: `exit ${r.code}, ${installed ? "installed" : "not installed"}${requests}${ok ? "" : `\n${indent(r.out)}`}`,
+        });
+      }
+      // BUILD_MARKER's build backend writes MARKER_ENV's file from every
+      // hook: without the opt-in no hook may run; with it the build runs
+      // (the positive control that the fixture really executes code).
+      for (const optIn of [false, true]) {
+        const dir = join(WORK, "cases", `${installer.name}-marker-${optIn}`);
+        mkdirSync(dir, { recursive: true });
+        (installer.project ?? m.project)(dir, BUILD_MARKER);
+        const marker = join(WORK, "markers", `${installer.name.replace(" ", "-")}-${optIn}`);
+        mkdirSync(join(WORK, "markers"), { recursive: true });
+        const r = await run(installer.install(BUILD_MARKER), { cwd: dir, env: {
+          ...env,
+          FASTVULN_CACHE_DIR: FRESH,
+          FASTVULN_ALLOW_SOURCE_BUILD: optIn ? "1" : undefined,
+          UV_CACHE_DIR: join(dir, "uv-cache"),
+          PIP_CACHE_DIR: join(dir, "pip-cache"),
+          [MARKER_ENV]: marker,
+        } });
+        const installed = installer.installed(dir, BUILD_MARKER);
+        const hooks = existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : [];
+        const ok = optIn
+          ? r.code === 0 && installed && hooks.includes("build_wheel")
+          : r.code === 2 && !installed && !existsSync(marker) && /FASTVULN_ALLOW_SOURCE_BUILD=1/.test(r.out);
+        if (!ok) failed = true;
+        results.push({
+          manager: m.name, case: `${installer.name}: build backend ${optIn ? "runs with source opt-in" : "never runs"}`, ok, ms: r.ms, out: r.out,
+          detail: `exit ${r.code}, ${installed ? "installed" : "not installed"}, hooks run: ${hooks.join(" ") || "none"}${ok ? "" : `\n${indent(r.out)}`}`,
+        });
+      }
+    }
+    if (m.name === "pip") {
+      const pipEnv = { ...env, FASTVULN_CACHE_DIR: FRESH, PIP_NO_INPUT: "1" };
+      const tlsDir = join(WORK, "cases", "pip-install-tls-config");
+      mkdirSync(tlsDir, { recursive: true });
+      const cert = join(tlsDir, "fixture CA.pem");
+      const key = join(tlsDir, "fixture-key.pem");
+      const opensslConfig = join(tlsDir, "openssl.cnf");
+      writeFileSync(opensslConfig, `[req]\nprompt = no\ndistinguished_name = subject\nx509_extensions = cert_ext\n[subject]\nCN = fastvuln loopback\n[cert_ext]\nsubjectAltName = IP:127.0.0.1\nbasicConstraints = critical,CA:TRUE\n`);
+      await must("pip: generate a temporary loopback TLS certificate", run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-config", opensslConfig,
+        "-keyout", key, "-out", cert,
+      ], { cwd: tlsDir, env: pipEnv }));
+      const tls = startPipTLS(readFileSync(cert), readFileSync(key));
+      try {
+        const config = join(tlsDir, "pip.conf");
+        writeFileSync(config, `[install]\ncert = ${cert}\nindex-url = ${tls.index}\n[download]\ncert = ${join(tlsDir, "wrong.pem")}\n`);
+        const tlsEnv = { ...pipEnv, PIP_CONFIG_FILE: config, PIP_INDEX_URL: undefined, PIP_EXTRA_INDEX_URL: undefined,
+          PIP_TRUSTED_HOST: undefined, PIP_CERT: undefined, PIP_CLIENT_CERT: undefined, REQUESTS_CA_BUNDLE: undefined, CURL_CA_BUNDLE: undefined };
+        const args = ["install", "--no-cache-dir", "--disable-pip-version-check", "--no-input", "--target", "site", `${PRIVATE_WHEEL}==${VERSION}`];
+        const native = await run(["pip", "--isolated", ...args, "--dry-run"], { cwd: tlsDir, env: tlsEnv });
+        const wrapped = await run(["fastvuln", "pip", "--isolated", ...args], { cwd: tlsDir, env: tlsEnv });
+        const ok = native.code === 0 && wrapped.code === 0 && m.installed(tlsDir, PRIVATE_WHEEL);
+        if (!ok) failed = true;
+        results.push({ manager: m.name, case: "pip: install-scoped TLS and index settings reach staging", ok,
+          ms: native.ms + wrapped.ms, out: wrapped.out,
+          detail: `preview exit ${native.code}, wrapper exit ${wrapped.code}${ok ? "" : `\n${indent(native.out + wrapped.out)}`}` });
+      } finally {
+        tls.stop();
+      }
+      const srcDir = join(WORK, "cases", "pip-source-subproject");
+      mkdirSync(srcDir, { recursive: true });
+      const src = await run(["fastvuln", "pip", "install", "--target", "site", `${SUBPROJECT} @ ${server.subprojectLink}`], {
+        cwd: srcDir, env: { ...pipEnv, FASTVULN_ALLOW_SOURCE_BUILD: "1", [MARKER_ENV]: join(srcDir, "build-hooks") },
+      });
+      const module = join(srcDir, "site", pyMod(SUBPROJECT), "__init__.py");
+      const selected = existsSync(module) ? readFileSync(module, "utf8").trim() : "not installed";
+      const srcOK = src.code === 0 && selected === "BUILT = 'subproject'";
+      if (!srcOK) failed = true;
+      results.push({ manager: m.name, case: "pip: source archive installs the requested subproject", ok: srcOK, ms: src.ms, out: src.out,
+        detail: `exit ${src.code}, ${selected}${srcOK ? "" : `\n${indent(src.out)}`}` });
+
+      for (const [label, name, inputs] of [
+        ["user hash overrides incorrect index metadata", HASH_PIN, `${HASH_PIN}==${VERSION} --hash=sha256:${server.userHash}\n`],
+        ["requirements-file index credentials", PRIVATE_WHEEL, `--index-url ${server.url.replace("http://", "http://fixture:local-only@")}/private/simple/\n${PRIVATE_WHEEL}==${VERSION}\n`],
+      ] as const) {
+        const dir = join(WORK, "cases", name);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, "requirements.txt"), "-r inputs.txt\n");
+        writeFileSync(join(dir, "inputs.txt"), inputs);
+        const native = await run(["pip", "install", "--dry-run", "-r", "requirements.txt"], { cwd: dir, env: pipEnv });
+        const wrapped = await run(["fastvuln", "pip", "install", "--target", "site", "-r", "requirements.txt"], { cwd: dir, env: pipEnv });
+        const ok = native.code === 0 && wrapped.code === 0 && m.installed(dir, name);
+        if (!ok) failed = true;
+        results.push({ manager: m.name, case: `pip: ${label}`, ok, ms: native.ms + wrapped.ms, out: wrapped.out,
+          detail: `preview exit ${native.code}, wrapper exit ${wrapped.code}${ok ? "" : `\n${indent(native.out + wrapped.out)}`}` });
+      }
+      for (const dependency of [PACKAGES.clean, PACKAGES.vuln]) {
+        const dir = join(WORK, "cases", `pip-editable-${dependency}`);
+        const checkout = join(dir, "checkout");
+        mkdirSync(checkout, { recursive: true });
+        for (const [name, contents] of Object.entries(editableProject(dependency))) writeFileSync(join(checkout, name), contents);
+        const wrapped = await run(["fastvuln", "pip", "install", "--target", "site", "-e", "./checkout"], {
+          cwd: dir, env: { ...pipEnv, FASTVULN_ALLOW_SOURCE_BUILD: "1" },
+        });
+        const info = join(dir, "site", `${pyMod(EDITABLE)}-${VERSION}.dist-info`, "direct_url.json");
+        const edited = existsSync(info) && JSON.parse(readFileSync(info, "utf8")).dir_info?.editable === true;
+        const ok = dependency === PACKAGES.clean
+          ? wrapped.code === 0 && edited && m.installed(dir, dependency) && readFileSync(join(dir, "site", "fv_editable.pth"), "utf8").trim() === checkout
+          : wrapped.code === 1 && !edited && !m.installed(dir, dependency) && wrapped.out.includes(`high vulnerability in ${dependency}@${VERSION}`);
+        if (!ok) failed = true;
+        results.push({ manager: m.name, case: `pip: local editable with ${dependency}`, ok, ms: wrapped.ms, out: wrapped.out,
+          detail: `exit ${wrapped.code}, editable ${edited}${ok ? "" : `\n${indent(wrapped.out)}`}` });
+      }
+
+      const dir = join(WORK, "cases", "pip-index-rollover");
+      mkdirSync(dir, { recursive: true });
+      const r = await run(["fastvuln", "pip", "install", "--no-cache-dir", "--target", "site", ROLLOVER], {
+        cwd: dir, env: { ...env, FASTVULN_CACHE_DIR: FRESH },
+      });
+      const info = `${pyMod(ROLLOVER)}-${VERSION}.dist-info`;
+      const ok = r.code === 0 && existsSync(join(dir, "site", info)) &&
+        !existsSync(join(dir, "site", `${pyMod(ROLLOVER)}-2.0.0.dist-info`)) && m.installed(dir, PACKAGES.clean);
+      if (!ok) failed = true;
+      results.push({ manager: m.name, case: "pip: index changes after preview", ok, ms: r.ms, out: r.out,
+        detail: `exit ${r.code}${ok ? "" : `\n${indent(r.out)}`}` });
+
+      for (const [i, args, file, contents] of [
+        [0, ["-rrequirements.txt"], "requirements.txt", `${PACKAGES.clean}==${VERSION}`],
+        [1, ["-r=requirements.txt"], "=requirements.txt", `${PACKAGES.clean}==${VERSION}`],
+        [2, ["-c=constraints.txt", PACKAGES.clean], "=constraints.txt", `${PACKAGES.clean}==${VERSION}`],
+        [3, ["-cconstraints.txt", PACKAGES.clean], "constraints.txt", `${PACKAGES.clean}==${VERSION}`],
+      ] as const) {
+        const attachedDir = join(WORK, "cases", `pip-attached-${i}`);
+        mkdirSync(attachedDir, { recursive: true });
+        writeFileSync(join(attachedDir, file), contents + "\n");
+        const pipEnv = { ...env, FASTVULN_CACHE_DIR: FRESH };
+        const native = await run(["pip", "install", "--dry-run", ...args], { cwd: attachedDir, env: pipEnv });
+        const wrapped = await run(["fastvuln", "pip", "install", "--target", "site", ...args], { cwd: attachedDir, env: pipEnv });
+        const ok = native.code === 0 && native.out.includes(`Would install ${PACKAGES.clean}-${VERSION}`) &&
+          wrapped.code === 0 && m.installed(attachedDir, PACKAGES.clean);
+        if (!ok) failed = true;
+        results.push({ manager: m.name, case: `pip: native attached option ${args[0]}`, ok,
+          ms: native.ms + wrapped.ms, out: wrapped.out,
+          detail: `pip exit ${native.code}, wrapper exit ${wrapped.code}${ok ? "" : `\n${indent(native.out + wrapped.out)}`}` });
+      }
+    }
+    if (m.name === "uv") {
+      for (const [name, args] of [
+        ["add --no-sync", ["add", "--no-sync", BUILD_MARKER]],
+        ["tool run", ["tool", "run", "--from", BUILD_MARKER, "fixture-command", "--no-build"]],
+      ] as const) {
+        const resolveDir = join(WORK, "cases", `uv-build-${args[0]}`);
+        mkdirSync(resolveDir, { recursive: true });
+        pyproject(resolveDir);
+        const markerPath = join(resolveDir, "build-hooks");
+        const resolve = await run(["fastvuln", "uv", ...args], {
+          cwd: resolveDir, env: { ...env, UV_CACHE_DIR: join(resolveDir, "cache"), UV_NO_BUILD: "0",
+            [MARKER_ENV]: markerPath, FASTVULN_CACHE_DIR: FRESH },
+        });
+        const hooksRan = existsSync(markerPath);
+        const safe = resolve.code !== 0 && !hooksRan;
+        if (!safe) failed = true;
+        results.push({ manager: m.name, case: `uv ${name}: no source metadata build`, ok: safe, ms: resolve.ms, out: resolve.out,
+          detail: `exit ${resolve.code}, hooks ran: ${hooksRan}${safe ? "" : `\n${indent(resolve.out)}`}` });
+      }
+
+      const syncDir = join(WORK, "cases", "uv-unchanged-sync");
+      mkdirSync(syncDir, { recursive: true });
+      pyproject(syncDir, "", [`${PACKAGES.vuln}==${VERSION}`]);
+      const uvEnv = { ...env, FASTVULN_CACHE_DIR: FRESH };
+      await must("uv: seed an installed vulnerable dependency", run(["uv", "sync"], { cwd: syncDir, env: uvEnv }));
+      const unchanged = await run(["fastvuln", "uv", "sync", "--locked"], { cwd: syncDir, env: uvEnv });
+      const blocked = unchanged.code === 1 && unchanged.out.includes(`high vulnerability in ${PACKAGES.vuln}@${VERSION}`);
+      if (!blocked) failed = true;
+      results.push({
+        manager: m.name, case: "uv sync: already-installed vulnerable dependency", ok: blocked,
+        ms: unchanged.ms, out: unchanged.out, detail: `exit ${unchanged.code}${blocked ? "" : `\n${indent(unchanged.out)}`}`,
+      });
+
+      const runDir = join(WORK, "cases", "uv-stale-run");
+      mkdirSync(runDir, { recursive: true });
+      pyproject(runDir);
+      await must("uv: seed a current lock", run(["uv", "lock"], { cwd: runDir, env: uvEnv }));
+      const runArgs = ["fastvuln", "uv", "run", "python", "-c", "print('ran-user-command')"];
+      const current = await run(runArgs, { cwd: runDir, env: uvEnv });
+      for (const inline of [false, true]) {
+        const header = inline ? "# /// script\n# dependencies = []\n# ///\n" : "";
+        writeFileSync(join(runDir, "task.py"), header + "print('ran-script')\n");
+        const script = await run(["fastvuln", "uv", "run", "task.py"], { cwd: runDir, env: uvEnv });
+        const ok = inline ? script.code === 2 && !script.out.includes("ran-script") : script.code === 0 && script.out.includes("ran-script");
+        if (!ok) failed = true;
+        results.push({ manager: m.name, case: `uv run: ${inline ? "inline metadata refused" : "plain script runs"}`, ok,
+          ms: script.ms, out: script.out, detail: `exit ${script.code}${ok ? "" : `\n${indent(script.out)}`}` });
+      }
+      const originalLock = readFileSync(join(runDir, "uv.lock"), "utf8");
+      pyproject(runDir, "", [`${PACKAGES.clean}==${VERSION}`]);
+      // Freshness depends on manifest contents, not file timestamps.
+      utimesSync(join(runDir, "pyproject.toml"), 1, 1);
+      const stale = await run(runArgs, { cwd: runDir, env: uvEnv });
+      const refused = current.code === 0 && current.out.includes("ran-user-command") &&
+        stale.code === 2 && !stale.out.includes("ran-user-command") && stale.out.includes("fastvuln uv sync") &&
+        readFileSync(join(runDir, "uv.lock"), "utf8") === originalLock && !m.installed(runDir, PACKAGES.clean);
+      if (!refused) failed = true;
+      results.push({
+        manager: m.name, case: "uv run: stale lock after editing dependencies", ok: refused,
+        ms: current.ms + stale.ms, out: stale.out,
+        detail: `current exit ${current.code}, stale exit ${stale.code}${refused ? "" : `\n${indent(current.out + stale.out)}`}`,
+      });
+
+      const runExtraDir = join(WORK, "cases", "uv-run-source-extra");
+      mkdirSync(runExtraDir, { recursive: true });
+      pyproject(runExtraDir, `\n[project.optional-dependencies]\nsource = ["${BUILD_MARKER}==${VERSION}"]\n`, [`${PACKAGES.clean}==${VERSION}`]);
+      await must("uv: lock a project with a source-only extra", run(["uv", "lock"], {
+        cwd: runExtraDir, env: { ...uvEnv, [MARKER_ENV]: join(runExtraDir, "seed-build-hooks") },
+      }));
+      for (const extra of [false, true]) {
+        const opts = extra ? ["--extra", "source"] : [];
+        const r = await run(["fastvuln", "uv", "run", ...opts, "python", "-c", "print('ran-user-command')"], {
+          cwd: runExtraDir, env: uvEnv,
+        });
+        const ran = r.out.includes("ran-user-command");
+        const ok = extra ? r.code === 2 && !ran && /source build/.test(r.out) : r.code === 0 && ran;
+        if (!ok) failed = true;
+        results.push({ manager: m.name, case: `uv run: source extra ${extra ? "selected" : "not selected"}`, ok,
+          ms: r.ms, out: r.out, detail: `exit ${r.code}${ok ? "" : `\n${indent(r.out)}`}` });
+      }
+
+      for (const extra of [false, true]) {
+        const dir = join(WORK, "cases", `uv-frozen-extra-${extra}`);
+        mkdirSync(dir, { recursive: true });
+        pyproject(dir, `\n[project.optional-dependencies]\nsource = ["${SOURCE_ONLY}==${VERSION}"]\n`, [`${PACKAGES.clean}==${VERSION}`]);
+        const index = `${server.url}/simple/`;
+        const wheel = `${server.url}/files/${pyMod(PACKAGES.clean)}-${VERSION}-py3-none-any.whl`;
+        const source = `${server.url}/files/${pyMod(SOURCE_ONLY)}-${VERSION}.tar.gz`;
+        writeFileSync(join(dir, "uv.lock"), `version = 1
+revision = 5
+requires-python = ">=3.9"
+
+[[package]]
+name = "e2e"
+version = "0.1.0"
+source = { virtual = "." }
+dependencies = [{ name = "${PACKAGES.clean}" }]
+[package.optional-dependencies]
+source = [{ name = "${SOURCE_ONLY}" }]
+
+[[package]]
+name = "${PACKAGES.clean}"
+version = "${VERSION}"
+source = { registry = "${index}" }
+wheels = [{ url = "${wheel}" }]
+
+[[package]]
+name = "${SOURCE_ONLY}"
+version = "${VERSION}"
+source = { registry = "${index}" }
+sdist = { url = "${source}" }
+`);
+        const r = await run(["fastvuln", "uv", "sync", "--frozen", ...(extra ? ["--extra", "source"] : [])], {
+          cwd: dir,
+          env: { ...env, FASTVULN_CACHE_DIR: FRESH },
+        });
+        const clean = m.installed(dir, PACKAGES.clean);
+        const ok = extra ? r.code === 2 && !clean && /source build/.test(r.out) : r.code === 0 && clean;
+        if (!ok) failed = true;
+        results.push({
+          manager: m.name, case: `uv sync: source extra ${extra ? "selected" : "not selected"}`, ok, ms: r.ms, out: r.out,
+          detail: `exit ${r.code}${ok ? "" : `\n${indent(r.out)}`}`,
+        });
+      }
+    }
+  }
 }
 
 // --- the install proxy: FASTVULN_PROXY=1 ---
@@ -486,6 +791,7 @@ type ProxyCase = {
 };
 
 const proxyAllowed = (pkg: string) => new RegExp(`fastvuln proxy: allow GET \\S*${pkg.replaceAll("-", "[-_]")}-`);
+const proxyAllowedTwice = (pkg: string) => new RegExp(`${proxyAllowed(pkg).source}[^\\n]*\\n[\\s\\S]*${proxyAllowed(pkg).source}`);
 const proxyRefused = /fastvuln proxy: refuse/;
 const blockedBy = (id: string) => () => new RegExp(`fastvuln blocked the install:[\\s\\S]*${id}`);
 const itRan = (pkg: string) => new RegExp(`^ran ${pkg}$`, "m");
@@ -536,15 +842,23 @@ const proxyCases: ProxyCase[] = [
     project: (dir) => writeFileSync(join(dir, "pip.conf"), `[global]\nproxy = ${userProxyURL}\n`),
     env: (dir) => ({ PIP_CONFIG_FILE: join(dir, "pip.conf") }),
     cmd: (pkg) => ["fastvuln", "pip", "download", "--no-deps", "-d", "out", `${pkg}==${VERSION}`], want: "ok", says: proxyAllowed, served: true, via: true },
-  { tool: "pip", name: "proxy, cold cache: a clean package installs through it", pkg: "clean",
-    cmd: (pkg) => ["fastvuln", "pip", "install", "--target", "site", `${pkg}==${VERSION}`], want: "ok", says: proxyAllowed, served: true },
+  { tool: "pip", name: "proxy: pip preview and staging each download through it", pkg: "clean",
+    cmd: (pkg) => ["fastvuln", "pip", "install", "--no-cache-dir", "--target", "site", `${pkg}==${VERSION}`],
+    want: "ok", says: proxyAllowedTwice, served: true },
   { tool: "pip", name: "proxy, warm cache: the pre-install check still refuses", pkg: "evil",
     warm: (pkg) => ["pip", "download", "--no-deps", "-d", "warm", `${pkg}==${VERSION}`],
     cmd: (pkg) => ["fastvuln", "pip", "install", "--target", "site", `${pkg}==${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: proxyRefused, served: false },
 
-  // uv: --with adds a package no lockfile names.
-  { tool: "uv", name: "proxy, cold cache: uv run --with malware refused at the download", pkg: "evil",
+  // Proxy-only mode still sees --with downloads if the precheck is disabled.
+  { tool: "uv", name: "proxy-only: uv run --with malware refused at the download", pkg: "evil",
+    env: () => ({ FASTVULN_HOOK: "0" }),
     cmd: (pkg) => ["fastvuln", "uv", "run", "--no-project", "--with", `${pkg}==${VERSION}`, "python", "-c", "print('ran python')"], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
+  { tool: "uv", name: "proxy: uv pip preview refuses malware before a download", pkg: "evil",
+    cmd: (pkg) => ["fastvuln", "uv", "pip", "install", "--target", "site", `${pkg}==${VERSION}`],
+    want: "refused", says: () => /fastvuln proxy: refuse[\s\S]*MAL-2026-e2e/, served: false },
+  { tool: "uv", name: "proxy: checked uv run still refuses --with", pkg: "clean",
+    cmd: (pkg) => ["fastvuln", "uv", "run", "--with", `${pkg}==${VERSION}`, "python", "-c", "print('ran python')"],
+    want: "refused", says: () => /uv run extra requirements are not checked/, silent: /^ran /m, served: false },
   { tool: "uv", name: "proxy, cold cache: a clean package installs through it", pkg: "clean", project: (dir) => pyproject(dir),
     cmd: (pkg) => ["fastvuln", "uv", "add", `${pkg}==${VERSION}`], want: "ok", says: proxyAllowed, served: true },
   { tool: "uv", name: "proxy, warm cache: the pre-install check still refuses", pkg: "evil", project: (dir) => pyproject(dir),

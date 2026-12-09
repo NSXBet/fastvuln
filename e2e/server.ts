@@ -3,7 +3,7 @@
 //   /osv/<ecosystem>/all.zip   OSV dumps fastvuln-build builds the bundle from
 //   /v2/...                    an anonymous OCI registry the bundle is published to
 //   /npm/<name>                an npm registry (packuments and tarballs)
-//   /simple/<name>/            a PyPI simple index (PEP 503) with wheels
+//   /simple/<name>/            a PyPI simple index (PEP 503)
 //
 // Every package is also a command of its own name (an npm bin, a Python
 // console script) that prints the name, so npx and uvx have something to run.
@@ -22,6 +22,18 @@ export const PACKAGES = {
   feed: "fv-feed", // Aikido-only malware: refused
 } as const;
 export const VERSION = "1.0.0";
+export const SOURCE_ONLY = "fv-source-only";
+export const ROLLOVER = "fv-index-rollover";
+export const HASH_PIN = "fv-user-hash";
+export const PRIVATE_WHEEL = "fv-private-wheel";
+export const SUBPROJECT = "fv-subproject";
+export const EDITABLE = "fv-editable";
+// BUILD_MARKER's only distribution is an sdist whose in-tree PEP 517 backend
+// appends the hook's name to the file named by MARKER_ENV before doing
+// anything else, so any build of it, even one only for metadata, leaves
+// that file behind.
+export const BUILD_MARKER = "fv-build-marker";
+export const MARKER_ENV = "FV_E2E_MARKER";
 
 function osvRecords(ecosystem: "npm" | "PyPI") {
   const type = ecosystem === "npm" ? "SEMVER" : "ECOSYSTEM";
@@ -55,12 +67,13 @@ function npmTarball(name: string): Uint8Array {
   ]);
 }
 
-function wheel(name: string): { file: string; data: Uint8Array } {
+function wheel(name: string, version = VERSION, dependencies: string[] = []): { file: string; data: Uint8Array } {
   const mod = name.replaceAll("-", "_");
-  const info = `${mod}-${VERSION}.dist-info`;
+  const info = `${mod}-${version}.dist-info`;
   const files: Record<string, string> = {
     [`${mod}/__init__.py`]: `NAME = ${JSON.stringify(name)}\n\n\ndef main():\n    print("ran " + NAME)\n`,
-    [`${info}/METADATA`]: `Metadata-Version: 2.1\nName: ${name}\nVersion: ${VERSION}\n`,
+    [`${info}/METADATA`]: `Metadata-Version: 2.1\nName: ${name}\nVersion: ${version}\n` +
+      dependencies.map((dep) => `Requires-Dist: ${dep}\n`).join(""),
     [`${info}/WHEEL`]: "Wheel-Version: 1.0\nGenerator: fastvuln-e2e\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
     [`${info}/entry_points.txt`]: `[console_scripts]\n${name} = ${mod}:main\n`,
   };
@@ -72,19 +85,144 @@ function wheel(name: string): { file: string; data: Uint8Array } {
     .concat(`${info}/RECORD,,`)
     .join("\n");
   files[`${info}/RECORD`] = record + "\n";
-  return { file: `${mod}-${VERSION}-py3-none-any.whl`, data: zip(Object.entries(files).map(([name, data]) => ({ name, data }))) };
+  return { file: `${mod}-${version}-py3-none-any.whl`, data: zip(Object.entries(files).map(([name, data]) => ({ name, data }))) };
 }
 
-// served lists the package files (npm tarballs, wheels) handed out so far,
-// by file name: a test that says "nothing was downloaded" reads it.
+export function editableProject(dependency: string): Record<string, string> {
+  const info = `fv_editable-${VERSION}.dist-info`;
+  return {
+    "pyproject.toml": `[build-system]\nrequires = []\nbuild-backend = "backend"\nbackend-path = ["."]\n`,
+    "fv_editable.py": "VALUE = 'from checkout'\n",
+    "backend.py": `import pathlib, zipfile
+
+def build_editable(wheel_directory, config_settings=None, metadata_directory=None):
+    name = 'fv_editable-${VERSION}-py3-none-any.whl'
+    files = {
+        'fv_editable.pth': str(pathlib.Path(__file__).resolve().parent) + '\\n',
+        '${info}/METADATA': 'Metadata-Version: 2.1\\nName: ${EDITABLE}\\nVersion: ${VERSION}\\nRequires-Dist: ${dependency}==${VERSION}\\n',
+        '${info}/WHEEL': 'Wheel-Version: 1.0\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n',
+    }
+    files['${info}/RECORD'] = ''.join(path + ',,\\n' for path in files) + '${info}/RECORD,,\\n'
+    with zipfile.ZipFile(pathlib.Path(wheel_directory) / name, 'w') as archive:
+        for path, data in files.items():
+            archive.writestr(path, data)
+    return name
+`,
+  };
+}
+
+// markerSdist builds BUILD_MARKER's sdist. requires = [] keeps the isolated
+// build environment empty: no setuptools, no index request.
+function markerSdist(project = BUILD_MARKER, subdirectory = ""): { file: string; data: Uint8Array } {
+  const mod = project.replaceAll("-", "_");
+  const dir = `${mod}-${VERSION}`;
+  const metadata = `Metadata-Version: 2.1\nName: ${project}\nVersion: ${VERSION}\n`;
+  const backend = String.raw`import base64, hashlib, os, zipfile
+
+MOD = ${JSON.stringify(mod)}
+VERSION = ${JSON.stringify(VERSION)}
+METADATA = ${JSON.stringify(metadata)}
+WHEEL = "Wheel-Version: 1.0\nGenerator: fastvuln-e2e\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
+INFO = MOD + "-" + VERSION + ".dist-info"
+
+
+def _mark(hook):
+    with open(os.environ[${JSON.stringify(MARKER_ENV)}], "a") as f:
+        f.write(hook + "\n")
+
+
+def get_requires_for_build_wheel(config_settings=None):
+    _mark("get_requires_for_build_wheel")
+    return []
+
+
+def get_requires_for_build_sdist(config_settings=None):
+    _mark("get_requires_for_build_sdist")
+    return []
+
+
+def get_requires_for_build_editable(config_settings=None):
+    _mark("get_requires_for_build_editable")
+    return []
+
+
+def prepare_metadata_for_build_wheel(metadata_directory, config_settings=None):
+    _mark("prepare_metadata_for_build_wheel")
+    os.makedirs(os.path.join(metadata_directory, INFO))
+    for name, data in (("METADATA", METADATA), ("WHEEL", WHEEL)):
+        with open(os.path.join(metadata_directory, INFO, name), "w") as f:
+            f.write(data)
+    return INFO
+
+
+def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
+    _mark("build_wheel")
+    files = {MOD + "/__init__.py": "BUILT = True\n", INFO + "/METADATA": METADATA, INFO + "/WHEEL": WHEEL}
+    record = []
+    for path, data in files.items():
+        raw = data.encode()
+        digest = base64.urlsafe_b64encode(hashlib.sha256(raw).digest()).rstrip(b"=").decode()
+        record.append(path + ",sha256=" + digest + "," + str(len(raw)))
+    record.append(INFO + "/RECORD,,")
+    files[INFO + "/RECORD"] = "\n".join(record) + "\n"
+    name = MOD + "-" + VERSION + "-py3-none-any.whl"
+    with zipfile.ZipFile(os.path.join(wheel_directory, name), "w") as z:
+        for path, data in files.items():
+            z.writestr(path, data)
+    return name
+
+
+def build_sdist(sdist_directory, config_settings=None):
+    _mark("build_sdist")
+    raise NotImplementedError("the e2e fixture builds wheels only")
+`;
+  const projectFiles = (path: string, code: string) => [
+    { name: `${path}/PKG-INFO`, data: metadata },
+    { name: `${path}/pyproject.toml`, data: `[build-system]\nrequires = []\nbuild-backend = "backend"\nbackend-path = ["."]\n\n[project]\nname = "${project}"\nversion = "${VERSION}"\ndynamic = ["dependencies"]\n` },
+    { name: `${path}/backend.py`, data: code },
+  ];
+  const entries = subdirectory
+    ? [...projectFiles(dir, backend.replace("BUILT = True", "BUILT = 'root'")),
+      ...projectFiles(`${dir}/${subdirectory}`, backend.replace("BUILT = True", "BUILT = 'subproject'"))]
+    : projectFiles(dir, backend);
+  return { file: `${dir}.tar.gz`, data: tgz(entries) };
+}
+
 export type Server = {
   url: string;
   stop: () => void;
+  sourceRequests: () => { index: number; archive: number };
+  userHash: string;
+  subprojectLink: string;
   feedDown: (down: boolean) => void;
   feed304s: () => number;
   feedRequests: () => number;
+  // Package files actually handed out by the fixture registry.
   served: () => string[];
 };
+
+// A per-test certificate is trusted by pip through its config, never installed
+// in the OS. Authentication also tests the index URL scoped to [install].
+export function startPipTLS(cert: Uint8Array, key: Uint8Array): { index: string; stop: () => void } {
+  const w = wheel(PRIVATE_WHEEL);
+  const file = `/simple/files/${w.file}`;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    tls: { cert: Buffer.from(cert), key: Buffer.from(key) },
+    fetch(req) {
+      if (req.headers.get("authorization") !== `Basic ${btoa("fixture:local-only")}`) {
+        return new Response("authentication required", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="fixture"' } });
+      }
+      const { pathname } = new URL(req.url);
+      if (pathname === `/simple/${PRIVATE_WHEEL}/`) {
+        return html([`<a href="${file}#sha256=${sha("sha256", w.data, "hex")}">${w.file}</a>`]);
+      }
+      return pathname === file ? new Response(w.data) : new Response("not found", { status: 404 });
+    },
+  });
+  return { index: `https://fixture:local-only@127.0.0.1:${server.port}/simple/`, stop: () => server.stop(true) };
+}
 
 // startServer serves the fixtures; extraNpm adds packed tarballs (the Bun
 // scanner and its client), keyed by package name.
@@ -97,8 +235,25 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   for (const [name, { version, tarball, dependencies }] of Object.entries(extraNpm)) {
     npm.set(name, new Map([[version, { tarball, manifest: { name, version, dependencies } }]]));
   }
-  const wheels = new Map<string, { file: string; data: Uint8Array }>(Object.values(PACKAGES).map((n) => [n, wheel(n)]));
-  const files = new Map([...wheels.values()].map((w) => [w.file, w.data]));
+  const distributions = new Map<string, { file: string; data: Uint8Array }>(Object.values(PACKAGES).map((n) => [n, wheel(n)]));
+  const sourceDir = `${SOURCE_ONLY.replaceAll("-", "_")}-${VERSION}`;
+  const sourceFile = `${sourceDir}.tar.gz`;
+  const sourceRequests = { index: 0, archive: 0 };
+  distributions.set(SOURCE_ONLY, {
+    file: sourceFile,
+    data: tgz([{ name: `${sourceDir}/PKG-INFO`, data: `Metadata-Version: 2.2\nName: ${SOURCE_ONLY}\nVersion: ${VERSION}\n` }]),
+  });
+  distributions.set(BUILD_MARKER, markerSdist());
+  const pinned = wheel(HASH_PIN);
+  distributions.set(HASH_PIN, pinned);
+  const privateWheel = wheel(PRIVATE_WHEEL);
+  const files = new Map([...distributions.values()].map((w) => [w.file, w.data]));
+  const subdirectory = "project+child";
+  const subproject = markerSdist(SUBPROJECT, subdirectory);
+  files.set(subproject.file, subproject.data);
+  const rollover = [wheel(ROLLOVER, VERSION, [`${PACKAGES.clean}==${VERSION}`]), wheel(ROLLOVER, "2.0.0")];
+  for (const w of rollover) files.set(w.file, w.data);
+  let rolloverLookups = 0;
   // OCI: blobs and manifests by digest, tags by repo:tag.
   const blobs = new Map<string, Uint8Array>();
   const manifests = new Map<string, Uint8Array>();
@@ -116,6 +271,16 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       const url = new URL(req.url);
       const path = decodeURIComponent(url.pathname);
       const base = `http://${url.host}`;
+      if (path.startsWith("/private/simple/")) {
+        if (req.headers.get("authorization") !== `Basic ${btoa("fixture:local-only")}`) {
+          return new Response("authentication required", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="fixture"' } });
+        }
+        if (path === `/private/simple/${PRIVATE_WHEEL}/`) {
+          return html([`<a href="${base}/private/simple/files/${privateWheel.file}#sha256=${sha("sha256", privateWheel.data, "hex")}">${privateWheel.file}</a>`]);
+        }
+        if (path === `/private/simple/files/${privateWheel.file}`) return new Response(privateWheel.data);
+        return new Response("not found", { status: 404 });
+      }
       // match returns the first three groups, "" when absent.
       const match = (re: RegExp) => {
         const r = path.match(re);
@@ -196,15 +361,19 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
         return Response.json({ name: m[1], "dist-tags": { latest }, versions: out });
       }
       if (path === "/simple/" || path === "/simple") {
-        return html([...wheels.keys()].map((n) => `<a href="/simple/${n}/">${n}</a>`));
+        return html([...distributions.keys()].map((n) => `<a href="/simple/${n}/">${n}</a>`));
       }
       if ((m = match(/^\/simple\/([^/]+)\/?$/))) {
         const name = m[1].toLowerCase().replaceAll(/[-_.]+/g, "-");
-        const w = wheels.get(name);
+        if (name === SOURCE_ONLY) sourceRequests.index++;
+        // The next resolve sees a newer release, but the checked wheel stays available.
+        const w = name === ROLLOVER ? rollover[rolloverLookups++ === 0 ? 0 : 1] : distributions.get(name);
         if (!w) return new Response("not found", { status: 404 });
-        return html([`<a href="${base}/files/${w.file}#sha256=${sha("sha256", w.data, "hex")}">${w.file}</a>`]);
+        const advertisedHash = name === HASH_PIN ? "0".repeat(64) : sha("sha256", w.data, "hex");
+        return html([`<a href="${base}/files/${w.file}#sha256=${advertisedHash}">${w.file}</a>`]);
       }
       if ((m = match(/^\/files\/(.+)$/))) {
+        if (m[1] === sourceFile) sourceRequests.archive++;
         const f = files.get(m[1]);
         if (!f) return new Response("not found", { status: 404 });
         served.push(m[1]);
@@ -221,7 +390,10 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     feed304s: () => feed304s,
     feedRequests: () => feedRequests,
     stop: () => server.stop(true),
+    sourceRequests: () => ({ ...sourceRequests }),
     served: () => [...served],
+    userHash: sha("sha256", pinned.data, "hex"),
+    subprojectLink: `http://127.0.0.1:${server.port}/files/${subproject.file}#subdirectory=${subdirectory}&sha256=${sha("sha256", subproject.data, "hex")}`,
   };
 }
 

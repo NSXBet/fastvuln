@@ -3,13 +3,13 @@ module github.com/NSXBet/fastvuln/apps/cli
 go 1.25.0
 
 require (
+	github.com/BurntSushi/toml v1.5.0
 	github.com/NSXBet/fastvuln/packages/fastvuln v0.0.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
 	golang.org/x/mod v0.36.0
 )
 
 require (
-	github.com/BurntSushi/toml v1.5.0 // indirect
 	github.com/anchore/go-lzo v0.1.0 // indirect
 	github.com/bits-and-blooms/bitset v1.24.2 // indirect
 	github.com/blevesearch/mmap-go v1.2.0 // indirect

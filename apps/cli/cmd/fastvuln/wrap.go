@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +10,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -26,7 +24,8 @@ import (
 )
 
 // Wrappers: fastvuln npm|pip|uv <args> checks what the command is about to
-// install, then runs the real tool with the same arguments. A command that
+// install, then runs the real tool. Checked Python installs use wheels by
+// default. A command that
 // installs nothing goes straight to the real tool (exec, no child process).
 // An install is checked from the lockfile the tool will install from when
 // that lockfile is current, which costs a few milliseconds; otherwise the
@@ -53,6 +52,8 @@ type installPlan struct {
 	resolve    func(ctx context.Context, env []string) ([]fastvuln.Query, error)
 	backup     []string // files resolve may rewrite, restored when refused
 	policyFile string
+	python     *pythonInstall
+	pip        *pipReplay
 }
 
 func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -83,7 +84,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	handoff := func() { l.finish(&code) }
 	precheck, useProxy := !off(os.Getenv("FASTVULN_HOOK")), proxyWanted()
 	if !precheck && !useProxy {
-		return execTool(bin, name, args, stdin, stdout, stderr, handoff)
+		return execTool(bin, name, args, packageManagerEnv(), stdin, stdout, stderr, handoff)
 	}
 	var db *installDB
 	// With FASTVULN_PROXY=1 the resolution step and the real command both
@@ -111,23 +112,56 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 			return l.fail(err)
 		}
 	}
+	env := session.environ()
+	ctx := context.Background()
+	if db != nil {
+		ctx = db.ctx
+	}
 	if precheck {
 		plan, err := planInstall(tool, bin, args)
 		if err != nil {
 			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
-			return l.fail(err)
+			return session.finish(l, l.fail(err), false, stderr)
 		}
 		if plan != nil {
+			if plan.pip != nil && on(os.Getenv("FASTVULN_PROXY")) && slices.ContainsFunc(plan.pip.args, func(arg string) bool {
+				return arg == "--proxy" || strings.HasPrefix(arg, "--proxy=")
+			}) {
+				err := errors.New("pip --proxy would override the install proxy; configure your upstream via PIP_PROXY or pip.conf")
+				fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+				return session.finish(l, l.fail(err), false, stderr)
+			}
 			plan.policyFile = policyFile
-			if code := checkInstallWithProxy(l, plan, db, session.environ(), session.through(stderr), session); code != 0 {
+			if code := checkInstallWithProxy(l, plan, db, env, session.through(stderr), session); code != 0 {
 				return session.finish(l, code, false, stderr)
+			}
+			if plan.pip != nil {
+				toolCode, childExit := plan.pip.run(ctx, bin, name, env, session, stdin, stdout, stderr)
+				if session != nil {
+					l.ev.ChildExit = childExit
+				}
+				return session.finish(l, toolCode, childExit != nil, stderr)
+			}
+			if plan.python != nil {
+				args = plan.python.args
+				if tool == "uv" && plan.resolve == nil && !plan.python.allowSource {
+					// Some uv commands forward trailing flags to a child command.
+					// A forwarded --no-build is not a uv build restriction.
+					if env == nil {
+						env = packageManagerEnv()
+					}
+					env = uvNoBuildEnv(slices.Clone(env))
+				}
 			}
 		}
 	}
 	if session == nil {
-		return execTool(bin, name, args, stdin, stdout, stderr, handoff)
+		if env == nil {
+			env = packageManagerEnv()
+		}
+		return execTool(bin, name, args, env, stdin, stdout, stderr, handoff)
 	}
-	toolCode, childExit := runTool(db.ctx, bin, name, args, session.environ(), stdin, stdout, stderr)
+	toolCode, childExit := runTool(db.ctx, bin, name, args, env, stdin, stdout, stderr)
 	code = session.finish(l, toolCode, true, stderr)
 	l.ev.ChildExit = childExit
 	return code
@@ -142,6 +176,12 @@ func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
 // env is the environment of the resolution step (nil: the default package
 // manager environment). db is shared with the proxy when it is enabled.
 func checkInstallWithProxy(l *cmdLog, plan *installPlan, db *installDB, env []string, stderr io.Writer, session *proxySession) int {
+	if plan.python != nil && plan.python.allowSource {
+		fmt.Fprintf(stderr, "fastvuln: warning: %s is set; source builds can run package code before the check\n", allowSourceBuild)
+	}
+	if plan.lockfile == "" && plan.resolve == nil {
+		return 0 // Only the build restriction applies to this uv command.
+	}
 	ctx := context.Background()
 	if db != nil {
 		ctx = db.ctx
@@ -557,63 +597,6 @@ func planNpm(bin string, args []string) (*installPlan, error) {
 	return plan, nil
 }
 
-// --- pip ---
-
-func planPip(bin string, args []string) (*installPlan, error) {
-	sub, rest := subcommand(args, []string{"--python", "--log", "--proxy", "--retries", "--timeout", "--exists-action", "--trusted-host", "--cert", "--client-cert", "--cache-dir", "--use-feature", "--use-deprecated"})
-	if sub != "install" || slices.Contains(rest, "--dry-run") {
-		return nil, nil
-	}
-	return &installPlan{ecosystem: "PyPI", resolve: func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
-		report, err := os.CreateTemp("", "fastvuln-pip-*.json")
-		if err != nil {
-			return nil, err
-		}
-		_ = report.Close()
-		defer os.Remove(report.Name())
-		pre := args[:len(args)-len(rest)-1] // global options before "install"
-		cmd := resolutionCommand(ctx, bin, append(append(slices.Clone(pre), "install", "--dry-run", "--quiet", "--report", report.Name()), rest...)...)
-		if err := runQuiet(cmd, env); err != nil {
-			return nil, err
-		}
-		data, err := os.ReadFile(report.Name())
-		if err != nil {
-			return nil, err
-		}
-		return pipReportQueries(data)
-	}}, nil
-}
-
-// pipReportQueries reads pip's installation report: the index packages it
-// would install. Direct URLs, directories and VCS checkouts have no
-// registry version to look up.
-func pipReportQueries(data []byte) ([]fastvuln.Query, error) {
-	var report struct {
-		Install []struct {
-			IsDirect     bool `json:"is_direct"`
-			DownloadInfo struct {
-				DirInfo *json.RawMessage `json:"dir_info"`
-				VCSInfo *json.RawMessage `json:"vcs_info"`
-			} `json:"download_info"`
-			Metadata struct {
-				Name    string `json:"name"`
-				Version string `json:"version"`
-			} `json:"metadata"`
-		} `json:"install"`
-	}
-	if err := json.Unmarshal(data, &report); err != nil {
-		return nil, fmt.Errorf("pip report: %w", err)
-	}
-	qs := make([]fastvuln.Query, 0, len(report.Install))
-	for _, it := range report.Install {
-		if it.IsDirect || it.DownloadInfo.DirInfo != nil || it.DownloadInfo.VCSInfo != nil {
-			continue
-		}
-		qs = append(qs, fastvuln.Query{Ecosystem: "PyPI", Name: it.Metadata.Name, Version: it.Metadata.Version})
-	}
-	return qs, nil
-}
-
 // --- uv ---
 
 // uvValueFlags take the next argument as their value.
@@ -624,91 +607,168 @@ var uvValueFlags = []string{"--directory", "--project", "--python", "-p", "--cac
 	"--index-strategy", "--keyring-provider", "--link-mode", "--compile-bytecode", "--refresh-package", "--reinstall-package",
 	"--upgrade-package", "-P", "--no-binary-package", "--only-binary-package", "--optional", "--dev-group", "--branch", "--tag", "--rev"}
 
-var uvWouldInstall = regexp.MustCompile(`(?m)^ \+ ([^\s=]+)==(\S+)\s*$`)
-
 func planUv(bin string, args []string) (*installPlan, error) {
-	sub, rest := subcommand(args, uvValueFlags)
-	switch sub {
-	case "pip":
-		psub, prest := subcommand(rest, uvValueFlags)
-		if psub != "install" && psub != "sync" || slices.Contains(prest, "--dry-run") {
-			return nil, nil
-		}
-		pre := args[:len(args)-len(prest)-1]
-		return &installPlan{ecosystem: "PyPI", resolve: func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
-			cmd := resolutionCommand(ctx, bin, append(append(slices.Clone(pre), psub, "--dry-run"), prest...)...)
-			var out bytes.Buffer
-			cmd.Stdout, cmd.Stderr, cmd.Env = &out, &out, resolutionEnv(env)
-			if err := cmd.Run(); err != nil {
-				return nil, fmt.Errorf("%s: %w\n%s", strings.Join(cmd.Args, " "), err, out.String())
-			}
-			matches := uvWouldInstall.FindAllStringSubmatch(out.String(), -1)
-			qs := make([]fastvuln.Query, 0, len(matches))
-			for _, m := range matches {
-				qs = append(qs, fastvuln.Query{Ecosystem: "PyPI", Name: m[1], Version: m[2]})
-			}
-			return qs, nil
-		}}, nil
-	case "sync", "run", "add":
-	default:
-		return nil, nil
-	}
-	if slices.Contains(rest, "--no-sync") || sub == "add" && slices.Contains(rest, "--frozen") {
-		return nil, nil // nothing installed
-	}
-	dir, err := uvProjectDir(args)
+	sub, rest, err := uvSubcommand(args)
 	if err != nil {
 		return nil, err
 	}
-	root := findUp(dir, "pyproject.toml")
+	switch sub {
+	case "pip":
+		psub, prest, err := uvSubcommand(rest)
+		if err != nil {
+			return nil, err
+		}
+		if psub == "compile" {
+			return planUvResolution(args, prest)
+		}
+		if psub != "install" && psub != "sync" {
+			return nil, nil
+		}
+		dir, err := uvWorkingDir(args)
+		if err != nil {
+			return nil, err
+		}
+		mode := pythonRequirements
+		if psub == "sync" {
+			mode = pythonRequirementFiles
+		}
+		python, err := planPython("uv", args, prest, dir, mode)
+		if err != nil {
+			return nil, err
+		}
+		return &installPlan{ecosystem: "PyPI", python: python, resolve: func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
+			if err := checkUvPreviewVersion(ctx, bin, env); err != nil {
+				return nil, err
+			}
+			return uvProbe(ctx, bin, env, python.args, len(args)-len(prest), python, false)
+		}}, nil
+	case "lock", "remove", "tree", "export", "check", "audit", "version", "build":
+		return planUvResolution(args, rest)
+	case "tool", "workspace":
+		child, childArgs, err := uvSubcommand(rest)
+		if err != nil {
+			return nil, err
+		}
+		if sub == "tool" && slices.Contains([]string{"install", "upgrade", "run"}, child) ||
+			sub == "workspace" && child == "metadata" {
+			return planUvResolution(args, childArgs)
+		}
+		return nil, nil
+	case "sync", "run", "add":
+	default:
+		// uv venv --seed already disallows builds in uv itself.
+		return nil, nil
+	}
+	if sub == "add" && (slices.Contains(rest, "--no-sync") || slices.Contains(rest, "--frozen")) {
+		return planUvResolution(args, rest)
+	}
+	projectArgs := args
+	var runOpts, runCommand []string
+	if sub == "run" {
+		runOpts, runCommand, err = uvRunArgs(rest)
+		if err != nil {
+			return nil, err
+		}
+		if on(os.Getenv("UV_NO_PROJECT")) {
+			return nil, uvRunScriptRefusal()
+		}
+		projectArgs = args[:len(args)-len(runCommand)]
+	}
+	dir, err := uvWorkingDir(projectArgs)
+	if err != nil {
+		return nil, err
+	}
+	if sub == "run" {
+		if err := checkUvRunScript(dir, runOpts, runCommand); err != nil {
+			return nil, err
+		}
+		if uvRunNoSync(runOpts) {
+			return nil, nil
+		}
+	}
+	root := findUp(uvDir(dir, projectArgs, "--project", "UV_PROJECT"), "pyproject.toml")
 	if root == "" {
-		return nil, nil // a script or no project: uv decides alone
+		if sub == "run" {
+			return planUvRun(bin, args, runOpts, runCommand, dir, "")
+		}
+		if sub == "sync" {
+			return nil, pythonWrapperRefusal("uv sync requires a project; script environments are not checked")
+		}
+		return planUvResolution(args, rest) // uv can still resolve script or workspace inputs.
 	}
 	lockRoot := findUp(root, "uv.lock") // a workspace keeps one lockfile at its root
 	if lockRoot == "" {
 		lockRoot = root
 	}
-	lock := filepath.Join(lockRoot, "uv.lock")
-	plan := &installPlan{ecosystem: "PyPI"}
-	if sub != "add" && (slices.Contains(rest, "--frozen") || slices.Contains(rest, "--locked") || newer(lock, filepath.Join(root, "pyproject.toml"))) {
-		if !exists(lock) {
-			return nil, nil // --frozen without a lockfile: uv fails on its own
+	if sub == "sync" || sub == "run" {
+		lockRoot = root
+		// An ancestor project may own the workspace lock even before it exists.
+		if findUp(filepath.Dir(root), "pyproject.toml") != "" {
+			lockRoot, err = uvWorkspaceDir(bin, root)
+			if err != nil {
+				return nil, err
+			}
 		}
-		plan.lockfile = lock
-		return plan, nil
 	}
+	lock := filepath.Join(lockRoot, "uv.lock")
+	switch sub {
+	case "sync":
+		return planUvSync(bin, args, rest, dir, lock)
+	case "run":
+		return planUvRun(bin, args, runOpts, runCommand, dir, lock)
+	}
+	python, err := planPython("uv", args, rest, dir, pythonRequirements)
+	if err != nil {
+		return nil, err
+	}
+	plan := &installPlan{ecosystem: "PyPI", python: python}
 	plan.backup = []string{filepath.Join(root, "pyproject.toml"), lock}
 	plan.resolve = func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
-		resolve := []string{"lock", "--quiet"}
-		if sub == "add" {
-			resolve = append([]string{"add", "--no-sync", "--quiet"}, rest...)
-		}
-		cmd := resolutionCommand(ctx, bin, resolve...)
-		cmd.Dir = root
+		pre := len(args) - len(rest)
+		resolve := append(slices.Clone(python.args[:pre]), "--no-sync", "--quiet")
+		cmd := resolutionCommand(ctx, bin, append(resolve, python.args[pre:]...)...)
 		if err := runQuiet(cmd, env); err != nil {
-			return nil, err
+			return nil, python.resolveError(err)
+		}
+		if !python.allowSource {
+			if err := checkUvLockSources(lock, nil); err != nil {
+				return nil, err
+			}
 		}
 		return lockQueries(ctx, lock)
 	}
 	return plan, nil
 }
 
-// uvProjectDir is the directory uv works in: --directory, then --project.
-func uvProjectDir(args []string) (string, error) {
+func planUvResolution(args, rest []string) (*installPlan, error) {
+	dir, err := uvWorkingDir(args)
+	if err != nil {
+		return nil, err
+	}
+	python, err := planPython("uv", args, rest, dir, pythonProject)
+	if err != nil {
+		return nil, err
+	}
+	return &installPlan{python: python}, nil
+}
+
+func uvWorkingDir(args []string) (string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	dir := cwd
-	for _, name := range []string{"--directory", "--project"} {
-		if v, ok := flagValue(args, name); ok {
-			if !filepath.IsAbs(v) {
-				v = filepath.Join(dir, v)
-			}
-			dir = v
-		}
+	return uvDir(cwd, args, "--directory", "UV_WORKING_DIR"), nil
+}
+
+func uvDir(base string, args []string, flag, env string) string {
+	dir, ok := flagValue(args, flag)
+	if !ok {
+		dir = os.Getenv(env)
 	}
-	return dir, nil
+	if filepath.IsAbs(dir) {
+		return dir
+	}
+	return filepath.Join(base, dir)
 }
 
 // --- helpers ---

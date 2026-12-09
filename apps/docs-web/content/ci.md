@@ -102,7 +102,9 @@ With `shims: true` the action also puts the [shims](install-hooks.md#shims-inste
 
 Commands like `python -m pip` and tools invoked by absolute paths bypass the shims. Runtime setup after the action, such as `setup-node` or `setup-python`, can put the real tools ahead of the shims on `PATH`. Set up runtimes before the action and keep the frozen install after it.
 
-Python resolution can build a source distribution before the verdict. This is a [known limitation](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through), so do not use the shims to run untrusted Python installs. The lockfile gate itself does not run package resolution.
+Checked Python installs [restrict source builds](install-hooks.md#python-source-builds)
+by default. This is not a sandbox for untrusted Python installs. The
+lockfile gate itself does not run package resolution.
 
 ### Inputs
 

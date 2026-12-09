@@ -72,6 +72,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_MAX_AGE` | hooks | `--max-age` for their checks (2h) |
 | `FASTVULN_FATAL_SEVERITY` | hooks | `critical`, `high` (default), `medium`, `low` or `none`: vulnerabilities at or above it refuse the install |
 | `FASTVULN_ALLOW_STALE` | install gates | `1` permits stale OSV data during installs only. It does not bypass missing OSV data or findings. |
+| `FASTVULN_ALLOW_SOURCE_BUILD` | pip and uv wrappers and shims | `1`: allow [Python source builds](install-hooks.md#python-source-builds), with a warning before resolution |
 | `FASTVULN_HOOK` | hooks | `0` skips the hook or wrapper pre-check, not an enabled install proxy |
 | `FASTVULN_PROXY` | npm, npx, pip, uv and uvx wrappers | `1`: run the command behind the [install proxy](install-hooks.md#the-install-proxy). Off by default |
 | `FASTVULN_PROXY_HOSTS` | install proxy | more registries as comma-separated `npm=host[:port]` or `pypi=host[:port]` entries |

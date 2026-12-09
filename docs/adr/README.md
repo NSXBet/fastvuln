@@ -25,6 +25,7 @@ with a new one rather than rewriting it.
 | [0018](0018-local-metrics-phases.md) | The local metrics log records each command's phases, at no measurable cost | Proposed |
 | [0019](0019-data-sources.md) | One local database per advisory source | Proposed |
 | [0020](0020-exceptions.md) | Scoped advisory exceptions with expiry | Proposed |
+| [0021](0021-wrapper-source-builds.md) | Restrict source builds in checked Python installs | Proposed |
 
 ## Template
 

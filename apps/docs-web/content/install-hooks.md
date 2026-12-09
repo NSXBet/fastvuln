@@ -124,7 +124,9 @@ fastvuln pip install -r requirements.txt
 fastvuln uv sync
 ```
 
-The wrapper runs the real tool with the same arguments after checking what it is about to install. To use it without thinking about it, alias the tools in your shell:
+The wrapper checks what the real tool is about to install, then runs it.
+Checked Python installs keep the same build restriction during both steps.
+To use the wrappers without thinking about it, alias the tools in your shell:
 
 ```sh
 alias npm="fastvuln npm" pip="fastvuln pip" uv="fastvuln uv"
@@ -147,18 +149,27 @@ If the directory already has an `npx` or `uvx` entry that fastvuln does not own,
 It is built to cost almost nothing:
 
 - A command that installs nothing (`npm run`, `uv lock`, `pip list`) is handed to the real tool at once, replacing the fastvuln process: about 2 ms.
-- When the install comes from a current lockfile (`npm ci`, `npm install` with a lockfile newer than `package.json`, `uv sync` and `uv run` with a current `uv.lock`, or `--frozen`/`--locked`), the lockfile is checked in process: about 3 ms on top of the tool.
-- Otherwise the tool resolves first without installing (`npm install --package-lock-only --ignore-scripts`, `uv lock` or `uv add --no-sync`, `pip install --dry-run --report`, `uv pip install --dry-run`), then the real command runs. Files the resolution rewrote (`package.json`, the lockfile, `pyproject.toml`) are put back when the install is refused.
+- A current lockfile can be checked in process for npm and for project
+  commands run through `uv run`.
+- Otherwise the tool resolves first without installing. npm resolves with
+  scripts disabled. pip and uv pip provide install plans. `uv sync` checks
+  the selected dry-run plan and installs from the checked lockfile.
+  `uv add` resolves without syncing first. Files the resolution rewrote
+  are put back when the install is refused.
 
 ### What a wrapper checks, and what it lets through
 
-A wrapper pre-checks a fixed list of commands. Other commands are not pre-checked, but the opt-in proxy can still check their downloads. The real tool does the resolving, so your registry, `.npmrc`, index URLs and proxies apply to resolution as they do to the install.
+A wrapper pre-checks a fixed list of commands. Other commands are not pre-checked,
+but the opt-in proxy can check their downloads. The real tool does
+the resolving, so your registry, `.npmrc`, index URLs and proxies apply
+to the preview. Some uv commands get the build restriction even when
+fastvuln does not check them for vulnerabilities.
 
 | Tool | Pre-checked | Not pre-checked |
 |---|---|---|
 | npm | `install` and its aliases (`i`, `add`, ...), `ci`, `update`, `install-test`, `install-ci-test`, with or without `-g` | `npx` and `npm exec`, `npm init` and `npm create`, `npm audit fix`, `npm dedupe`, `npm link`, `npm rebuild` |
 | pip | `pip install` | `pip download`, `pip wheel`, and `python -m pip`, which never starts the wrapper |
-| uv | `uv sync`, `uv run`, `uv add`, `uv pip install`, `uv pip sync` | `uvx` and `uv tool`, `uv run --with`, `uv run` on a script with inline dependencies, `uv build` |
+| uv | `uv sync`, project commands through `uv run`, `uv add` when it syncs, `uv pip install`, `uv pip sync` | `uvx`, `uv tool`, `uv build`, commands that only resolve or edit the lock |
 
 With the [install proxy](#the-install-proxy) on, the wrapped commands in the last column can be checked when they request a recognized file from a listed registry through it.
 
@@ -166,9 +177,89 @@ With the [install proxy](#the-install-proxy) on, the wrapped commands in the las
 Without `FASTVULN_PROXY=1`, the `npx` and `uvx` shims pass through unchecked. Yarn has no hook. A tool started by its full path or through another launcher (`python -m pip`, `corepack`) does not start the wrapper or the proxy. Keep the [CI gate](ci.md) on the lockfile as a separate check.
 :::
 
-::: warning Gap
-For Python, finding out what would be installed can run package code. `pip install --dry-run`, `uv lock` and `uv pip install --dry-run` can build a source distribution to read its metadata during resolution, before the pre-install check. With the [install proxy](#the-install-proxy) on, it refuses a blocked source distribution request it recognizes before forwarding it. A cached or unobserved source distribution can still run build code during resolution.
+### Python source builds
+
+With source builds enabled, resolution can run package code. The proxy refuses a blocked source distribution request it recognizes before forwarding it, but a cached or unobserved archive can still run build code.
+
+Checked installs look for prebuilt packages called wheels. fastvuln tells
+pip to use wheels only and tells uv not to build from source. It applies
+the same restriction to the real install. If a checked resolution needs
+a source build, fastvuln exits with code `2` instead of retrying. A build
+can run package code before fastvuln has an answer.
+
+The uv wrapper also passes `--no-build` to commands that can resolve
+without a vulnerability check, such as `uv lock`, `uv add --no-sync`,
+`uv remove`, `uv tree`, and `uv export`. uv reports failures for these
+commands with its own exit code.
+
+The wrappers also refuse direct requirements in arguments and local
+requirements files, including Git references, URLs, and paths. Pass index
+packages by name and version. Use local UTF-8 requirements files, with one
+option per line. Attached pip options follow pip's syntax: `-r=FILE`
+means a file named `=FILE`. Use `-r FILE` or `--requirement=FILE` for
+a file named `FILE`.
+
+After checking pip's preview, fastvuln downloads only the selected
+archives into a private directory. It uses your hash pins when present,
+even if an index advertises a different hash, and computes SHA-256 from
+the staged bytes. The download uses index, link, and trust settings from
+your requirements files and pip's install configuration. If you use a
+custom CA, set `cert` in pip's configuration or pass `--cert FILE` on the
+command line. pip does not support that option in requirements files.
+The final install uses the staged files and checked versions without
+resolving their dependencies again. For a trusted source archive with
+`#subdirectory=PATH`, it keeps the selected subproject.
+
+`uv sync` and project `uv run` check the dependencies selected for the
+current platform, extras, and groups, including packages already
+installed at the same version. A source-only dependency in an unselected
+extra does not block those installs. `uv run --isolated` checks the
+entire lock because a project sync cannot preview its temporary
+environment. Plain local scripts can run in the checked project
+environment. Creating or updating a lockfile still resolves the whole
+project and may require source metadata.
+
+For code you trust, opt in for one command:
+
+```sh
+FASTVULN_ALLOW_SOURCE_BUILD=1 fastvuln pip install trusted-package
+```
+
+The opt-in works with shims too. It permits source builds and prints a
+warning on stderr. It also permits trusted local pip editables such as
+`pip install -e .`. fastvuln checks the registry dependencies pip plans
+to install and stages their archives. Trusted builds may fetch their own
+build requirements, which are outside this install check.
+
+::: warning Scope
+This is a build restriction, not a sandbox. pip's wheel-only flag filters
+index candidates. When dependency metadata contains a direct reference
+to a source package, pip can still run that package's build code before
+fastvuln has a verdict, even without the opt-in. Use trusted Python
+indexes and keep the lockfile gate. uv's build restriction does not
+prevent building the project explicitly requested by `uv build`.
 :::
+
+### Python wrapper refusals
+
+| Refusal | How to proceed |
+|---|---|
+| pip would read implicit requirements or constraints from `PIP_REQUIREMENT`, `PIP_CONSTRAINT`, or pip config | Unset the variable or remove the config setting. Run `fastvuln pip install -r FILE` or `fastvuln pip install -c FILE PACKAGE`. |
+| pip or the uv wrapper cannot interpret grouped short flags or an unknown option | Use full option names and separate short flags. For example, use `fastvuln pip install -q -r FILE`. |
+| pip's report has no SHA-256 hash and you did not pin the archive | Use an index that supplies hashes or provide your own hash pin. |
+| A staged pip archive does not satisfy all hash pins for its package | Use a requirements file for the selected platform and version if different marker branches use different pins. |
+| pip requests a VCS checkout or a non-editable directory | Use a trusted hashed archive. For a trusted local directory, opt in to source builds and use `fastvuln pip install -e PATH`. |
+| `uv run` with inline script metadata, a remote or stdin script, or no project, or `uv sync --script` | These environments are not checked. Only for a command you trust, set `FASTVULN_HOOK=0` for that invocation. |
+| `uv run --with`, `--with-editable`, or `--with-requirements`, even with `--no-sync` | Add registry requirements with `fastvuln uv add PACKAGE`, then retry without the extra input. For trusted standalone inputs, set `FASTVULN_HOOK=0` for that invocation. |
+| `uv run` needs to sync but `uv.lock` is missing or out of date | Run `fastvuln uv sync` or `uv lock`, then retry. The wrapper does not silently use a stale lock. |
+| `uv sync --locked` or `--frozen` without an existing lock | Create it with `uv lock`, or run `fastvuln uv sync` without those flags. For `--dry-run` or `--check`, create the lock first and include `--locked`. |
+| Upgrade flags on `uv sync` or `uv run` | Run `uv lock --upgrade`, `uv lock --upgrade-package PACKAGE`, or `uv lock --upgrade-group GROUP`. Then run `fastvuln uv sync --locked` or retry `uv run` without the upgrade flag. |
+| uv is too old or does not emit the expected JSON preview plan | For checked `uv sync`, project `uv run`, `uv pip install`, and `uv pip sync`, use uv **0.13.12** or newer with the JSON preview format. |
+| uv pip's preview does not identify a package's origin | For a trusted source only, set `FASTVULN_ALLOW_SOURCE_BUILD=1` and retry. |
+
+If a trusted command must use a workflow the wrapper cannot check, set
+`FASTVULN_HOOK=0` for that command. `FASTVULN_ALLOW_SOURCE_BUILD=1` permits
+source inputs and builds, but does not bypass the plan and lock checks.
 
 ## The install proxy
 
@@ -185,11 +276,12 @@ With `FASTVULN_PROXY=1` a wrapper starts an HTTPS proxy on a loopback port and s
 
 What it adds to the pre-install check:
 
-- `npx`, `npm exec`, `uvx`, `uv run --with` and `pip download` get this download check even when there is no pre-install check. `npx` and `uvx` are wrapped for this: `fastvuln npx`, `fastvuln uvx`, and a [shim](#shims-instead-of-aliases) for each. Without `FASTVULN_PROXY=1` they run the real tool unchanged.
+- `npx`, `npm exec`, `uvx` and `pip download` get this download check even when there is no pre-install check. `npx` and `uvx` are wrapped for this: `fastvuln npx`, `fastvuln uvx`, and a [shim](#shims-instead-of-aliases) for each. Without `FASTVULN_PROXY=1` they run the real tool unchanged.
 - The proxy can see a request the resolution did not report, such as one a lifecycle script sends through the proxy to a listed registry.
-- Python resolution runs behind the proxy too. It refuses a blocked source distribution request it recognizes before forwarding it, but a cached or unobserved source distribution can still run build code.
+- Python previews, uv locking, pip archive staging, and the real install all use the same proxy. The wrapper keeps its wheel-only default and its checked install plan. A recognized download refused during preview or staging stops the install, and fastvuln reports the proxy's reason once.
+- If you opt into source builds, the proxy can block a recognized source distribution request during resolution before forwarding it. It cannot block build code from a cached or unobserved archive.
 
-When the wrapper has a pre-install check, it still runs before the install. `FASTVULN_HOOK=0` skips that check without turning off an enabled proxy.
+When the wrapper has a pre-install check, it still runs before the install. `FASTVULN_HOOK=0` skips the wrapper's Python restrictions and pre-check without turning off an enabled proxy. For example, it lets the proxy check downloads from `uv run --with` without pre-checking the command.
 
 ### How it works
 
@@ -197,7 +289,7 @@ When the wrapper has a pre-install check, it still runs before the install. `FAS
 - **Which requests.** On those hosts, a request for a package file: an npm tarball, a wheel or a source distribution, read from the file name in the URL. Every other request (package metadata, index pages, the registry's API) is forwarded. A package file whose name or version cannot be read is refused.
 - **Certificates.** The proxy answers for a registry with a certificate from an authority made for that one command. The authority has a root, whose key signs one intermediate and is dropped at once, and that intermediate, whose key stays in memory. The intermediate carries X.509 name constraints for the hosts above, so a tool that trusts the root accepts it for those hosts and for no other. Only public certificates are written, to a directory of your user that is removed when the command exits. npm 11, Node 26, pip 26.2 and uv 0.13 were each run against a certificate from this authority for another host, and each refused it; `mise run e2e` repeats that.
 - **Who can use it.** Only the command it was started for. The proxy URL in the command's environment holds a random secret, and a request without it gets a `407`.
-- **Your settings.** A proxy you already use (`HTTPS_PROXY`, `proxy` in `.npmrc` or in `pip.conf`) stays the way out. If npm hides a protected proxy setting, fastvuln stops without printing the value or connecting directly. `NO_PROXY` follows the wrapped tool's rules. For intercepted TLS, the proxy uses the wrapped tool's configured CA bundle, or the system roots if none is set. For npm and npx without a `cafile`, `NODE_EXTRA_CA_CERTS` adds roots instead of replacing them. The proxy refuses to start if it cannot reproduce a configured trust policy. The [reference](reference.md#behind-the-install-proxy) lists the variables changed for the child.
+- **Your settings.** A proxy you already use (`HTTPS_PROXY`, `proxy` in `.npmrc` or in `pip.conf`) stays the way out. For a checked pip install, use `PIP_PROXY` or `pip.conf` for the upstream proxy. The wrapper refuses pip's `--proxy` flag because it would bypass the install proxy. `NO_PROXY` follows the wrapped tool's rules. For intercepted TLS, the proxy uses the wrapped tool's configured CA bundle, or the system roots if none is set. For npm and npx without a `cafile`, `NODE_EXTRA_CA_CERTS` adds roots instead of replacing them. The proxy refuses to start if it cannot reproduce a configured trust policy, including when npm hides a protected proxy setting. The [reference](reference.md#behind-the-install-proxy) lists the variables changed for the child.
 - **Idle connections.** Uploads, response bodies, tunnels and upgraded connections close after 30 seconds without progress. An idle tunnel alone does not make the install fail.
 - **Startup.** npm and npx need one local npm configuration query before the proxy starts. The query does not contact a registry.
 
