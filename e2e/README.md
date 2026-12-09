@@ -5,9 +5,13 @@ index while fastvuln checks every install against a database built and
 published on the spot. Nothing under test comes from the internet.
 
 ```sh
-mise run e2e                        # every manager on PATH
-E2E_ONLY=npm,uv bun e2e/run.ts  # some of them
+mise run bootstrap             # prepare Go modules before fixture tests
+mise run e2e                   # every manager on PATH
+E2E_ONLY=npm,uv bun e2e/run.ts   # some of them
 ```
+
+Fixture builds use the cached modules with the Go proxy, checksum
+service and automatic toolchain downloads disabled.
 
 `run.ts` builds `fastvuln` and `fastvuln-build`, packs the Bun scanner and
 its client, and starts `server.ts` on 127.0.0.1. That one process serves:
@@ -87,9 +91,26 @@ constraints of the proxy's authority.
 Each run gets its own `HOME`, caches and tool configuration under a
 temporary directory; nothing in your own configuration is read or
 changed. When Poetry is on `PATH`, it builds the plugin with its installed
-backend and loads it from that temporary directory, without contacting
-PyPI or installing into Poetry.
+backend or the local wheel index and loads it from that temporary
+directory, without using PyPI or changing the Poetry installation.
+The harness rejects non-loopback requests from Python before dialing.
 pip comes from a `python3 -m venv`, which bundles it.
 
-`E2E_REQUIRE=1` fails the run when a manager is missing from `PATH` (CI
-sets it); `E2E_KEEP=1` keeps the work directory.
+To also smoke-test `fastvuln hook install poetry`, point
+`E2E_POETRY_WHEELHOUSE` at a directory of prepared Poetry wheels for
+the local Python version. This uses the real installer in a disposable
+Poetry environment. The same loopback wheel index serves the installer
+and its build dependencies. Include the conditional wheels below because
+`poetry self add` resolves requirements for other platforms too.
+
+```sh
+# Prepare dependencies before the fixtures run.
+python -m pip download --only-binary=:all: \
+  --dest /tmp/fv-poetry-wheels poetry==2.5.3 \
+  colorama==0.4.6 httpx2-jsfetch==0.1.0 pywin32-ctypes==0.2.3 \
+  SecretStorage==3.5.0 jeepney==0.9.0 xattr==1.1.0
+E2E_POETRY_WHEELHOUSE=/tmp/fv-poetry-wheels mise run e2e
+```
+
+`E2E_REQUIRE=1` requires every tool and the Poetry installer smoke.
+`E2E_KEEP=1` keeps the work directory.

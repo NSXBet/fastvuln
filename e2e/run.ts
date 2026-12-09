@@ -10,8 +10,9 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { childEnvironment } from "./child-env";
+import { POETRY_VERSION, startWheelIndex } from "./poetry";
 import { PACKAGES, startServer, VERSION } from "./server";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -21,6 +22,8 @@ const exe = process.platform === "win32" ? ".exe" : "";
 const keep = process.env.E2E_KEEP === "1";
 const show = process.env.E2E_SHOW === "1";
 const childBase = childEnvironment(process.env);
+const pythonGuard = join(import.meta.dir, "poetry-network");
+const networkViolation = join(WORK, "network-violation");
 
 type Run = { code: number; out: string; stdout: string; ms: number };
 
@@ -30,7 +33,7 @@ async function run(cmd: string[], opts: { cwd?: string; env?: Record<string, str
   const start = performance.now();
   const p = Bun.spawn(cmd, { cwd: opts.cwd ?? WORK, env: opts.env ?? childBase, stdout: "pipe", stderr: "pipe", timeout: opts.timeoutMs ?? 180_000 });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  if ((out + err).includes("test network guard blocked a non-loopback request")) {
+  if (existsSync(networkViolation) || (out + err).includes("test network guard blocked a non-loopback request")) {
     throw new Error(`network guard fired in ${cmd[0]}:\n${out}${err}`);
   }
   return { code, out: out + err, stdout: out, ms: performance.now() - start };
@@ -52,8 +55,17 @@ function which(tool: string): string | null {
 // --- setup: binaries, packed scanner, server, database ---
 
 mkdirSync(BIN, { recursive: true });
-await must("build fastvuln", run(["go", "build", "-tags", "fastvuln_e2e", "-o", join(BIN, "fastvuln" + exe), "./cmd/fastvuln"], { cwd: join(ROOT, "apps/cli") }));
-await must("build fastvuln-build", run(["go", "build", "-o", join(BIN, "fastvuln-build" + exe), "./cmd/fastvuln-build"], { cwd: join(ROOT, "packages/fastvuln") }));
+// Module preparation is separate (mise run bootstrap). Fixture builds
+// must never use the module or toolchain proxy, even with a cold cache.
+const buildEnv = { ...childBase, GOPROXY: "off", GOSUMDB: "off", GOTOOLCHAIN: "local" };
+await must("build fastvuln (prepare modules with mise run bootstrap)", run(
+  ["go", "build", "-mod=readonly", "-tags", "fastvuln_e2e", "-o", join(BIN, "fastvuln" + exe), "./cmd/fastvuln"],
+  { cwd: join(ROOT, "apps/cli"), env: buildEnv },
+));
+await must("build fastvuln-build (prepare modules with mise run bootstrap)", run(
+  ["go", "build", "-mod=readonly", "-o", join(BIN, "fastvuln-build" + exe), "./cmd/fastvuln-build"],
+  { cwd: join(ROOT, "packages/fastvuln"), env: buildEnv },
+));
 
 const packs = join(WORK, "packs");
 mkdirSync(packs);
@@ -130,7 +142,9 @@ const env: Record<string, string | undefined> = {
   UV_NO_CONFIG: "1",
   POETRY_VIRTUALENVS_IN_PROJECT: "true",
   POETRY_CACHE_DIR: join(WORK, "poetry-cache"),
-  PYTHONPATH: undefined,
+  PYTHONPATH: pythonGuard,
+  PYTHONDONTWRITEBYTECODE: "1",
+  FASTVULN_E2E_NETWORK_VIOLATION: networkViolation,
 };
 
 await must("build the bundle from the local OSV dumps", run(["fastvuln-build", "build-full", "--ecosystems", "npm,PyPI", "--base-url", `${server.url}/osv`, "--out", join(WORK, "bundle.tar.gz")], { env }));
@@ -195,6 +209,43 @@ const pyproject = (dir: string, extra = "") =>
 
 const BUN_TEMPLATE = join(WORK, "bun-template");
 const POETRY_PLUGIN = join(WORK, "poetry-plugin");
+const poetrySource = (url: string) =>
+  `\n[[tool.poetry.source]]\nname = "e2e"\nurl = "${url}"\npriority = "primary"\n`;
+const poetryProject = (dir: string) =>
+  pyproject(dir, `\n[tool.poetry]\npackage-mode = false\n${poetrySource(`${server.url}/simple/`)}`);
+
+async function poetryInstallerSmoke(index: string) {
+  const root = join(WORK, "poetry-installer");
+  const venv = join(root, "venv");
+  const config = join(root, "config");
+  const project = join(root, "project");
+  mkdirSync(config, { recursive: true });
+  mkdirSync(project);
+  writeFileSync(join(config, "pyproject.toml"), poetrySource(index));
+
+  await must("poetry installer: create disposable venv", run(["python3", "-m", "venv", venv], { env }));
+  const tools = join(venv, process.platform === "win32" ? "Scripts" : "bin");
+  const python = join(tools, "python" + exe);
+  const smokeEnv = {
+    ...env,
+    PATH: `${tools}${delimiter}${env.PATH}`,
+    POETRY_CONFIG_DIR: config,
+    POETRY_CACHE_DIR: join(root, "cache"),
+    PIP_INDEX_URL: index,
+    FASTVULN_CACHE_DIR: FRESH,
+    VIRTUAL_ENV: undefined,
+  };
+  await must("poetry installer: install Poetry from the wheel index", run(
+    [python, "-m", "pip", "install", "--no-cache-dir", `poetry==${POETRY_VERSION}`], { env: smokeEnv },
+  ));
+  await must("poetry installer: fastvuln hook install poetry", run(["fastvuln", "hook", "install", "poetry"], { env: smokeEnv }));
+  const plugins = await must("poetry installer: show installed plugin", run(["poetry", "self", "show", "plugins"], { env: smokeEnv }));
+  if (!plugins.stdout.includes("fastvuln-poetry")) throw new Error(plugins.out);
+  poetryProject(project);
+  const check = await run(["poetry", "add", `${PACKAGES.feed}==${VERSION}`], { cwd: project, env: smokeEnv });
+  if (check.code === 0 || !check.out.includes("AIKIDO-MALWARE")) throw new Error(check.out);
+  console.log("ok   poetry installer smoke (local wheels, installed plugin refused feed-only malware)");
+}
 
 const managers: Manager[] = [
   {
@@ -232,17 +283,27 @@ const managers: Manager[] = [
       const plugin = await must("poetry: render hook", run(["fastvuln", "hook", "print", "poetry"], { env }));
       mkdirSync(src);
       writeFileSync(join(src, "fastvuln_poetry.py"), plugin.stdout);
-      writeFileSync(join(src, "pyproject.toml"), manifest +
-        `\n[[tool.poetry.source]]\nname = "e2e"\nurl = "${server.url}/simple/"\npriority = "primary"\n`);
-      // Use Poetry's own installed build backend. Load the wheel's plugin
-      // entry point from a throwaway directory, without changing Poetry.
-      await must("poetry: build hook wheel", run(["poetry", "build", "-f", "wheel"], { cwd: src, env }));
-      const wheel = readdirSync(dist).find((file) => file.endsWith(".whl"));
-      if (!wheel) throw new Error("Poetry did not build a plugin wheel");
-      await must("poetry: unpack hook wheel", run(["python3", "-m", "zipfile", "-e", join(dist, wheel), POETRY_PLUGIN], { env }));
+      const wheelhouse = process.env.E2E_POETRY_WHEELHOUSE;
+      if (!wheelhouse && process.env.E2E_REQUIRE) throw new Error("set E2E_POETRY_WHEELHOUSE to run the required Poetry installer smoke");
+      const index = wheelhouse ? startWheelIndex(wheelhouse) : undefined;
+      try {
+        const source = index?.url ?? `${server.url}/simple/`;
+        writeFileSync(join(src, "pyproject.toml"), manifest + poetrySource(source));
+        // Use Poetry's installed backend or the loopback wheel index. The
+        // matrix loads this wheel without changing the Poetry installation.
+        await must("poetry: build hook wheel", run(["poetry", "build", "-f", "wheel"], {
+          cwd: src, env: { ...env, PIP_INDEX_URL: source },
+        }));
+        const wheel = readdirSync(dist).find((file) => file.endsWith(".whl"));
+        if (!wheel) throw new Error("Poetry did not build a plugin wheel");
+        await must("poetry: unpack hook wheel", run(["python3", "-m", "zipfile", "-e", join(dist, wheel), POETRY_PLUGIN], { env }));
+        if (index) await poetryInstallerSmoke(index.url);
+        else console.log("skip poetry installer smoke (set E2E_POETRY_WHEELHOUSE)");
+      } finally {
+        index?.stop();
+      }
     },
-    project: (dir) =>
-      pyproject(dir, `\n[tool.poetry]\npackage-mode = false\n\n[[tool.poetry.source]]\nname = "e2e"\nurl = "${server.url}/simple/"\npriority = "primary"\n`),
+    project: poetryProject,
     install: (pkg) => ["poetry", "add", `${pkg}==${VERSION}`],
     installed: (dir, pkg) => sitePackages(join(dir, ".venv"), pkg),
   },
@@ -352,7 +413,7 @@ for (const m of managers) {
       ...env,
       FASTVULN_CACHE_DIR: cache,
       FASTVULN_OCI_REPO: c.stream === "up" ? STREAM : DOWN,
-      ...(m.name === "poetry" ? { PYTHONPATH: POETRY_PLUGIN } : {}),
+      ...(m.name === "poetry" ? { PYTHONPATH: [pythonGuard, POETRY_PLUGIN].join(delimiter) } : {}),
       ...(c.feed === "off" ? { FASTVULN_SOURCES: "osv" } : {}),
       ...(c.db === "stale" ? { FASTVULN_MAX_AGE: "1s" } : {}),
       ...c.env,
@@ -383,6 +444,11 @@ for (const m of managers) {
 const userProxySeen: string[] = [];
 const userProxy = createServer((req, res) => {
   userProxySeen.push(req.url ?? "");
+  if (!req.url?.startsWith(`${server.url}/`)) {
+    writeFileSync(networkViolation, "test network guard blocked a non-loopback request\n");
+    res.writeHead(403).end();
+    return;
+  }
   const out = httpRequest(req.url ?? "", { method: req.method, headers: req.headers }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers);
     r.pipe(res);
