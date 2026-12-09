@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -24,6 +25,9 @@ const (
 	// DefaultSourceRecordChangeFactor tolerates normal churn while rejecting
 	// a feed that looks truncated or unexpectedly inflated.
 	DefaultSourceRecordChangeFactor = 2
+	// Bump feedBuildRevision when SDK feed normalization, validation or
+	// encoding changes the database produced from the same input.
+	feedBuildRevision = "1"
 )
 
 // SourceSyncOptions configures a local feed sync.
@@ -32,8 +36,18 @@ type SourceSyncOptions struct {
 	// the smaller one, compared to the last installed feed. Zero uses
 	// DefaultSourceRecordChangeFactor. One allows no change in count.
 	MaxRecordChangeFactor int
-	// ReplaceSource permits overwriting a database built from another source.
+	// ReplaceSource permits overwriting a database of another or unknown source.
 	ReplaceSource bool
+	// DecoderRevision identifies the caller's Feed.Records behavior. Change
+	// it when the decoder changes how it interprets an unchanged body.
+	DecoderRevision string
+}
+
+func checkSyncState(cur *localdb.State, readErr error, source string, replace bool) error {
+	if readErr != nil && !errors.Is(readErr, localdb.ErrMissing) && !replace {
+		return fmt.Errorf("cannot determine installed database source (use --replace-source to replace it): %w", readErr)
+	}
+	return checkSyncSource(cur, source, replace)
 }
 
 func checkSyncSource(cur *localdb.State, source string, replace bool) error {
@@ -73,12 +87,12 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 	defer unlock()
 
 	origin := "feed:" + name
-	snap, _ := db.local.Snapshot()
+	snap, stateErr := db.local.Snapshot()
 	var cur *localdb.State
 	if snap != nil {
 		cur = snap.State
 	}
-	if err := checkSyncSource(cur, name, opts.ReplaceSource); err != nil {
+	if err := checkSyncState(cur, stateErr, name, opts.ReplaceSource); err != nil {
 		return nil, err
 	}
 	resource := feed.ResourceURL()
@@ -86,16 +100,16 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 		return nil, fmt.Errorf("sync source %q: missing resource URL", name)
 	}
 	resourceSHA := sourceSHA([]byte(resource))
+	revision := feedBuildRevision + "/" + opts.DecoderRevision
 	var validator string
 	var previousCounts map[string]int
 	if cur != nil {
 		previousCounts = cur.ShardRecordCounts
 	}
 	same := cur != nil && cur.Source == name && cur.Origin == origin
-	if same {
-		if cur.ResourceURLSha256 == resourceSHA {
-			validator = cur.Validator
-		}
+	reusable := same && cur.FeedBuildRevision == revision
+	if reusable && cur.ResourceURLSha256 == resourceSHA {
+		validator = cur.Validator
 	}
 	fail := func(err error) (*SyncResult, error) {
 		err = fmt.Errorf("sync source %q: %w", name, err)
@@ -112,7 +126,7 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 	}
 	fetched, err := feed.Fetch(ctx, validator)
 	var snapshotBroken bool
-	if err == nil && fetched.NotModified && fetched.Body == nil && validator != "" && !db.feedSnapshotOpens() {
+	if err == nil && fetched.NotModified && fetched.Body == nil && validator != "" && !db.feedSnapshotReusable(snap) {
 		snapshotBroken = true
 		validator = ""
 		fetched, err = feed.Fetch(ctx, "")
@@ -152,7 +166,7 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if same && bodySHA == cur.BodySha256 && !snapshotBroken && db.feedSnapshotOpens() {
+	if reusable && bodySHA == cur.BodySha256 && !snapshotBroken && db.feedSnapshotReusable(snap) {
 		st, err := db.local.Update(func(s *localdb.State) {
 			s.ResourceURLSha256, s.Validator = resourceSHA, fetched.Validator
 			s.FetchedAt, s.VerifiedAt, s.CheckedAt = fetchedAt, fetchedAt, fetchedAt
@@ -160,10 +174,14 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 		})
 		return &SyncResult{Outcome: SyncUnchanged, State: st, Bytes: int64(len(body))}, err
 	}
-	if cur != nil && len(previousCounts) == 0 && cur.RecordCount > 0 {
+	if cur != nil && cur.RecordCount > 0 && (len(previousCounts) == 0 || cur.FeedBuildRevision == "") {
+		// Pre-revision counts can include duplicate singleton intervals.
 		previousCounts, err = legacyFeedCounts(ctx, snap)
 		if err != nil {
-			return fail(fmt.Errorf("read installed feed baseline: %w", err))
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			db.logger.Warn("skipping feed drift check: unreadable installed baseline", "source", name, "err", err)
 		}
 	}
 	bundle, counts, err := buildSourceBundle(ctx, feed, body, name, fetchedAt, previousCounts, factor)
@@ -181,7 +199,7 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 	st := localdb.State{
 		Origin: origin, Validator: fetched.Validator, FetchedAt: fetchedAt,
 		RecordCount: count, ShardRecordCounts: counts, VerifiedAt: now, CheckedAt: now,
-		ResourceURLSha256: resourceSHA, BodySha256: bodySHA,
+		ResourceURLSha256: resourceSHA, BodySha256: bodySHA, FeedBuildRevision: revision,
 	}
 	if err := db.local.Install(bundle, st, sourceSHA(bundle)); err != nil {
 		return fail(err)
@@ -195,8 +213,11 @@ func sourceSHA(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (db *DB) feedSnapshotOpens() bool {
-	engine, err := db.Engine()
+func (db *DB) feedSnapshotReusable(snap *localdb.Snapshot) bool {
+	if err := fst.VerifyDir(snap.Directory()); err != nil {
+		return false
+	}
+	engine, err := snap.Engine(nil, db.logger)
 	return err == nil && engine.Close() == nil
 }
 
@@ -296,6 +317,9 @@ func sourceRange(r datasource.Record) (fst.ExtractedRange, error) {
 		if _, ok := parseFeedVersion(r.Ecosystem, r.Version); !ok {
 			return entry, fmt.Errorf("invalid exact version %q", r.Version)
 		}
+		if err := validateFeedRelease(r.Ecosystem, entry.Pkg, r.Version); err != nil {
+			return entry, err
+		}
 	case r.AllVersions && r.Version == "" && r.Range == nil:
 		entry.Kind = fst.KindFixedExclusive
 	case r.Range != nil && !r.AllVersions && r.Version == "":
@@ -316,7 +340,13 @@ func sourceRange(r datasource.Record) (fst.ExtractedRange, error) {
 		if boundedBelow && !loOK || entry.Fixed != "" && !hiOK {
 			return entry, fmt.Errorf("invalid range bounds %q to %q", entry.Intro, entry.Fixed)
 		}
-		if boundedBelow && hiOK && (hi.Less(lo) || entry.Kind == fst.KindFixedExclusive && hi.Equal(lo)) {
+		empty := boundedBelow && hiOK && (hi.Less(lo) || entry.Kind == fst.KindFixedExclusive && hi.Equal(lo))
+		if !boundedBelow && hiOK && r.Ecosystem == "npm" && entry.Kind == fst.KindFixedExclusive {
+			// A numeric zero is the lowest possible SemVer prerelease.
+			minimum, _ := fst.ParseVersion("npm", "0.0.0-0")
+			empty = !minimum.Less(hi)
+		}
+		if empty {
 			return entry, fmt.Errorf("empty range %q to %q", entry.Intro, entry.Fixed)
 		}
 	default:

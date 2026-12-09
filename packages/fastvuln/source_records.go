@@ -105,6 +105,15 @@ func parseFeedVersion(eco, raw string) (fst.CanonicalVersion, bool) {
 	return fst.ParseVersion(eco, raw)
 }
 
+func validateFeedRelease(eco, pkg, version string) error {
+	if eco == "Go" {
+		// An exact release belongs to a module path. Interval bounds can
+		// instead be cutoffs, such as a v3.0.0 ceiling on a /v2 module.
+		return module.Check(pkg, version)
+	}
+	return nil
+}
+
 type sourcePackage struct {
 	ecosystem, name string
 }
@@ -192,7 +201,14 @@ func (s *feedPackageStats) distinctTargets(eco string) int {
 	for r := range s.targets {
 		lo, _ := fst.ParseVersion(eco, r.intro)
 		hi, _ := fst.ParseVersion(eco, r.end)
-		all = append(all, target{lo, hi, r.kind})
+		kind := r.kind
+		if kind == fst.KindLastAffected && lo != nil && hi != nil && lo.Equal(hi) {
+			kind = fst.KindPoint
+		}
+		if kind == fst.KindPoint {
+			hi = nil
+		}
+		all = append(all, target{lo, hi, kind})
 	}
 	compareVersion := func(a, b fst.CanonicalVersion) int {
 		switch {

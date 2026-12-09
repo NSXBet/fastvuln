@@ -75,7 +75,7 @@ type fakeResponse struct {
 	etag string
 }
 
-func serveFakeFeed(t *testing.T) (*fakeFeed, *atomic.Pointer[fakeResponse]) {
+func serveFakeFeed(t testing.TB) (*fakeFeed, *atomic.Pointer[fakeResponse]) {
 	t.Helper()
 	b, err := os.ReadFile("testdata/source-feed.json")
 	if err != nil {
@@ -99,7 +99,7 @@ func serveFakeFeed(t *testing.T) (*fakeFeed, *atomic.Pointer[fakeResponse]) {
 	return &fakeFeed{url: srv.URL, client: srv.Client()}, live
 }
 
-func openFeedDB(t *testing.T, opts fastvuln.Options) *fastvuln.DB {
+func openFeedDB(t testing.TB, opts fastvuln.Options) *fastvuln.DB {
 	t.Helper()
 	db, err := fastvuln.Open(opts)
 	if err != nil {

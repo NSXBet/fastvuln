@@ -69,6 +69,7 @@ type State struct {
 	Validator         string         `json:"validator,omitempty"`
 	ResourceURLSha256 string         `json:"resource_url_sha256,omitempty"`
 	BodySha256        string         `json:"body_sha256,omitempty"`
+	FeedBuildRevision string         `json:"feed_build_revision,omitempty"`
 	FetchedAt         time.Time      `json:"fetched_at,omitzero"`
 	RecordCount       int            `json:"record_count,omitempty"`
 	ShardRecordCounts map[string]int `json:"shard_record_counts,omitempty"`

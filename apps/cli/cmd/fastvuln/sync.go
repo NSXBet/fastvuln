@@ -20,7 +20,7 @@ func runSync(args []string) {
 	minInterval := fs.Duration("min-interval", fastvuln.DefaultMinInterval, "do not contact the origin if the last sync did less than this ago")
 	revalidate := fs.Bool("revalidate", false, "always fetch the pointer and manifest and verify reused files without allowing rollback")
 	force := fs.Bool("force", false, "ignore --min-interval and download the bundle even if unchanged")
-	replaceSource := fs.Bool("replace-source", false, "allow replacing a database built from a different source")
+	replaceSource := fs.Bool("replace-source", false, "allow replacing a database of a different or unknown source")
 	from := fs.String("from", "", "build the database on this machine from these sources instead of downloading a bundle (comma-separated; known: osv)")
 	ecosystems := fs.String("ecosystems", "npm,PyPI,Go", "with --from: ecosystems to build")
 	baseURL := fs.String("base-url", "", "with --from osv: OSV base URL (empty = public)")

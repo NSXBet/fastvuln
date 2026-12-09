@@ -85,7 +85,7 @@ type SyncOptions struct {
 	// bundle. It checks for rollbacks and verifies any reused files against
 	// the origin manifest, so cached state cannot vouch for cached data.
 	Revalidate bool
-	// ReplaceSource permits overwriting a database built from another source.
+	// ReplaceSource permits overwriting a database of another or unknown source.
 	ReplaceSource bool
 }
 
@@ -135,12 +135,8 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	_ = events.Rotate(db.local.Dir) // under the lock: one rotation at a time
 	now := db.now().UTC()
 	origin := st.Backend.String()
-	cur, err := db.local.State()
-	if err != nil && !errors.Is(err, localdb.ErrMissing) {
-		// An unreadable state is replaced by a fresh download.
-		cur = nil
-	}
-	if err := checkSyncSource(cur, DefaultName, opts.ReplaceSource); err != nil {
+	cur, stateErr := db.local.State()
+	if err := checkSyncState(cur, stateErr, DefaultName, opts.ReplaceSource); err != nil {
 		return nil, err
 	}
 	same := cur != nil && cur.Origin == origin && checkSyncSource(cur, DefaultName, false) == nil
@@ -321,7 +317,7 @@ type OSVOptions struct {
 	Ecosystems []string
 	// BaseURL of the OSV dumps; empty means the public bucket.
 	BaseURL string
-	// ReplaceSource permits overwriting a database built from another source.
+	// ReplaceSource permits overwriting a database of another or unknown source.
 	ReplaceSource bool
 }
 
@@ -348,8 +344,8 @@ func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (*SyncResult, er
 		return nil, err
 	}
 	defer unlock()
-	cur, _ := db.local.State()
-	if err := checkSyncSource(cur, DefaultName, opts.ReplaceSource); err != nil {
+	cur, stateErr := db.local.State()
+	if err := checkSyncState(cur, stateErr, DefaultName, opts.ReplaceSource); err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(bundle)
