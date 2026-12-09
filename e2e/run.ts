@@ -12,6 +12,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { childEnvironment } from "./child-env";
+import { installGitNetworkGuard } from "./git-network";
 import { POETRY_VERSION, startWheelIndex } from "./poetry";
 import { proxyCoverage } from "./proxy-coverage";
 import { BUILD_MARKER, DEFERRED_BUILD, EDITABLE, editableProject, HASH_PIN, MARKER_ENV, PACKAGES, PRIVATE_WHEEL, ROLLOVER, SOURCE_ONLY, startPipTLS, startServer, SUBPROJECT, VERSION } from "./server";
@@ -56,6 +57,8 @@ function which(tool: string): string | null {
 // --- setup: binaries, packed scanner, server, database ---
 
 mkdirSync(BIN, { recursive: true });
+const gitPath = await must("locate Git helpers", run(["git", "--exec-path"]));
+const gitNetwork = installGitNetworkGuard(WORK, gitPath.stdout.trim(), networkViolation);
 // Module preparation is separate (mise run bootstrap). Fixture builds
 // must never fetch modules or toolchains, even with private module settings.
 const buildEnv = {
@@ -93,6 +96,7 @@ mkdirSync(join(WORK, "runtime"), { mode: 0o700 });
 
 const env: Record<string, string | undefined> = {
   ...childBase,
+  ...gitNetwork,
   PATH: `${BIN}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`,
   HOME,
   USERPROFILE: HOME,
@@ -148,7 +152,6 @@ const env: Record<string, string | undefined> = {
   POETRY_CACHE_DIR: join(WORK, "poetry-cache"),
   PYTHONPATH: pythonGuard,
   PYTHONDONTWRITEBYTECODE: "1",
-  FASTVULN_E2E_NETWORK_VIOLATION: networkViolation,
 };
 
 await must("build the bundle from the local OSV dumps", run(["fastvuln-build", "build-full", "--ecosystems", "npm,PyPI", "--base-url", `${server.url}/osv`, "--out", join(WORK, "bundle.tar.gz")], { env }));

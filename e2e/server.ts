@@ -201,6 +201,7 @@ export type Server = {
   feedRequests: () => number;
   // Package files actually handed out by the fixture registry.
   served: () => string[];
+  requests: () => number;
   redirects: () => number;
   redirectMetadata: (enabled: boolean) => void;
 };
@@ -278,6 +279,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   let feed304s = 0;
   let feedRequests = 0;
   const served: string[] = [];
+  let requests = 0;
   let redirects = 0;
   let redirectMetadata = false;
 
@@ -286,6 +288,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     port: 0,
     tls: tls ? { cert: Bun.file(tls.cert), key: Bun.file(tls.key) } : undefined,
     async fetch(req) {
+      requests++;
       const url = new URL(req.url);
       const path = decodeURIComponent(url.pathname)
         .replace(/^\/redirected\//, "/")
@@ -425,6 +428,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     stop: () => server.stop(true),
     sourceRequests: () => ({ ...sourceRequests }),
     served: () => [...served],
+    requests: () => requests,
     userHash: sha("sha256", pinned.data, "hex"),
     subprojectLink: `${server.url.origin}/files/${subproject.file}#subdirectory=${subdirectory}&sha256=${sha("sha256", subproject.data, "hex")}`,
     redirects: () => redirects,

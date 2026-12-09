@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { coverageNote, coverageDocument, verifyInstalledYarn } from "./proxy-coverage";
+import { coverageNote, coverageDocument, coverageModes, verifyInstalledYarn } from "./proxy-coverage";
 
 test("Yarn's download client has no NO_PROXY case", () => {
   expect(coverageNote("yarn", "NO_PROXY bypass")).toBe("Not applicable (Yarn ignores NO_PROXY)");
@@ -38,4 +38,22 @@ test("Yarn must already be available without Corepack networking", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the same mandatory TLS gate tests actual Node, Bun and Poetry trust", () => {
+  const mise = readFileSync(join(import.meta.dir, "..", "mise.toml"), "utf8");
+  const command = mise.split("\n").find((line) =>
+    line.includes("FASTVULN_REQUIRE_CLIENTS=all") && line.includes("TestClientsEnforceTheNameConstraints"));
+  expect(command).toContain("TestRealNodeAndBunRootsDoNotWidenToTheSystem");
+  expect(command).toContain("TestPoetryUsesRequestsRuntimeBundleForBothTLSHops");
+});
+
+test("Python explicit sources exercise two separate modes and both protections together", () => {
+  for (const tool of ["pip", "uv"] as const) {
+    for (const scenario of ["Direct tarball / wheel URL", "Git dependency"] as const) {
+      expect(coverageModes(tool, scenario)).toEqual(["proxy", "hook", "combined"]);
+    }
+    expect(coverageModes(tool, "Lockfile install")).toEqual(["proxy", "hook"]);
+  }
+  expect(coverageModes("uvx", "Git dependency")).toEqual(["proxy"]);
 });

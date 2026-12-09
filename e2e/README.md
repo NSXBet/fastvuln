@@ -118,9 +118,10 @@ A case passes on four things: the exit code, the reason in the output, what
 must not be in the output, and whether the registry served the package
 file. The registry is plain HTTP here, so these cases do not exercise the
 certificates; `mise run e2e` ends with the Go test that does, against the
-real clients (`TestClientsEnforceTheNameConstraints`): npm, Node, pip, uv,
-pnpm, Yarn, Bun and Poetry each have to refuse a certificate for a host outside the name
-constraints of the proxy's authority.
+real clients. npm, Node, pip, uv, pnpm, Yarn, Bun and Poetry each have
+to refuse a certificate for a host outside the name constraints of the
+proxy's authority. The same required-client gate checks actual default
+roots for Node, Bun and Poetry.
 
 ## Isolation
 
@@ -130,6 +131,10 @@ changed. When Poetry is on `PATH`, it builds the plugin with its installed
 backend or the local wheel index and loads it from that temporary
 directory, without using PyPI or changing the Poetry installation.
 The harness rejects non-loopback requests from Python before dialing.
+Git starts without inherited configuration or helpers. Its HTTPS
+fixture helper permits only loopback and disables redirects and
+proxies. Git can also read local repositories. These guards do not
+sandbox arbitrary subprocess code.
 pip comes from a `python3 -m venv`, which bundles it.
 
 To also smoke-test `fastvuln hook install poetry`, point
@@ -155,6 +160,9 @@ E2E_POETRY_WHEELHOUSE=/tmp/fv-poetry-wheels mise run e2e
 
 The E2E also exercises the PATH shims against loopback HTTPS registries
 and a Git fixture. It tests the proxy and native check separately.
+Four extra trials leave both protections on and verify pip and uv refuse
+direct wheel URLs and Git inputs without any fixture request. Those
+trials do not change the table.
 Set `E2E_COVERAGE_OUT` to save the measured table. Run with
 `E2E_UPDATE_COVERAGE=1` on a full run with the wheelhouse configured
 to refresh the sections in the docs and ADR. A partial run cannot update them.

@@ -71,9 +71,8 @@ run = [
   "bun test e2e",
   "cd apps/cli && GOPROXY=off GONOPROXY=none GOPRIVATE='' GOSUMDB=off GOTOOLCHAIN=local go test -mod=readonly -tags fastvuln_e2e -count=1 -run TestE2EProxyBlocksNonLoopbackBeforeDial ./internal/installproxy/",
   "bun e2e/run.ts",
-  # The install proxy against the real TLS clients: each must refuse a
-  # certificate outside the name constraints of its authority.
-  "cd apps/cli && GOPROXY=off GONOPROXY=none GOPRIVATE='' GOSUMDB=off GOTOOLCHAIN=local FASTVULN_REQUIRE_CLIENTS=all go test -mod=readonly -count=1 -run TestClientsEnforceTheNameConstraints ./internal/installproxy/",
+  # Check name constraints and default trust with the required real clients.
+  "cd apps/cli && GOPROXY=off GONOPROXY=none GOPRIVATE='' GOSUMDB=off GOTOOLCHAIN=local FASTVULN_REQUIRE_CLIENTS=all go test -mod=readonly -count=1 -run '^(TestClientsEnforceTheNameConstraints|TestRealNodeAndBunRootsDoNotWidenToTheSystem|TestPoetryUsesRequestsRuntimeBundleForBothTLSHops)$' ./internal/installproxy/",
 ]
 
 [tasks.test-property]

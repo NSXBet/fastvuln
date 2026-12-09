@@ -24,6 +24,7 @@ const cases = [
 ] as const;
 type Case = (typeof cases)[number];
 type Observation = "checked" | "input refused" | "not checked";
+type Mode = "proxy" | "hook" | "combined";
 
 type Row = {
   tool: Tool;
@@ -39,6 +40,18 @@ const finding = /MAL-2026-e2e/;
 const refused = /fastvuln proxy: refuse .*(?:fv-evil|fv_evil)/;
 const python = (tool: Tool) => tool === "pip" || tool === "uv" || tool === "uvx" || tool === "poetry";
 const native = (tool: Tool) => tool !== "npx" && tool !== "uvx" && tool !== "yarn";
+
+function pythonRefusesExplicitSource(tool: Tool, scenario: Case): boolean {
+  return (tool === "pip" || tool === "uv") &&
+    (scenario === "Direct tarball / wheel URL" || scenario === "Git dependency");
+}
+
+export function coverageModes(tool: Tool, scenario: Case): Mode[] {
+  const modes: Mode[] = ["proxy"];
+  if (native(tool)) modes.push("hook");
+  if (pythonRefusesExplicitSource(tool, scenario)) modes.push("combined");
+  return modes;
+}
 
 function assertion(r: Run, what: string, cond: boolean): void {
   if (!cond) throw new Error(`${what} (exit ${r.code}):\n${r.out}`);
@@ -176,7 +189,7 @@ backend-path = ["."]
           continue;
         }
         const pypi = python(tool);
-        const install = async (mode: "proxy" | "hook"): Promise<Observation> => {
+        const install = async (mode: Mode): Promise<Observation> => {
           const label = `${tool} / ${scenario} / ${mode}`;
           const dir = join(stage, `${tool}-${cases.indexOf(scenario)}-${mode}`);
           mkdirSync(dir);
@@ -194,7 +207,7 @@ backend-path = ["."]
             NODE_EXTRA_CA_CERTS: scenario === "Private registry declared" &&
               (tool === "pnpm" || tool === "yarn") ? undefined : ca,
             REQUESTS_CA_BUNDLE: ca, SSL_CERT_FILE: tool === "bun" ? undefined : ca,
-            GIT_SSL_CAINFO: ca, GIT_TERMINAL_PROMPT: "0", GIT_ALLOW_PROTOCOL: "file:https",
+            GIT_SSL_CAINFO: ca,
             NO_PROXY: scenario === "NO_PROXY bypass" ? "localhost" : undefined,
             no_proxy: scenario === "NO_PROXY bypass" ? "localhost" : undefined,
             HTTPS_PROXY: scenario === "NO_PROXY bypass" ? "http://127.0.0.1:1" : undefined,
@@ -296,23 +309,25 @@ ${hook ? '\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n' : ""
             }
           }
           const before = server.served().length;
+          const requests = server.requests();
           const redirects = server.redirects();
           server.redirectMetadata(scenario === "Redirect");
           const wrapped: Env = {
             ...child, PATH: shims + (process.platform === "win32" ? ";" : ":") + child.PATH,
             FASTVULN_HOOK: mode === "proxy" ? "0" : undefined,
-            FASTVULN_PROXY: mode === "proxy" ? "1" : undefined,
+            FASTVULN_PROXY: mode === "hook" ? undefined : "1",
             FASTVULN_LOG_DIR: join(dir, "logs"),
           };
           const r = await via(args, dir, wrapped, true);
           server.redirectMetadata(false);
           const served = server.served().slice(before).some((f) => /^fv[-_]evil-/.test(f));
-          if (mode === "hook" && (tool === "pip" || tool === "uv") && (isURL || isGit)) {
+          if (mode !== "proxy" && pythonRefusesExplicitSource(tool, scenario)) {
             // The default Python wrappers stop explicit sources before
             // resolution. That is an input refusal, not a version verdict.
-            assertion(r, label + " must refuse the input before downloading",
-              r.code === 2 && /direct or unsupported requirement refused/.test(r.out) && !served);
-            console.log(`ok   coverage ${label}: exit ${r.code}, input refused`);
+            assertion(r, label + " must refuse the input before any fixture request",
+              r.code === 2 && /direct or unsupported requirement refused/.test(r.out) &&
+              server.requests() === requests);
+            console.log(`ok   coverage ${label}: exit ${r.code}, input refused (no fixture requests)`);
             return "input refused";
           }
           const checked = mode === "proxy" ? refused.test(r.out) && finding.test(r.out) : finding.test(r.out);
@@ -359,8 +374,13 @@ ${hook ? '\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n' : ""
           return checked ? "checked" : "not checked";
         };
         try {
-          const proxy = await install("proxy") === "checked";
-          const precheck = native(tool) ? await install("hook") : "not checked";
+          let proxy = false;
+          let precheck: Observation = "not checked";
+          for (const mode of coverageModes(tool, scenario)) {
+            const result = await install(mode);
+            if (mode === "proxy") proxy = result === "checked";
+            if (mode === "hook") precheck = result;
+          }
           rows.push({ tool, scenario, proxy, native: precheck, notChecked: !proxy && precheck !== "checked" });
         } catch (err) {
           server.redirectMetadata(false);

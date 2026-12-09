@@ -41,9 +41,33 @@ func proxyWanted(tool string) bool {
 	}
 	outer := os.Getenv(installproxy.ActiveEnv)
 	if tool == "yarn" {
-		return outer == "" || outer != os.Getenv("YARN_HTTPS_PROXY")
+		return outer == "" || outer != os.Getenv("YARN_HTTPS_PROXY") || outer != os.Getenv("YARN_HTTP_PROXY")
 	}
 	return outer == "" || outer != os.Getenv("HTTPS_PROXY")
+}
+
+// Yarn's per-host network settings can bypass a top-level inherited proxy.
+// Check the effective settings before the early handoff to the real tool.
+func validateInheritedYarnProxy(bin string, args []string, env installproxy.Env) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if end := slices.Index(args, "--"); end >= 0 {
+		args = args[:end]
+	}
+	config, err := installproxy.ReadManagerSettings(context.Background(), env, dir, bin, "yarn", args)
+	if err != nil {
+		return err
+	}
+	if err := validateProxyTrust("yarn", args, env, config); err != nil {
+		return err
+	}
+	outer := env.Get(installproxy.ActiveEnv)
+	if outer == "" || config.Proxy != outer || config.HTTPProxy != outer {
+		return errors.New("effective Yarn HTTP and HTTPS proxies do not match the inherited install proxy")
+	}
+	return nil
 }
 
 // proxySession is the proxy of one command and what it decided.

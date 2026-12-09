@@ -73,7 +73,17 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 			return 127
 		}
-		return execTool(bin, name, args, packageManagerEnv(), stdin, stdout, stderr, func() {})
+		env := os.Environ()
+		if on(os.Getenv("FASTVULN_PROXY")) {
+			env = packageManagerEnv()
+			if tool == "yarn" {
+				if err := validateInheritedYarnProxy(bin, args, env); err != nil {
+					fmt.Fprintf(stderr, "fastvuln: install proxy: %v\n", err)
+					return fastvuln.ExitNoAnswer
+				}
+			}
+		}
+		return execTool(bin, name, args, env, stdin, stdout, stderr, func() {})
 	}
 	l := startCommand(events.KindCheck, "install:"+tool, stderr)
 	defer l.finish(&code)

@@ -183,13 +183,18 @@ func readYarn(ctx context.Context, env Env, dir, bin string) (ToolConfig, error)
 	if err := checkNodeProbeOptions(env); err != nil {
 		return ToolConfig{}, err
 	}
+	if err := verifyYarnProbeConfig(env, dir); err != nil {
+		return ToolConfig{}, err
+	}
 	probe := setEnv(slices.Clone(env), "COREPACK_ENABLE_NETWORK", "0")
+	probe = setEnv(probe, "YARN_IGNORE_PATH", "1")
+	probe = setEnv(probe, "YARN_ENABLE_NETWORK", "0")
 	out, err := managerConfig(ctx, probe, dir, bin, "Yarn", "config", "--json")
 	if err != nil {
 		return ToolConfig{}, errors.New("cannot read Yarn configuration (the install proxy requires modern Yarn)")
 	}
 	c := ToolConfig{}
-	ssl := false
+	ssl, sawNetworkSettings := false, false
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for {
 		var row struct {
@@ -213,6 +218,7 @@ func readYarn(ctx context.Context, env Env, dir, bin string) (ToolConfig, error)
 		case "enableStrictSsl":
 			ssl = row.Effective == true
 		case "networkSettings":
+			sawNetworkSettings = true
 			// Settings on a hostname can override the top-level proxy,
 			// including the one we set through the child's environment.
 			if row.Effective != nil {
@@ -224,7 +230,7 @@ func readYarn(ctx context.Context, env Env, dir, bin string) (ToolConfig, error)
 			}
 		}
 	}
-	if !ssl {
+	if !ssl || !sawNetworkSettings {
 		c.UnsupportedTrust = "Yarn TLS verification disabled or unsupported Yarn version"
 	}
 	return c, nil

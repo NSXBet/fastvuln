@@ -196,3 +196,44 @@ func TestYarnLeavesSubprocessProxyAlone(t *testing.T) {
 		t.Fatal("Yarn HTTPS is not proxied")
 	}
 }
+
+func TestYarnRejectsExecutableConfigBeforeProbe(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in")
+	}
+	for _, tc := range []struct{ name, file, contents, rc string }{
+		{"ancestor yarnPath", ".yarnrc.yml", `"yarnPath": "./local-yarn.cjs"`, ""},
+		{"home plugin", "home/.yarnrc.yml", "{plugins: [{path: ./plugin.cjs}]}\n", ""},
+		{"custom rc", ".team-yarn.yml", "plugins:\n  - path: ./local.cjs\n", ".team-yarn.yml"},
+		{"merged key", ".yarnrc.yml", "common: &common\n  yarnPath: ./local-yarn.cjs\n<<: *common\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeFiles(t, map[string]string{
+				tc.file: tc.contents,
+				"yarn": `#!/bin/sh
+printf 'ran' > probe-ran
+printf '%s\n' '{"key":"enableStrictSsl","effective":true}' '{"key":"networkSettings","effective":null}'
+`,
+			})
+			home, cwd, bin := filepath.Join(dir, "home"), filepath.Join(dir, "project"), filepath.Join(dir, "yarn")
+			for _, path := range []string{home, cwd} {
+				if err := os.MkdirAll(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Chmod(bin, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			env := Env{"HOME=" + home}
+			if tc.rc != "" {
+				env = append(env, "Yarn_Rc_Filename="+tc.rc)
+			}
+			if _, err := ReadManagerSettings(t.Context(), env, cwd, bin, "yarn", []string{"add", "fixture"}); err == nil {
+				t.Error("accepted executable Yarn configuration")
+			}
+			if _, err := os.Stat(filepath.Join(cwd, "probe-ran")); !os.IsNotExist(err) {
+				t.Fatalf("started the Yarn probe before refusing: %v", err)
+			}
+		})
+	}
+}

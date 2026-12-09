@@ -259,8 +259,10 @@ default. That last one needs the gaps above to be smaller first.
 The loopback E2E runs the proxy alone and the native check alone with
 the same synthetic blocked version. Both checks can cover one case.
 An input refusal is not a version check. For the default pip and uv
-wrappers, the test verifies explicit URLs and Git inputs stop before
-download in the pre-check-only run.
+wrappers, extra trials verify that explicit wheel URLs and Git inputs
+stop before any fixture request, both with the pre-check alone and
+with the proxy and pre-check on. Only the separate proxy and native
+trials populate the table.
 The redirect stays on the declared host. The IP is not declared in
 the proxy host list. The NO_PROXY case starts with the declared host
 in the bypass list. Yarn ignores NO_PROXY for its HTTP client. Git

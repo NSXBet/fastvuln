@@ -672,3 +672,70 @@ func TestProxyAikidoDownloadAndScopedException(t *testing.T) {
 		})
 	}
 }
+
+func TestNestedYarnChecksRoutingBeforeHandoff(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in")
+	}
+	for _, tc := range []struct {
+		name, networkSettings string
+		want                  int
+	}{
+		{"per-host override", `{}`, fastvuln.ExitNoAnswer},
+		{"inherited proxy", "null", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			const proxy = "http://127.0.0.1:1"
+			script := `#!/bin/sh
+if [ "$1" = config ]; then
+  printf '%s\n' '{"key":"enableStrictSsl","effective":true}' \
+    '{"key":"networkSettings","effective":` + tc.networkSettings + `}'
+  printf '{"key":"httpProxy","effective":"%s"}\n' "$YARN_HTTP_PROXY"
+  printf '{"key":"httpsProxy","effective":"%s"}\n' "$YARN_HTTPS_PROXY"
+  exit 0
+fi
+printf 'ran' > installed
+`
+			if err := os.WriteFile(filepath.Join(dir, "yarn"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			code, stderr := (proc{args: []string{"yarn", "install"}, dir: dir, logs: t.TempDir(), env: []string{
+				"PATH=" + dir, "HOME=" + dir, "FASTVULN_PROXY=1", installproxy.ActiveEnv + "=" + proxy,
+				"YARN_HTTP_PROXY=" + proxy, "YARN_HTTPS_PROXY=" + proxy, "NODE_OPTIONS=",
+			}}).run(t)
+			if code != tc.want {
+				t.Errorf("exit %d, want %d: %s", code, tc.want, stderr)
+			}
+			_, err := os.Stat(filepath.Join(dir, "installed"))
+			if tc.want != 0 {
+				if !os.IsNotExist(err) || !strings.Contains(stderr, "Yarn networkSettings") {
+					t.Fatalf("unsafe Yarn handoff: marker %v, stderr %q", err, stderr)
+				}
+			} else if err != nil {
+				t.Fatalf("safe nested tool did not run: %v", err)
+			}
+		})
+	}
+}
+
+func TestProxyOffNativeManagerKeepsOriginalTrace(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in")
+	}
+	for _, tool := range []string{"pnpm", "yarn", "bun", "poetry"} {
+		t.Run(tool, func(t *testing.T) {
+			dir := t.TempDir()
+			const trace = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"
+			if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\nprintf '%s' \"$FASTVULN_TRACEPARENT\" >&2\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			code, stderr := (proc{args: []string{tool, "install"}, dir: dir, logs: t.TempDir(), env: []string{
+				"PATH=" + dir, "FASTVULN_PROXY=", childTraceEnv + "=" + trace,
+			}}).run(t)
+			if code != 0 || stderr != trace {
+				t.Fatalf("proxy-off child: exit %d, trace %q, want %q", code, stderr, trace)
+			}
+		})
+	}
+}
