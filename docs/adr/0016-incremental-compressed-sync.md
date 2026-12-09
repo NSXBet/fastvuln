@@ -229,7 +229,11 @@ are in [benchmarks](../benchmarks.md#what-a-sync-downloads-adr-0016).
   fail with the message above; consumers keep the database they have.
 - An engine in memory (`stream.Source`, ADR-0010's pods) still loads the whole
   bundle when it changes: it now downloads the compressed files, not only the
-  changed ones. It has no directory to reuse from.
+  changed ones. It has no directory to reuse from. It loads the shards
+  straight from the downloaded files (`fst.FilesSource`), not from a tar
+  joined from them and read back: a load holds one copy of the bundle, not
+  three (`BenchmarkSourceLoad`: 21.9 MB allocated for a 1.7 MB bundle
+  before, 6.3 MB after, 4.5 MB of them the decoder's).
 - `sync --from osv` is unchanged: it builds a bundle and installs it. Its
   bundle sha256 is still that of the tar it built.
 - The pure-Go encoder leaves a third of the possible saving unused. The

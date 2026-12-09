@@ -172,28 +172,38 @@ func unpackBundle(r io.Reader) (*Manifest, map[string]*shardData, map[string][]b
 		}
 		files[hdr.Name] = buf
 	}
+	manifest, shards, err := UnpackFiles(files)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return manifest, shards, files, nil
+}
 
+// UnpackFiles is UnpackBundle for a bundle held as its files, by path: what a
+// stream downloads (ADR-0016). It runs the same checks, every file against
+// the manifest's sha256 included, and the shards keep the slices: no copy.
+func UnpackFiles(files map[string][]byte) (*Manifest, map[string]*shardData, error) {
 	manifestBytes, ok := files[ManifestPath]
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("bundle: manifest.json missing")
+		return nil, nil, fmt.Errorf("bundle: manifest.json missing")
 	}
 	manifest, err := ParseManifest(manifestBytes)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, err
 	}
 
 	shards := make(map[string]*shardData, len(manifest.Shards))
 	for _, name := range manifest.Shards {
 		if _, ok := files[name+"/fst.bin"]; !ok {
-			return nil, nil, nil, fmt.Errorf("bundle: shard %q: fst.bin missing", name)
+			return nil, nil, fmt.Errorf("bundle: shard %q: fst.bin missing", name)
 		}
 		sd, err := decodeShard(manifest, name, func(file string) []byte { return files[name+"/"+file] }, true)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, err
 		}
 		shards[name] = sd
 	}
-	return manifest, shards, files, nil
+	return manifest, shards, nil
 }
 
 // ManifestPath is the path of the manifest in a bundle.

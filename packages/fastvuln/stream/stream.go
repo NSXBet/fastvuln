@@ -432,6 +432,20 @@ func (s *Store) Download(ctx context.Context) (*Pointer, []byte, error) {
 // returns them as the bundle's tarball, in memory. A consumer that keeps the
 // previous bundle uses Reader instead, and downloads only what changed.
 func (s *Store) Fetch(ctx context.Context, p *Pointer) ([]byte, error) {
+	files, err := s.fetchFiles(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	if err := fst.JoinBundle(&out, files); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+// fetchFiles downloads every file of the bundle p names, verified against it:
+// the manifest first, then every shard's files in manifest order.
+func (s *Store) fetchFiles(ctx context.Context, p *Pointer) ([]fst.File, error) {
 	r, err := s.Reader(p)
 	if err != nil {
 		return nil, err
@@ -449,17 +463,22 @@ func (s *Store) Fetch(ctx context.Context, p *Pointer) ([]byte, error) {
 	files = append(files, fst.File{Path: fst.ManifestPath, Sha256: p.Sha256, Data: body})
 	for _, ref := range refs {
 		var buf bytes.Buffer
+		// Sized as the pointer declares (Reader bounded it by
+		// MaxBundleSize; File refuses a byte more): one allocation per
+		// file, not a doubling series that leaves up to half unused.
+		if n := r.files[ref.Path].Size; n > 0 && n <= maxInt {
+			buf.Grow(int(n))
+		}
 		if err := r.File(ctx, ref.Path, &buf); err != nil {
 			return nil, err
 		}
 		files = append(files, fst.File{Path: ref.Path, Sha256: ref.Sha256, Data: buf.Bytes()})
 	}
-	var out bytes.Buffer
-	if err := fst.JoinBundle(&out, files); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
+	return files, nil
 }
+
+// maxInt is the largest int, as an int64, on this platform.
+const maxInt = int64(^uint(0) >> 1)
 
 // Reader reads the files of one bundle and counts what it transfers. It is
 // not safe for concurrent use.
