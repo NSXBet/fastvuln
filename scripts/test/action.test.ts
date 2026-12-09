@@ -685,7 +685,8 @@ describe("CI guide", () => {
     expect(shims).toContain("python -m pip");
     expect(shims).toContain("absolute paths");
     expect(shims).toContain("after the action");
-    expect(shims).toContain("source distribution before the verdict");
+    expect(shims).toContain("restrict source builds");
+    expect(shims).toContain("not a sandbox for untrusted Python installs");
   });
 
   test("the portable example verifies a complete installer before running it", () => {
