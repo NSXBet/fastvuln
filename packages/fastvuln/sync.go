@@ -317,6 +317,15 @@ func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (*SyncResult, er
 	if err != nil {
 		return nil, err
 	}
+	// The install takes the lock Sync holds: its cleanup removes temporary
+	// directories older than ten minutes, which without the lock could be
+	// the one a long stream Sync is still writing. The build above stays
+	// outside it, so a stream Sync is not held up for the build's length.
+	unlock, err := db.local.Lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	sum := sha256.Sum256(bundle)
 	st := localdb.State{Origin: OSVOrigin, VerifiedAt: started, CheckedAt: started}
 	if err := db.local.Install(bundle, st, hex.EncodeToString(sum[:])); err != nil {
