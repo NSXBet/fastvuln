@@ -109,12 +109,12 @@ fastvuln scan bun.lock     # or one lockfile
 Check every package before your package manager installs it:
 
 ```sh
-fastvuln hook install pnpm               # pnpm: a global pnpmfile
-fastvuln hook install poetry             # Poetry: a plugin
-alias npm="fastvuln npm" pip="fastvuln pip" uv="fastvuln uv"
+fastvuln hook install pnpm     # pnpm: a global pnpmfile
+fastvuln shims install         # npm, uv and pip: shims for your PATH
+fastvuln hook install poetry   # Poetry: a plugin
 ```
 
-Bun has its own [scanner](bun.md). Each hook syncs first when the database is due, refuses malware and high or critical vulnerabilities, and refuses to install on a missing or stale database. See [Install hooks](install-hooks.md).
+Bun has its own [scanner](bun.md). `shims install` prints the line that puts the shims on your `PATH`. Each hook syncs first when the database is due, refuses malware and high or critical vulnerabilities, and refuses to install on a missing or stale database. See [Install hooks](install-hooks.md).
 
 ## Read the result as JSON
 

@@ -1,6 +1,6 @@
 ---
 title: Install hooks
-description: Check every package before bun, pnpm, Poetry, npm, pip or uv installs it.
+description: Check every package before bun, pnpm, npm, uv, Poetry or pip installs it.
 group: Guides
 order: 3
 icon: package-check
@@ -14,8 +14,10 @@ A CI gate catches a bad dependency at merge time; an install hook catches it bef
 |---|---|---|
 | Bun | Bun's security scanner API | [`@nsxbet/fastvuln-bun-scanner`](bun.md) in `bunfig.toml` |
 | pnpm | a global pnpmfile (`preResolution`, `readPackage`) | `fastvuln hook install pnpm` |
+| npm | a wrapper that checks, then runs the real tool | `fastvuln npm …`, or the [shims](#shims-instead-of-aliases) |
+| uv | the same wrapper | `fastvuln uv …`, or the shims |
 | Poetry | a Poetry plugin around the installer | `fastvuln hook install poetry` |
-| npm, pip, uv | a wrapper that checks, then runs the real tool | `fastvuln npm …`, `fastvuln pip …`, `fastvuln uv …` |
+| pip | the same wrapper | `fastvuln pip …`, or the shims |
 
 Every hook checks the packages about to be installed before they are installed in the project, syncs the database first when it is due, and records the check in the [metrics log](freshness.md#metrics). Bun downloads and extracts packages into its cache before it asks the scanner; a refused package is in the cache, not in `node_modules`.
 
@@ -54,17 +56,9 @@ The hook starts one `fastvuln check --serve` process for the whole install and a
 
 `pnpm install --ignore-pnpmfile` skips it. Remove it with `fastvuln hook uninstall pnpm`.
 
-## Poetry
+## npm, uv and pip
 
-```sh
-fastvuln hook install poetry
-```
-
-This adds a small plugin to Poetry (`poetry self add`). It wraps Poetry's installer, which every command that installs goes through (`install`, `add`, `update`, `sync`), and checks the whole batch of packages to install or update in one call, before any of them is downloaded. Checked with Poetry 2.5. Remove it with `fastvuln hook uninstall poetry`.
-
-## npm, pip and uv
-
-npm, pip and uv have no hook a plugin can use, so fastvuln wraps them:
+npm, uv and pip have no hook a plugin can use, so fastvuln wraps them:
 
 ```sh
 fastvuln npm install express
@@ -112,6 +106,14 @@ The list is an allowlist, so a command that installs and is not on it is not che
 ::: warning Gap
 For Python, finding out what would be installed can run package code. `pip install --dry-run`, `uv lock` and `uv pip install --dry-run` build a source distribution to read its metadata when the package has no wheel, and that runs its `setup.py` before fastvuln has an answer (checked with pip 26.2 and uv 0.13). Packages that ship wheels are not affected, and npm resolves without running scripts.
 :::
+
+## Poetry
+
+```sh
+fastvuln hook install poetry
+```
+
+This adds a small plugin to Poetry (`poetry self add`). It wraps Poetry's installer, which every command that installs goes through (`install`, `add`, `update`, `sync`), and checks the whole batch of packages to install or update in one call, before any of them is downloaded. Checked with Poetry 2.5. Remove it with `fastvuln hook uninstall poetry`.
 
 ## Settings
 

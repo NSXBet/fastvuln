@@ -1,6 +1,6 @@
 # fastvuln
 
-fastvuln checks every package before bun, pnpm, Poetry, npm, pip or uv
+fastvuln checks every package before bun, pnpm, npm, uv, Poetry or pip
 installs it, and gates CI on a lockfile. It refuses malware and high or
 critical vulnerabilities.
 
@@ -68,11 +68,13 @@ It syncs first when the database is due.
 |---|---|---|
 | Bun | Bun's security scanner API | [`@nsxbet/fastvuln-bun-scanner`](packages/bun-scanner) in `bunfig.toml` |
 | pnpm | a global pnpmfile | `fastvuln hook install pnpm` |
+| npm | a wrapper: check, then run the real tool | `fastvuln npm ...` |
+| uv | the same wrapper | `fastvuln uv ...` |
 | Poetry | a Poetry plugin | `fastvuln hook install poetry` |
-| npm, pip, uv | a wrapper: check, then run the real tool | `fastvuln npm ...`, `fastvuln pip ...`, `fastvuln uv ...` |
+| pip | the same wrapper | `fastvuln pip ...` |
 
 To use the wrappers without thinking about them, install the shims: a
-directory with `npm`, `pip`, `pip3` and `uv` that check first, then run the
+directory with `npm`, `uv`, `pip` and `pip3` that check first, then run the
 real tool. Put it first on your PATH:
 
 ```sh

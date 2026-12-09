@@ -8,7 +8,7 @@
   },
   "participants": [
     { "id": "user", "type": "external", "label": "User", "sublabel": "pnpm add pkg" },
-    { "id": "hook", "type": "frontend", "label": "Install hook", "sublabel": "pnpm, poetry, bun, npm" },
+    { "id": "hook", "type": "frontend", "label": "Install hook", "sublabel": "Bun, pnpm, npm, uv" },
     { "id": "check", "type": "backend", "label": "fastvuln check", "sublabel": "check --serve for pnpm" },
     { "id": "stream", "type": "cloud", "label": "Stream", "sublabel": "bundle pointer" },
     { "id": "db", "type": "database", "label": "Local database", "sublabel": "installed bundle" },

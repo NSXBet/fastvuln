@@ -24,7 +24,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln service install\|uninstall\|print` | the [background sync](freshness.md#sync-in-the-background): a systemd user timer or a launchd agent |
 | `fastvuln hook install\|uninstall\|print pnpm\|poetry` | a package manager's [install hook](install-hooks.md) |
 | `fastvuln shims install\|uninstall\|print [--dir DIR]` | a directory of `npm`, `pip`, `pip3` and `uv` [shims](install-hooks.md#shims-instead-of-aliases) to put on `PATH`, or in [mise.toml](mise.md) |
-| `fastvuln npm\|pip\|uv <args>` | run the package manager after [checking what it installs](install-hooks.md#npm-pip-and-uv) |
+| `fastvuln npm\|pip\|uv <args>` | run the package manager after [checking what it installs](install-hooks.md#npm-uv-and-pip) |
 | `fastvuln version` | print the version |
 
 ## Flags
@@ -69,7 +69,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_TRIGGER` | sync, check, scan | default for `--trigger` |
 | `FASTVULN_NO_EVENTS` | everything | `1`: write no metrics event |
 
-"Hooks" are the Bun scanner, the pnpm and Poetry hooks and the npm, pip and uv wrappers.
+"Hooks" are the Bun scanner, the pnpm and Poetry hooks and the npm, uv and pip wrappers.
 
 ## Exit codes
 

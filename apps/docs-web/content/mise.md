@@ -1,6 +1,6 @@
 ---
 title: Use it with mise
-description: Protect every project that lists npm, bun, pnpm, uv or Poetry in mise.toml, with no per-developer setup.
+description: Protect every project that lists bun, pnpm, npm, uv or Poetry in mise.toml, with no per-developer setup.
 group: Guides
 order: 5
 icon: wrench
@@ -28,7 +28,7 @@ Two parts make it work:
 
 ## A complete `mise.toml`
 
-This protects a project that uses node and npm, Bun, pnpm, uv and Poetry:
+This protects a project that uses Bun, pnpm, npm (with node), uv and Poetry:
 
 ```toml
 [tools]
@@ -106,7 +106,7 @@ They exist only in an interactive Bash, Zsh or Fish shell where `mise activate` 
 | Bun, with the scanner in `bunfig.toml` | Bun, in a project without it |
 | pnpm and Poetry, once their hook is installed | `pnpm install --ignore-pnpmfile` |
 
-The checked commands are the ones [Install hooks](install-hooks.md#npm-pip-and-uv) lists. Commands that install nothing go straight to the real tool. `FASTVULN_HOOK=0` skips the check for one command.
+The checked commands are the ones [Install hooks](install-hooks.md#npm-uv-and-pip) lists. Commands that install nothing go straight to the real tool. `FASTVULN_HOOK=0` skips the check for one command.
 
 A shim can only wrap what it is named after. A tool that runs `npm` by its absolute path skips it.
 
@@ -138,5 +138,5 @@ fastvuln hook uninstall poetry
 `uninstall` removes only links that point to a fastvuln binary. `install` refuses to overwrite any other file in the directory.
 
 ::: warning Gap
-Shims are not available on Windows yet, because symlinks need privileges there. `fastvuln shims` says so and exits. Use the [aliases](install-hooks.md#npm-pip-and-uv).
+Shims are not available on Windows yet, because symlinks need privileges there. `fastvuln shims` says so and exits. Use the [aliases](install-hooks.md#npm-uv-and-pip).
 :::

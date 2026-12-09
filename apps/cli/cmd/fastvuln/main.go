@@ -35,9 +35,9 @@ commands:
   stats     metrics of past syncs and checks (--since 24h, --json, --events)
   service   install, uninstall or print the background sync (systemd user timer, launchd agent)
   hook      install, uninstall or print a package manager's native install hook (pnpm, poetry)
-  shims     install, uninstall or print a directory of npm, pip, pip3 and uv shims
+  shims     install, uninstall or print a directory of npm, uv, pip and pip3 shims
             that check first; put it on PATH (or in mise.toml) instead of aliases
-  npm, pip, uv
+  npm, uv, pip
             run the package manager, checking what it installs first:
             fastvuln npm install, fastvuln uv sync, fastvuln pip install -r …
   version   print the version

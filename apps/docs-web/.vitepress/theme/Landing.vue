@@ -46,8 +46,9 @@ ${P}<span class="c">pnpm add event-stream@3.3.6</span>
   {
     id: "python",
     label: "Python",
-    body: `${P}<span class="c">fastvuln hook install poetry</span>
-${P}<span class="c">alias pip="fastvuln pip" uv="fastvuln uv"</span>
+    body: `${P}<span class="c">fastvuln shims install</span>
+<span class="dim"># its directory first on PATH: uv and pip check first</span>
+${P}<span class="c">fastvuln hook install poetry</span>
 ${P}<span class="c">uv add num2words==0.5.15</span>
 fastvuln blocked the install:
   <span class="bad">malicious package</span> in num2words@0.5.15: GHSA-jxr6-qrxx-2ph2
@@ -140,7 +141,7 @@ function onKey(e: KeyboardEvent, tab: { value: number }, count: number) {
     <section class="hero">
       <div class="wrap hero__grid">
         <div>
-          <span class="label">Bun · pnpm · Poetry · npm · pip · uv</span>
+          <span class="label">Bun · pnpm · npm · uv · Poetry · pip</span>
           <h1>Check the version <span class="signal">before it installs.</span></h1>
           <p class="hero__lede">
             One setup step per package manager, and every install is checked first. Malware and high or critical
@@ -283,7 +284,7 @@ function onKey(e: KeyboardEvent, tab: { value: number }, count: number) {
               sync downloads a changed bundle, checks its SHA-256 and size against the pointer and every file against
               the manifest, and swaps it into the local database. The CLI syncs from OCI; S3 streams are read through
               the Go SDK. It runs in the background every 10 minutes and in front of an install when the database is
-              due. The CI gate, the install hooks (Bun, pnpm, Poetry, npm, pip, uv) and the Go SDK then answer from
+              due. The CI gate, the install hooks (Bun, pnpm, npm, uv, Poetry, pip) and the Go SDK then answer from
               that local database, and refuse one older than --max-age (2 hours).
             </desc>
             <rect class="boundary" x="200" y="30" width="430" height="180" rx="10" />
