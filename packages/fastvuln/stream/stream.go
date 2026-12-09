@@ -440,7 +440,7 @@ func (s *Store) Fetch(ctx context.Context, p *Pointer) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	manifest, err := fst.ParseManifest(body)
+	manifest, err := fst.ParseManifest(body) // Manifest parsed it once already
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", s.Backend, err)
 	}
@@ -448,9 +448,6 @@ func (s *Store) Fetch(ctx context.Context, p *Pointer) ([]byte, error) {
 	files := make([]fst.File, 0, 1+len(refs))
 	files = append(files, fst.File{Path: fst.ManifestPath, Sha256: p.Sha256, Data: body})
 	for _, ref := range refs {
-		if f := r.files[ref.Path]; f != nil && f.Sha256 != ref.Sha256 {
-			return nil, fmt.Errorf("%s: %w: %s is %s in the manifest, %s in current.json", s.Backend, ErrIntegrity, ref.Path, ref.Sha256, f.Sha256)
-		}
 		var buf bytes.Buffer
 		if err := r.File(ctx, ref.Path, &buf); err != nil {
 			return nil, err
@@ -534,11 +531,31 @@ func (s *Store) Reader(p *Pointer) (*Reader, error) {
 	return &Reader{store: s, files: files}, nil
 }
 
-// Manifest downloads the bundle's manifest.json, verified against the pointer.
+// Manifest downloads the bundle's manifest.json, verified against the
+// pointer, and checks that the two agree on every other file: each file the
+// manifest names is in the pointer, with the sha256 the manifest gives it.
+//
+// The check is here, before any other file is read, because a consumer that
+// reuses files it already holds never asks the pointer about them: a pointer
+// that drops a file or names another hash for it would otherwise pass for
+// every file the consumer did not download.
 func (r *Reader) Manifest(ctx context.Context) ([]byte, error) {
 	var buf bytes.Buffer
 	if err := r.File(ctx, fst.ManifestPath, &buf); err != nil {
 		return nil, err
+	}
+	m, err := fst.ParseManifest(buf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", r.store.Backend, err)
+	}
+	for _, ref := range m.Files() {
+		f := r.files[ref.Path]
+		if f == nil {
+			return nil, fmt.Errorf("%s: %w: the bundle's manifest names %s, current.json does not", r.store.Backend, ErrIntegrity, ref.Path)
+		}
+		if f.Sha256 != ref.Sha256 {
+			return nil, fmt.Errorf("%s: %w: %s is %s in the manifest, %s in current.json", r.store.Backend, ErrIntegrity, ref.Path, ref.Sha256, f.Sha256)
+		}
 	}
 	return buf.Bytes(), nil
 }

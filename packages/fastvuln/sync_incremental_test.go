@@ -277,12 +277,20 @@ func TestSyncRefusesATamperedStream(t *testing.T) {
 					Path: "npm/secondary.bin", Sha256: fmt.Sprintf("%x", sha256.Sum256(other)), Size: int64(len(other)), Blob: blob,
 				}
 			})
-		}, nil, "sha256 mismatch"},
+		}, stream.ErrIntegrity, "in the manifest"},
+		// The machine holds npm/fst.bin and npm/ranges.bin and would reuse
+		// them without asking the stream for either: the pointer and the
+		// manifest must still agree on them.
 		{"a file the manifest names and the pointer does not", func(f *syncFixture, _ *stream.Pointer) {
 			f.editPointer(func(p *stream.Pointer) {
-				p.Files = slices.DeleteFunc(p.Files, func(x stream.File) bool { return x.Path == "npm/secondary.bin" })
+				p.Files = slices.DeleteFunc(p.Files, func(x stream.File) bool { return x.Path == "npm/fst.bin" })
 			})
-		}, stream.ErrIntegrity, ""},
+		}, stream.ErrIntegrity, "current.json does not"},
+		{"a file the pointer names with another hash than the manifest", func(f *syncFixture, _ *stream.Pointer) {
+			f.editPointer(func(p *stream.Pointer) {
+				pointerFile(f.t, p, "npm/ranges.bin").Sha256 = strings.Repeat("0", 64)
+			})
+		}, stream.ErrIntegrity, "in the manifest"},
 		{"a blob the stream does not serve", func(f *syncFixture, p *stream.Pointer) {
 			f.mem.failBlob = pointerFile(f.t, p, "npm/secondary.bin").Blob.Sha256
 		}, nil, "503"},
