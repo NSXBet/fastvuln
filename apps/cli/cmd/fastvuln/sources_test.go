@@ -103,7 +103,11 @@ func TestAikidoV1ServeAndMetrics(t *testing.T) {
 	if code := check([]string{"--cache-dir", root, "npm", "fixture-feed", "1.0.0"}, nil, &stdout, &stderr); code != fastvuln.ExitFindings {
 		t.Fatalf("standalone feed finding: exit %d: %s", code, stderr.String())
 	}
-	standalone := logLines(t, logs)[2]
+	linesLogged = logLines(t, logs)
+	if len(linesLogged) != 3 {
+		t.Fatalf("got %d events after the standalone check, want 3", len(linesLogged))
+	}
+	standalone := linesLogged[2]
 	if standalone.Vulnerable != 0 || standalone.Malware != 0 || len(standalone.Severities) != 0 {
 		t.Errorf("standalone event counted a feed finding: %+v", standalone)
 	}

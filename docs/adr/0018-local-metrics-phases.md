@@ -130,10 +130,11 @@ before replacement. A subsequent exec failure or the tool's eventual exit
 cannot be reflected in that record. On Windows the wrapper waits for the
 tool and records its returned exit.
 
-The CLI waits up to 10 ms for the metrics worker, starting after the
-finalizer snapshots the recorder and the command chooses its verdict.
-The wait covers metadata collection, JSON encoding, opening and writing
-the log, retention, and rendering and writing optional timings to stderr.
+After the verdict, the CLI prepares and encodes the event before starting
+the worker. The worker has a 100 ms budget to open and write the log and
+run retention. An independent 10 ms budget covers optional timings on
+stderr. Each wait starts when its worker runs. Metadata, encoding and
+worker dispatch do not consume the storage budget.
 The worker checks the deadline before the append, retention mutations,
 and stderr output. It cannot interrupt a syscall already in flight, so a
 timed-out write may still complete. No fsync. Logging failures are silent

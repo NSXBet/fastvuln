@@ -21,9 +21,13 @@ import (
 // initialisation, before main.
 var processStart = time.Now()
 
-// writeWait bounds how long the CLI waits for metrics after choosing its
-// verdict. A syscall already in progress cannot be canceled.
-const writeWait = 10 * time.Millisecond
+const (
+	// Give the record time to reach storage under CPU contention. The
+	// command still does not wait indefinitely on a slow filesystem.
+	metricsStorageWait = 100 * time.Millisecond
+	// Optional stderr output must not wait as long as the log append.
+	writeWait = 10 * time.Millisecond
+)
 
 const childTraceEnv = "FASTVULN_TRACEPARENT"
 
@@ -147,56 +151,86 @@ func (l *cmdLog) finish(code *int) {
 	emit("", &l.ev, l.stderr)
 }
 
-// emit waits for encoding, file activity and CLI timings within one
-// deadline. It never emits a diagnostic for a metrics failure.
+// emit prepares an event, then gives storage and optional timings
+// independent budgets. It never diagnoses a metrics failure.
 func emit(dir string, ev *events.Event, stderr io.Writer) {
 	if eventsOff() {
 		return
 	}
 	defer func() { _ = recover() }() // an in-process timings writer may panic
-	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
-	defer cancel()
-	done := make(chan []byte, 1)
+	if dir == "" {
+		dir = logDir()
+	}
 	timings := os.Getenv("FASTVULN_TIMINGS") == "1"
-	go func(ev events.Event) {
-		defer close(done)
-		defer func() { _ = recover() }() // telemetry must not change the command's exit
-		t := processTrace()
-		ev.TraceID, ev.SpanID, ev.ParentSpanID = t.TraceID, t.SpanID, t.ParentSpanID
-		ev.Trigger = logTrigger(ev.Trigger)
-		ev.FastvulnVersion, ev.OS, ev.Arch = currentVersion(), runtime.GOOS, runtime.GOARCH
-		setRusage(&ev)
-		ev.ProcessUs = time.Since(processStart).Microseconds()
-		if dir == "" {
-			dir = logDir()
-		}
-		line, err := events.Marshal(&ev)
-		if err == nil && dir != "" && ctx.Err() == nil {
+	if dir == "" && !timings {
+		return
+	}
+
+	prepared := *ev
+	t := processTrace()
+	prepared.TraceID, prepared.SpanID, prepared.ParentSpanID = t.TraceID, t.SpanID, t.ParentSpanID
+	prepared.Trigger = logTrigger(prepared.Trigger)
+	prepared.FastvulnVersion, prepared.OS, prepared.Arch = currentVersion(), runtime.GOOS, runtime.GOARCH
+	setRusage(&prepared)
+	prepared.ProcessUs = time.Since(processStart).Microseconds()
+	line, err := events.Marshal(&prepared)
+	if err == nil && dir != "" {
+		runMetricIO(metricsStorageWait, func(ctx context.Context) []byte {
 			_ = events.WriteCurrentLine(ctx, dir, line)
-		}
-		if !timings || ctx.Err() != nil {
-			return
-		}
+			return nil
+		})
+	}
+	if !timings {
+		return
+	}
+	tree := runMetricIO(writeWait, func(ctx context.Context) []byte {
 		var tree bytes.Buffer
-		writeTree(&tree, ev)
+		writeTree(&tree, prepared)
 		if ctx.Err() != nil {
-			return
+			return nil
 		}
 		if f, ok := stderr.(*os.File); ok {
 			writeTimings(f, tree.Bytes())
-			return
+			return nil
 		}
-		// In-process callers own their writer. The worker must not touch it
-		// after a timeout returns control to the caller.
-		done <- tree.Bytes()
-	}(*ev)
+		// In-process callers own their writer. They write the tree only if
+		// it was ready before the deadline, never from a timed-out worker.
+		return tree.Bytes()
+	})
+	if len(tree) != 0 {
+		_, _ = stderr.Write(tree)
+	}
+}
+
+func runMetricIO(wait time.Duration, work func(context.Context) []byte) []byte {
+	type budget struct {
+		ctx    context.Context
+		cancel context.CancelFunc
+	}
+	started := make(chan budget, 1)
+	done := make(chan []byte, 1)
+	go func() {
+		defer close(started)
+		defer close(done)
+		defer func() { _ = recover() }() // telemetry must not change the command's exit
+		// Scheduler delays before the worker runs are not stalled I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		started <- budget{ctx, cancel}
+		done <- work(ctx)
+	}()
+	b, ok := <-started
+	if !ok {
+		return nil
+	}
+	defer b.cancel()
 	select {
 	case tree := <-done:
-		if len(tree) > 0 && ctx.Err() == nil {
-			_, _ = stderr.Write(tree)
+		if b.ctx.Err() == nil {
+			return tree
 		}
-	case <-ctx.Done():
+	case <-b.ctx.Done():
 	}
+	return nil
 }
 
 // terminalText makes strings decoded from a local log safe to print.

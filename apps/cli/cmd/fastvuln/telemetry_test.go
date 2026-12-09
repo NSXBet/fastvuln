@@ -61,6 +61,29 @@ func logLines(t *testing.T, dir string) []events.Event {
 	return evs
 }
 
+func TestMetricsPreparationDoesNotUseIOBudget(t *testing.T) {
+	logs := logEnv(t)
+	trace := processTrace
+	prepared := make(chan struct{})
+	processTrace = func() events.Trace {
+		defer close(prepared)
+		// Model a scheduler pause during metadata preparation. No storage
+		// operation has started, so it must still get its full I/O budget.
+		time.Sleep(125 * time.Millisecond)
+		return trace()
+	}
+	t.Cleanup(func() {
+		<-prepared
+		processTrace = trace
+	})
+
+	ev := events.Event{Kind: events.KindCheck, At: time.Now()}
+	emit(logs, &ev, io.Discard)
+	if got := logLines(t, logs); len(got) != 1 {
+		t.Fatalf("append after delayed metadata: got %d records, want 1", len(got))
+	}
+}
+
 // The log of a check for a named package holds neither the package, nor
 // its version, nor the cache directory, nor the home directory.
 func TestLogPrivacy(t *testing.T) {
