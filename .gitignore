@@ -18,6 +18,7 @@
 node_modules/
 .turbo/
 /apps/docs-web/dist/
+/apps/docs-web/dist-*/
 
 # Binaries turbo build leaves next to their main package
 /apps/cli/fastvuln

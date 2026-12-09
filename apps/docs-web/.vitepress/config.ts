@@ -10,6 +10,18 @@ import { type DefaultTheme, defineConfig } from "vitepress";
 const REPO = "https://github.com/NSXBet/fastvuln";
 const content = join(import.meta.dirname, "..", "content");
 
+/**
+ * Where the site lives. DOCS_BASE is "/" at the root of a domain (a custom
+ * domain) and "/fastvuln/" at the project address of GitHub Pages. Slashes
+ * are added at both ends, so "fastvuln" works too.
+ */
+export function siteBase(value = process.env.DOCS_BASE): string {
+  const trimmed = (value ?? "").trim().replace(/^\/+|\/+$/g, "");
+  return trimmed === "" ? "/" : `/${trimmed}/`;
+}
+
+const base = siteBase();
+
 export const GROUPS = ["Start", "Guides", "Operate", "Reference"] as const;
 
 const require = createRequire(import.meta.url);
@@ -75,21 +87,24 @@ function sidebar(): DefaultTheme.SidebarItem[] {
 
 export default defineConfig({
   srcDir: "content",
-  outDir: "dist",
+  base,
+  // DOCS_OUT lets a test build a second copy beside dist/.
+  outDir: process.env.DOCS_OUT ?? "dist",
   cacheDir: ".vitepress/cache",
   lang: "en-US",
   title: "fastvuln",
   description: "Check exact package versions and lockfiles against OSV, offline, before they install.",
   head: [
-    ["link", { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" }],
+    ["link", { rel: "icon", href: `${base}favicon.svg`, type: "image/svg+xml" }],
     ["meta", { name: "referrer", content: "no-referrer" }],
   ],
-  // Preload the fonts, so a page is not drawn in a fallback first.
   // The install script lives at the repository root (its raw GitHub URL is
   // the one the docs give); the site serves the same file as /install.sh.
   buildEnd({ outDir }) {
     copyFileSync(join(import.meta.dirname, "..", "..", "..", "install.sh"), join(outDir, "install.sh"));
   },
+  // Preload the fonts, so a page is not drawn in a fallback first. The asset
+  // paths already carry the base.
   transformHead({ assets }) {
     return assets
       .filter((a) => /(inter|space-grotesk|jetbrains-mono)-latin-\d+-normal[^/]*\.woff2$/.test(a))

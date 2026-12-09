@@ -5,20 +5,35 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { GROUPS, frontMatter, pages as docs } from "../.vitepress/config.ts";
+import { GROUPS, frontMatter, pages as docs, siteBase } from "../.vitepress/config.ts";
 
 const root = join(import.meta.dir, "..");
-const dist = join(root, "dist");
+const repoRoot = join(root, "..", "..");
+const sub = "/fastvuln/";
+
+/** `vitepress build` with DOCS_BASE (and DOCS_OUT) set, into its own folder. */
+function build(base: string, out: string) {
+  const run = Bun.spawnSync(["bun", "--bun", "vitepress", "build"], {
+    cwd: root,
+    env: { ...process.env, DOCS_BASE: base, DOCS_OUT: out },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (run.exitCode !== 0) throw new Error(`build with base ${base} failed:\n${run.stdout}${run.stderr}`);
+}
+
+/** The checks of the built site, for a build with `base` written into `dist`. */
+function suite(label: string, base: string, dist: string, prepare: () => void) {
 const pages: Record<string, string> = {};
+describe(label, () => {
+  beforeAll(() => {
+    prepare();
+    if (!existsSync(join(dist, "index.html"))) throw new Error(`${dist} is missing: run \`bun run build\` first`);
+    for (const name of readdirSync(dist).filter((f) => f.endsWith(".html") && f !== "404.html")) {
+      pages[name] = readFileSync(join(dist, name), "utf8");
+    }
+  }, 120_000);
 
-beforeAll(() => {
-  if (!existsSync(join(dist, "index.html"))) throw new Error("dist/ is missing: run `bun run build` first");
-  for (const name of readdirSync(dist).filter((f) => f.endsWith(".html") && f !== "404.html")) {
-    pages[name] = readFileSync(join(dist, name), "utf8");
-  }
-});
-
-describe("the built site", () => {
   test("has the landing page and every content page", () => {
     const content = readdirSync(join(root, "content")).filter((f) => f.endsWith(".md"));
     expect(Object.keys(pages).sort()).toEqual(content.map((f) => f.replace(/\.md$/, ".html")).sort());
@@ -30,8 +45,12 @@ describe("the built site", () => {
     for (const [name, html] of Object.entries(pages)) {
       for (const [, href] of html.matchAll(/<a\s[^>]*href="([^"]+)"/g)) {
         if (!href || /^(https?:|mailto:)/.test(href)) continue;
+        if (href.startsWith("/") && !href.startsWith(base)) {
+          broken.push(`${name}: ${href} (outside ${base})`);
+          continue;
+        }
         const [path, anchor] = href.split("#");
-        let target = path === "" ? name : path!.replace(/^\.?\//, "");
+        let target = path === "" ? name : (path!.startsWith(base) ? path!.slice(base.length) : path!).replace(/^\.?\//, "");
         if (target === "") target = "index.html";
         if (target.startsWith("diagrams/")) {
           if (!existsSync(join(dist, target))) broken.push(`${name}: ${href}`);
@@ -51,7 +70,7 @@ describe("the built site", () => {
     expect(all.length).toBe(Object.keys(pages).length - 1);
     for (const p of all) {
       expect(GROUPS as readonly string[]).toContain(p.group);
-      expect(pages["quickstart.html"], p.slug).toContain(`href="/${p.slug}.html"`);
+      expect(pages["quickstart.html"], p.slug).toContain(`href="${base}${p.slug}.html"`);
     }
   });
 
@@ -70,6 +89,33 @@ describe("the built site", () => {
     for (const [name, html] of Object.entries(pages)) {
       expect(html, name).not.toMatch(/<(link|script|img|iframe)[^>]+(href|src)="(https?:)?\/\//);
     }
+  });
+
+  test("every file a page asks for exists under the base, none at the root", () => {
+    const asked = (ref: string, from: string) => {
+      if (/^(https?:|mailto:|data:|#)/.test(ref) || ref === "") return null;
+      if (ref.startsWith("//")) return `${from}: ${ref}`;
+      if (ref.startsWith("/")) {
+        if (!ref.startsWith(base)) return `${from}: ${ref} (outside ${base})`;
+        const file = join(dist, ref.slice(base.length).split(/[?#]/)[0]!);
+        return existsSync(file) || ref === base ? null : `${from}: ${ref} (no such file)`;
+      }
+      return null;
+    };
+    const bad: string[] = [];
+    for (const [name, html] of Object.entries(pages)) {
+      for (const [, ref] of html.matchAll(/<(?:link|script|img|iframe|source)\b[^>]*?\s(?:href|src)="([^"]*)"/g)) {
+        const r = asked(ref!, name);
+        if (r) bad.push(r);
+      }
+    }
+    for (const css of readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".css"))) {
+      for (const [, ref] of readFileSync(join(dist, "assets", css), "utf8").matchAll(/url\(["']?([^)"']+)["']?\)/g)) {
+        const r = asked(ref!, css);
+        if (r) bad.push(r);
+      }
+    }
+    expect(bad).toEqual([]);
   });
 
   test("every page preloads its fonts", () => {
@@ -101,13 +147,27 @@ describe("the built site", () => {
     expect(wide).toEqual([]);
   });
 
-  test("serves the install script of the repository", () => {
-    expect(readFileSync(join(dist, "install.sh"), "utf8")).toBe(readFileSync(join(root, "..", "..", "install.sh"), "utf8"));
+  test("serves the install script of the repository, byte for byte", () => {
+    expect(readFileSync(join(dist, "install.sh"))).toEqual(readFileSync(join(repoRoot, "install.sh")));
   });
 
   test("no private infrastructure", () => {
     const banned = [/\bvps\b/i, /\.internal\b/i];
     for (const [name, html] of Object.entries(pages)) for (const re of banned) expect(html, name).not.toMatch(re);
+  });
+});
+}
+
+suite("the built site", "/", join(root, "dist"), () => {});
+suite("the built site under /fastvuln/", sub, join(root, "dist-fastvuln"), () => build(sub, "dist-fastvuln"));
+
+describe("the base setting", () => {
+  test("is read from DOCS_BASE with a slash at each end", () => {
+    expect(siteBase(undefined)).toBe("/");
+    expect(siteBase("")).toBe("/");
+    expect(siteBase("/")).toBe("/");
+    expect(siteBase("fastvuln")).toBe("/fastvuln/");
+    expect(siteBase("/fastvuln/")).toBe("/fastvuln/");
   });
 });
 
