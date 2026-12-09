@@ -150,7 +150,7 @@ describe("resolve.sh", () => {
   });
 
   test("rejects line breaks in all inputs before emitting any value", () => {
-    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_STRICT", "INPUT_MAX_AGE",
+    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_LOCKFILES", "INPUT_STRICT", "INPUT_MAX_AGE",
       "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE"]) {
       for (const newline of ["\r", "\n"]) {
         const r = resolve({ INPUT_VERSION: "v1.2.3", [name]: `v1.2.3${newline}injected=true` });
@@ -319,6 +319,18 @@ describe("gate.sh", () => {
     expect(r.files.log).toBe("");
   });
 
+  test("passes each exact lockfile without scanning the path fallback", () => {
+    const r = run("gate.sh", { INPUT_LOCKFILES: "web app/package-lock.json,--other/bun.lock", INPUT_PATH: "ignored" }, bin);
+    expect(r.code).toBe(0);
+    expect(r.files.log).toBe("scan --json --trigger ci --strict --lockfile web app/package-lock.json --lockfile --other/bun.lock\n");
+  });
+
+  test("an empty entry in a lockfile list fails without scanning", () => {
+    const r = run("gate.sh", { INPUT_LOCKFILES: "package-lock.json," }, bin);
+    expect(r.code).toBe(2);
+    expect(r.files.log).toBe("");
+  });
+
   test("a path that looks like a flag is not one", () => {
     const r = run("gate.sh", { FAKE_REPORT: reportFile("c3.json", FINDINGS), FAKE_EXIT: "1", INPUT_PATH: "--version" }, bin);
     expect(r.files.log).toContain("--strict ./--version\n");
@@ -423,7 +435,7 @@ describe("action.yml", () => {
   });
 
   test("every input a script reads is passed to it", () => {
-    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE"]) {
+    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_LOCKFILES", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE"]) {
       expect(text, name).toContain(`${name}: \${{`);
     }
   });

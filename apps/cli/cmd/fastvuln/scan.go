@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -27,8 +28,17 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json)")
 	rf := addRefreshFlags(fs)
 	trigger := addTriggerFlag(fs)
+	var exact []string
+	fs.Func("lockfile", "scan an exact lockfile (repeatable, instead of a directory)", func(path string) error {
+		exact = append(exact, path)
+		return nil
+	})
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
+	}
+	if len(exact) > 0 && fs.NArg() != 0 {
+		fmt.Fprintln(stderr, "scan: --lockfile cannot be combined with a positional path")
+		return fastvuln.ExitNoAnswer
 	}
 	root := "."
 	switch fs.NArg() {
@@ -44,7 +54,7 @@ func scan(args []string, stdout, stderr io.Writer) int {
 	}
 
 	ctx := context.Background()
-	found, err := lockfile.Extract(ctx, root)
+	found, err := extractScanInputs(ctx, root, exact)
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
 		return fastvuln.ExitNoAnswer
@@ -83,6 +93,44 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, databaseWarning(rep.Database))
 	}
 	return rep.ExitCode()
+}
+
+func extractScanInputs(ctx context.Context, root string, exact []string) (*lockfile.Result, error) {
+	if len(exact) == 0 {
+		return lockfile.Extract(ctx, root)
+	}
+	result := &lockfile.Result{}
+	for _, path := range exact {
+		info, err := os.Lstat(path)
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() && info.Mode()&os.ModeSymlink == 0 {
+			return nil, fmt.Errorf("expected a lockfile, got %q", path)
+		}
+		found, err := lockfile.Extract(ctx, path)
+		if err != nil {
+			return nil, err
+		}
+		if len(found.Lockfiles) == 0 && len(found.Skipped) == 0 {
+			return nil, fmt.Errorf("no supported lockfile at %q", path)
+		}
+		// Each extraction reports paths relative to that file's parent.
+		// Keep the specified path so equal basenames remain distinguishable.
+		source := filepath.ToSlash(path)
+		if len(found.Lockfiles) > 0 {
+			result.Lockfiles = append(result.Lockfiles, source)
+		}
+		for _, pkg := range found.Packages {
+			pkg.Lockfile = source
+			result.Packages = append(result.Packages, pkg)
+		}
+		for _, skip := range found.Skipped {
+			skip.Source = source
+			result.Skipped = append(result.Skipped, skip)
+		}
+	}
+	return result, nil
 }
 
 // writeScanText prints what needs attention: findings and unknowns, each

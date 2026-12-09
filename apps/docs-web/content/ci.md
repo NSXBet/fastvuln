@@ -47,9 +47,15 @@ jobs:
       - uses: NSXBet/fastvuln@<commit of the v1.2.3 tag>
         with:
           version: v1.2.3
+          lockfiles: bun.lock
       # Only a clean gate gets here.
-      - run: bun install --frozen-lockfile
+      - run: |
+          test ! -e bun.lockb
+          test ! -L bun.lockb
+          bun install --frozen-lockfile
 ```
+
+List the exact lockfiles your frozen install consumes, relative to the checkout. The Bun example requires `bun.lock` and rejects the legacy binary lockfile. For multiple installs, separate paths with commas, for example `web/bun.lock,api/uv.lock`. A lockfile found as a symlink is reported as unreadable, not silently skipped.
 
 When the gate exits non-zero the step fails, the job stops, and the install step is skipped.
 
@@ -66,8 +72,12 @@ Pin the action by commit, as you do the others: a tag can be moved, a commit can
       - uses: NSXBet/fastvuln@<commit of the v1.2.3 tag>
         with:
           version: v1.2.3
+          lockfiles: package-lock.json
           shims: true
-      - run: npm ci
+      - run: |
+          test ! -e npm-shrinkwrap.json
+          test ! -L npm-shrinkwrap.json
+          npm ci
 ```
 
 With `shims: true` the gate still runs first. The action also installs the [shims](install-hooks.md#shims-instead-of-aliases) and puts their directory first on `PATH`, so every `npm`, `pip`, `pip3` and `uv` command in the later steps of the job is checked before it installs: the lockfile gate protects the merge, the shims protect installs the lockfile does not describe, such as a `pip install` in a script. Malware is always refused, and so is a vulnerability at or above `fatal-severity` (default `high`). The shims check an [allowlist of commands](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through) and not Bun or pnpm, which have their own [hooks](install-hooks.md); the gate before the install covers those.
@@ -79,7 +89,8 @@ Put the action after `setup-node` and `setup-python`: each of them adds its own 
 | Input | Default | What it does |
 |---|---|---|
 | `version` | required | the release to install, such as `v1.2.3` |
-| `path` | `.` | a directory or a lockfile to scan |
+| `path` | `.` | a directory or a lockfile to scan when `lockfiles` is unset |
+| `lockfiles` | unset | comma-separated exact lockfile paths, with no separator spaces. Overrides `path` |
 | `scan` | `true` | run the gate; `false` is setup-only and produces no verdict |
 | `strict` | `true` | pass `--strict` |
 | `max-age` | the CLI default, `2h` | pass `--max-age`; do not raise it to pass |

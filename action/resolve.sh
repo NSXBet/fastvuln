@@ -17,6 +17,7 @@ single_line() {
 }
 single_line version "${INPUT_VERSION:-}"
 single_line path "${INPUT_PATH:-}"
+single_line lockfiles "${INPUT_LOCKFILES:-}"
 single_line scan "${INPUT_SCAN:-}"
 single_line strict "${INPUT_STRICT:-}"
 single_line max-age "${INPUT_MAX_AGE:-}"

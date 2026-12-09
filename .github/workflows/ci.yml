@@ -139,7 +139,7 @@ jobs:
         continue-on-error: true
         with:
           version: ${{ steps.release.outputs.version }}
-          path: bun.lock
+          lockfiles: bun.lock
           shims: true
           cache: false
       - name: The action did what it says

@@ -16,6 +16,9 @@ inputs:
   path:
     description: A directory or a lockfile to scan.
     default: "."
+  lockfiles:
+    description: Comma-separated exact lockfile paths. Overrides path.
+    default: ""
   scan:
     description: Run the gate. Set false for setup only, without a verdict.
     default: "true"
@@ -86,6 +89,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_PATH: ${{ inputs.path }}
+        INPUT_LOCKFILES: ${{ inputs.lockfiles }}
         INPUT_SCAN: ${{ inputs.scan }}
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_MAX_AGE: ${{ inputs.max-age }}
@@ -133,6 +137,7 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         INPUT_PATH: ${{ inputs.path }}
+        INPUT_LOCKFILES: ${{ inputs.lockfiles }}
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_MAX_AGE: ${{ inputs.max-age }}
 

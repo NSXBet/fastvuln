@@ -5,6 +5,7 @@
 #
 # Environment:
 #   INPUT_PATH     a directory or a lockfile (default .)
+#   INPUT_LOCKFILES comma-separated exact lockfiles; overrides INPUT_PATH
 #   INPUT_STRICT   "true" (default) adds --strict
 #   INPUT_MAX_AGE  --max-age, such as 2h; empty keeps the default
 #   REPORT         where the JSON report goes
@@ -28,8 +29,26 @@ if [ -n "${INPUT_MAX_AGE:-}" ]; then
   set -- "$@" --max-age "$INPUT_MAX_AGE"
 fi
 
+files=${INPUT_LOCKFILES:-}
+if [ -n "$files" ]; then
+  while :; do
+    file=${files%%,*}
+    if [ -z "$file" ]; then
+      printf '::error title=fastvuln::lockfiles contains an empty path\n'
+      exit 2
+    fi
+    set -- "$@" --lockfile "$file"
+    case $files in
+      *,*) files=${files#*,} ;;
+      *) break ;;
+    esac
+  done
+else
+  set -- "$@" "$path"
+fi
+
 code=0
-fastvuln "$@" "$path" >"$report" || code=$?
+fastvuln "$@" >"$report" || code=$?
 
 out() { printf '%s=%s\n' "$1" "$2" >>"${GITHUB_OUTPUT:?}"; }
 out report "$report"

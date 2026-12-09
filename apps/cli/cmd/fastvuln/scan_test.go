@@ -93,3 +93,69 @@ func TestScanBrokenLockfile(t *testing.T) {
 		t.Fatalf("unreadable lockfile, no finding: exit %d", rep.ExitCode())
 	}
 }
+
+func TestScanSymlinkLockfile(t *testing.T) {
+	cache := cacheRoot(t, time.Now().Add(-time.Hour))
+	tree := t.TempDir()
+	writeNPMLock(t, filepath.Join(tree, "other", "package-lock.json"), "4.17.21")
+	linked := filepath.Join(tree, "package-lock.json")
+	if err := os.Symlink("missing", linked); err != nil {
+		t.Skipf("cannot create symlinks: %v", err)
+	}
+	for _, path := range []string{tree, linked} {
+		var out, errOut bytes.Buffer
+		if code := scan([]string{"--cache-dir", cache, "--strict", "--json", path}, &out, &errOut); code != fastvuln.ExitNoAnswer {
+			t.Fatalf("%s: exit %d: %s", path, code, errOut.String())
+		}
+		var rep fastvuln.Report
+		if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+			t.Fatal(err)
+		}
+		if len(rep.Skipped) != 1 || rep.Skipped[0].Reason != fastvuln.SkipUnreadable ||
+			rep.Skipped[0].Source != "package-lock.json" || !strings.Contains(rep.Skipped[0].Detail, "symlink") {
+			t.Fatalf("%s: skipped %+v", path, rep.Skipped)
+		}
+	}
+}
+
+func TestScanExactLockfiles(t *testing.T) {
+	cache := cacheRoot(t, time.Now().Add(-time.Hour))
+	tree := t.TempDir()
+	first := filepath.Join(tree, "first path", "package-lock.json")
+	second := filepath.Join(tree, "second", "package-lock.json")
+	writeNPMLock(t, first, "4.17.21")
+	writeNPMLock(t, second, "4.17.20")
+	writeNPMLock(t, filepath.Join(filepath.Dir(first), "npm-shrinkwrap.json"), "4.17.20")
+	for _, tc := range []struct {
+		paths []string
+		want  int
+	}{
+		{[]string{first}, fastvuln.ExitClean},
+		{[]string{first, second}, fastvuln.ExitFindings},
+		{[]string{first, filepath.Join(tree, "missing", "package-lock.json")}, fastvuln.ExitNoAnswer},
+		{[]string{first, filepath.Dir(second)}, fastvuln.ExitNoAnswer},
+	} {
+		var out, errOut bytes.Buffer
+		args := []string{"--cache-dir", cache, "--strict"}
+		for _, path := range tc.paths {
+			args = append(args, "--lockfile", path)
+		}
+		if code := scan(args, &out, &errOut); code != tc.want {
+			t.Fatalf("%v: exit %d, want %d: %s", tc.paths, code, tc.want, errOut.String())
+		}
+		if tc.want == fastvuln.ExitFindings && !strings.Contains(out.String(), filepath.ToSlash(second)) {
+			t.Fatalf("finding is missing its full path: %s", out.String())
+		}
+	}
+}
+
+func writeNPMLock(t *testing.T, path, version string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"lockfileVersion":3,"packages":{"":{},"node_modules/lodash":{"version":"` + version + `"}}}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -10,6 +10,7 @@ package lockfile
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -31,6 +32,8 @@ import (
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 )
+
+var errSymlink = errors.New("lockfile is a symlink")
 
 var extractors = []func(*cpb.PluginConfig) (filesystem.Extractor, error){
 	packagelockjson.New, bunlock.New, pnpmlock.New, yarnlock.New,
@@ -64,7 +67,7 @@ type Result struct {
 // malformed lockfile does not stop the walk: it is listed in Skipped with
 // SkipUnreadable. The error is for a root that cannot be read, or ctx.
 func Extract(ctx context.Context, root string) (*Result, error) {
-	rootInfo, err := os.Stat(root)
+	rootInfo, err := os.Lstat(root)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +117,7 @@ func Extract(ctx context.Context, root string) (*Result, error) {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || only != "" && d.Name() != only {
+		if only != "" && d.Name() != only || !d.Type().IsRegular() && d.Type()&fs.ModeSymlink == 0 {
 			return nil
 		}
 		rel := relOf(p)
@@ -126,6 +129,12 @@ func Extract(ctx context.Context, root string) (*Result, error) {
 		for _, e := range exts {
 			if !e.FileRequired(simplefileapi.New(rel, info)) {
 				continue
+			}
+			// The install may follow this link, so omitting it would make
+			// a directory scan appear complete when it was not.
+			if d.Type()&fs.ModeSymlink != 0 {
+				unreadable(p, errSymlink)
+				break
 			}
 			f, err := fsys.Open(rel)
 			if err != nil {
