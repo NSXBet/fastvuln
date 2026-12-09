@@ -27,11 +27,12 @@ The default `--max-age` of 2 hours already suits a gate: the publisher confirms 
 ```yaml
 jobs:
   fastvuln:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       FASTVULN_VERSION: <release tag> # one you reviewed, such as v1.2.3
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout v4.4.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Install fastvuln
         run: |
           base=https://raw.githubusercontent.com/NSXBet/fastvuln
@@ -39,7 +40,8 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - name: Scan
         run: fastvuln scan --strict --sync --json . > fastvuln.json
-      - uses: actions/upload-artifact@v4
+      # actions/upload-artifact v4.6.2
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
           name: fastvuln-report

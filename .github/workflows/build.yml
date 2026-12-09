@@ -40,7 +40,7 @@ jobs:
     runs-on: self-hosted-amd64
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: mise run bootstrap
       - run: go build -o fastvuln-build ./packages/fastvuln/cmd/fastvuln-build
@@ -70,7 +70,7 @@ jobs:
       - name: Stage artifact
         if: env.STORE == 'artifact'
         run: cp full.tar bundle.tar.gz  # the name build-delta downloads
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: env.STORE == 'artifact'
         with:
           name: fastvuln-bundle

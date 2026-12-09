@@ -153,22 +153,22 @@ command -v act >/dev/null 2>&1 || { echo "act not installed; install it from htt
 [tasks.act-build]
 description = "Run the build-full workflow locally via act"
 depends = ["act-check"]
-run = "act workflow_dispatch -W .github/workflows/build.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest"
+run = "act workflow_dispatch -W .github/workflows/build.yml -P self-hosted-amd64=catthehacker/ubuntu:act-24.04"
 
 [tasks.act-delta]
 description = "Run the build-delta workflow locally via act"
 depends = ["act-check"]
-run = "act workflow_dispatch -W .github/workflows/delta.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest"
+run = "act workflow_dispatch -W .github/workflows/delta.yml -P self-hosted-amd64=catthehacker/ubuntu:act-24.04"
 
 [tasks.act-validate]
 description = "Run the validate-engine workflow locally via act"
 depends = ["act-check"]
-run = "act workflow_dispatch -W .github/workflows/validate.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest"
+run = "act workflow_dispatch -W .github/workflows/validate.yml -P self-hosted-amd64=catthehacker/ubuntu:act-24.04"
 
 [tasks.act-ram-compare]
 description = "Run the ram-compare workflow locally via act"
 depends = ["act-check"]
-run = "act workflow_dispatch -W .github/workflows/ram-compare.yml -P ubuntu-latest=catthehacker/ubuntu:act-latest"
+run = "act workflow_dispatch -W .github/workflows/ram-compare.yml -P self-hosted-amd64=catthehacker/ubuntu:act-24.04"
 
 [tasks.release-snapshot]
 description = "Build every release archive into dist/ without publishing (GoReleaser)"
