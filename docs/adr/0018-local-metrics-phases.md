@@ -59,14 +59,18 @@ test runs them). Methods on a nil `*Recorder` do nothing; it travels in a
 caller that gives it one and costs a nil check otherwise. Span names are
 constants, dot-separated and lowercase, declared in one place
 (`events/span.go`): `flags`, `db.locate`, `refresh`, `lockfile.parse`,
-`check`, `db.open`, `check.lookup`, `db.close`, `report.render`.
+`check`, `db.open`, `check.lookup`, `db.close`, `report.render`, plus the
+sync, build and proxy phases below. Concurrent proxy details are appended
+only once complete, using `RecordIn`. A parent precedes its children, but
+concurrent spans may be listed in completion order.
 
 **C. Privacy by construction.** The log records counts, durations, and
 outcomes, never package names, versions, paths, advisory IDs, or error
 messages. The trigger is one of `cli`, `ci`, `timer`, `install:bun`,
 `install:npm`, `install:pip`, `install:pnpm`, `install:poetry`, or
-`install:uv`. Anything else is recorded as `other`. A span attribute is an
-integer, a boolean, or an `events.Value` enum. A failure carries an
+`install:uv`. Anything else is recorded as `other`. The recorder accepts
+only declared phase names and attribute keys. Each key has a fixed type
+and string attributes accept only the enum values for that key. A failure carries an
 `error_code` from a closed set derived from typed errors: `timeout`, `dns`,
 `network`, `http_4xx`, `http_5xx`, `checksum`, `rollback`, `backoff`, `disk`,
 `lock`, `canceled`, `usage`, or `other`.
@@ -159,17 +163,50 @@ output byte for byte to `encoding/json`'s, and readers decode with
 `encoding/json`.
 
 **H. Instrumented.** `check` and `scan` are instrumented end to end.
-`sync` records flags and database location, and wrappers record the SDK
-check and any inline refresh. `check --serve` reports whole-session timing.
-Judging the exit code or wrapper policy is not a phase.
+Each OSV or Aikido sync attempt has a `sync.source` parent reporting the
+source and outcome, including a skipped or failed attempt. In an inline
+sync these parents sit under `refresh`.
+
+- Stream sync records pointer polling (`sync.query`), fetching and
+  checking the manifest (`sync.manifest`), staging (`sync.download`),
+  opening the staged database (`sync.verify`), and publishing the
+  snapshot locally (`sync.install`). Manifest bytes are compressed.
+  Staging counts decoded bytes, files fetched, and files reused. File
+  hashes checked in flight remain part of staging. The final verification
+  times the staged database's open check. Install includes the atomic
+  update of `CURRENT`.
+- Aikido records each `sync.fetch` with a closed `"200"` or `"304"`
+  enum when available, plus byte and file counts. An unchanged pair
+  does not rebuild. When the pair changes, one local build and one
+  atomic swap cover both feeds.
+- Local `sync.build` includes `build.download` and `build.read` for
+  OSV dumps, or `build.read` for parsing Aikido feeds. Both record
+  `build.fst` per ecosystem and `build.pack` for packing the bundle.
+- With the install proxy enabled, `proxy.requests` counts all judgments
+  completed by shutdown, by policy verdict. At most 16 request details
+  (`proxy.request`) record the policy verdict, upstream response bytes
+  read, judging time, and time spent in upstream round trips and body
+  reads. Time writing to the client is not part of upstream time. A
+  request still forwarding at shutdown may lack a detail. Metadata and
+  opaque traffic do not produce judgment phases.
+
+Wrappers record the SDK check and any inline refresh. Separate pip and uv
+wrapper phases come after the wrapper changes land. `check --serve`
+reports whole-session timing, not individual requests.
 
 **I. Reading.** `stats` adds a table of the whole process per kind of command
 (count, failed, p50/p95/max wall, command p50, CPU p50, RSS p95) and one per
 phase (count, p50, p95, max, share of the commands' time), in text and in
 `--json`, which also states the `format_version` it read and the
 `skipped_lines` of another version or torn. `FASTVULN_TIMINGS=1` prints the
-phase tree of the command that just ran to stderr; `fastvuln trace [--last N]
-[--kind check|sync] [--json]` prints the trees of the most recent lines.
+phase tree of the command that just ran to stderr. `fastvuln trace` prints
+the trees of the most recent lines. It accepts `--last N`, `--kind
+check|sync`, and either `--json` or `--otlp`. The latter writes an
+[OTLP JSON trace payload](https://opentelemetry.io/docs/specs/otlp/#json-protobuf-encoding)
+to stdout. A command becomes a span with its recorded IDs and parent.
+Phase span IDs are derived from the command identity and phase index.
+The export preserves nesting and types and rechecks names and attributes
+against the allowlist. It has no exporter transport and sends nothing.
 It retains at most the requested matches while scanning, and both readers
 escape terminal controls in rendered strings. `stats --events` streams
 every matching record. The summary keeps counters and bounded histograms
@@ -178,7 +215,9 @@ and otherwise use a bucket lower bound less than 1/64 below the exact
 value. Maxima and counts stay exact.
 
 **J. No new dependency.** Secure handle operations use the SDK's existing
-`golang.org/x/sys` dependency.
+`golang.org/x/sys` dependency. OTLP conversion uses the Go standard
+library only. `trace` reads existing records, with no change to the
+command's write path or log format.
 
 ## Alternatives considered
 
@@ -236,6 +275,30 @@ on/off (44 µs), and the hardened log was 2.114 / 2.068 ms (45 µs before
 rounding). On the final tree, another 800 rounds measured 2.112 / 2.062 ms
 (50 µs) against 2.129 / 2.067 ms (62 µs).
 
+### Cost of the sync, build and proxy phases
+
+Compared stage 14 with its base `c3c8f85` on Linux/amd64, Go 1.25.0.
+Both binaries used `go build -buildvcs=false -tags fastvuln_e2e` with
+the same fixed build version. OSV and both Aikido feeds came from the
+loopback E2E fixture server. Both binaries read the same warm database
+and wrote to the same warm log directory per workload. A Python runner
+measured each child from spawn to exit with stdout and stderr discarded.
+After 24 warm-up rounds, 600 rounds rotated all four configurations
+(base and stage 14, each with metrics on and off) and all three workloads.
+Off means `FASTVULN_NO_EVENTS=1`. One-minute system load stayed near 3–4.
+
+| Workload | Base on / off | Stage 14 on / off | Added with metrics on |
+|---|---:|---:|---:|
+| Check a vulnerable npm package, no inline sync | 2176.68 / 2131.34 µs | 2175.22 / 2111.59 µs | −1.46 µs |
+| Unchanged sync, poll forced by `--min-interval 0` | 6687.34 / 6609.34 µs | 6691.89 / 6613.33 µs | +4.55 µs |
+| No-change sync within the usual minimum interval | 2157.79 / 2075.63 µs | 2149.60 / 2098.07 µs | −8.18 µs |
+
+Values are wall-clock medians. Treat the small negative differences as
+noise. The check stayed within the 100 µs added-median budget. The
+check's metrics-on minus metrics-off gap increased by 18.29 µs, also
+within budget. The benchmark did not measure a sync that installs a new
+bundle or an install with the proxy enabled.
+
 - `stats` and `trace` show where a check's time goes without sharing trace
   identity with package managers or their scripts.
 - A failed command is visible, by cause, without reading free text.
@@ -243,5 +306,4 @@ rounding). On the final tree, another 800 rounds measured 2.112 / 2.062 ms
   Go runtime's start before it are not in it (the CPU time from `getrusage`
   is). On a 2 ms check that is most of what remains unmeasured.
 - A reader of format 1 lines finds none: they were never released.
-- The log does not break a sync into poll, download, verify, and install
-  phases, or record individual requests in a `check --serve` session.
+- The log does not record individual requests in a `check --serve` session.

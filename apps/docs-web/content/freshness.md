@@ -142,7 +142,13 @@ One line is one command, as JSON. This one, spread over several lines here, is a
    "parent": -1, "attrs": {"json": false}}]}
 ```
 
-`spans` are the phases, in the order they started: `start_us` counts from the start of the command, `parent` is the index of the enclosing phase (`-1` for none). A check goes through `flags`, `db.locate`, `refresh` (the sync of `--sync`), `check` with `db.open`, `check.lookup` and `db.close` inside, and `report.render`; a scan reads its lockfiles in `lockfile.parse` first. `process_us` counts from the start of the program, `duration_us` from the start of the command; the CPU time and the peak memory are not recorded on Windows.
+`spans` are the phases. `start_us` counts from the start of the command, and `parent` is the index of the enclosing phase (`-1` for none). Concurrent phases can be added in completion order. A check records `flags`, `db.locate`, `refresh` (with `--sync`), `check` with `db.open`, `check.lookup` and `db.close` inside, and `report.render`. A scan also records `lockfile.parse`. `process_us` counts from the start of the program and `duration_us` from the start of the command. Windows does not report CPU time or peak memory.
+
+Each sync attempt has a `sync.source` phase with its source and outcome. A stream sync records `sync.query` for the pointer, `sync.manifest` for the manifest, `sync.download` for staging files, `sync.verify` for opening the staged database, and `sync.install` for making it live. The manifest counts compressed bytes. Staging counts decoded bytes and files fetched, and files reused. Hashes checked while streaming are part of staging. An unchanged pointer does not download or install files.
+
+An Aikido sync records `sync.fetch` for each feed request, with the ecosystem, body size, and status `"200"` or `"304"` when available. A 304 has zero bytes and files. When the pair changes, `sync.build` includes `build.read` for parsing the feeds, `build.fst` for each ecosystem, and `build.pack`. The two feeds are installed in one `sync.install` phase after verification. `sync --from osv` also records `build.download` for each ecosystem's dump.
+
+With the install proxy enabled, `proxy.requests` counts all completed judgments by verdict. At most 16 `proxy.request` phases record a verdict (`allowed`, `refused`, or `no_answer`), upstream response bytes read, judgment time, and time spent getting upstream headers and reading the body. These policy verdicts do not report whether a download succeeded. Metadata and blind tunnels are not judged. No request URLs, hosts, package names, or versions appear in these phases.
 
 `trace_id` and `span_id` follow [W3C trace context](https://www.w3.org/TR/trace-context/). fastvuln reserves `FASTVULN_TRACEPARENT` for a direct fastvuln parent. It never adopts generic `TRACEPARENT`, but preserves any value supplied by the caller for downstream tools. It does not forward `FASTVULN_TRACEPARENT` with metrics enabled. With metrics disabled it leaves both variables untouched.
 
@@ -173,6 +179,12 @@ check 2026-12-09 00:45:11.331 by cli, exit 1: command 0.228 ms, ...
     check.lookup      0.172      0.024  queries=1  vulnerable=1  unknown=0
     db.close          0.197      0.022
   report.render       0.221      0.007  json=false
+```
+
+`--otlp` writes an OTLP JSON trace payload to stdout. It keeps the command and phase timing, trace relationships, and allowlisted attributes. It does not upload anything and cannot be combined with `--json`.
+
+```sh
+fastvuln trace --otlp --kind sync --last 20 > sync-traces.json
 ```
 
 `FASTVULN_TIMINGS=1` prints the same tree to stderr after any check, scan or sync.

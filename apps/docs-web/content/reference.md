@@ -56,6 +56,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--events` | stats | off | print the log's lines (JSON lines), without error messages |
 | `--last` | trace | `1` | how many of the most recent commands to print |
 | `--kind` | trace | all | only `check` (checks and scans) or `sync` |
+| `--otlp` | trace | off | write OTLP trace JSON to stdout, without uploading. Incompatible with `--json` |
 | `--interval` | service | `10m` | how often the background sync runs |
 | `--force` | hook | off | pnpm: replace a global pnpmfile pnpm already loads |
 
