@@ -158,7 +158,7 @@ func TestMetricsStatsStatus(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
 		t.Fatal(err)
 	}
-	if len(sum.Checks) != 2 || sum.Checks[0].Trigger != "cli" || sum.Checks[0].Exit[1] != 1 || sum.Checks[1].Trigger != "install:bun" || sum.Checks[1].Exit[0] != 1 || sum.Advisories["MAL-2026-1"] != 1 {
+	if len(sum.Checks) != 2 || sum.Checks[0].Trigger != "cli" || sum.Checks[0].Exit[1] != 1 || sum.Checks[1].Trigger != "install:bun" || sum.Checks[1].Exit[0] != 1 {
 		t.Fatalf("summary %+v", sum)
 	}
 

@@ -41,9 +41,9 @@ func runCheck(args []string) {
 	os.Exit(check(args, os.Stdin, os.Stdout, os.Stderr))
 }
 
-func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	l := startCommand(events.KindCheck, stderr)
-	defer l.finish()
+func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+	l := startCommand(events.KindCheck, "", stderr)
+	defer l.finish(&code)
 	rec := l.rec
 	sp := rec.Start(events.SpanFlags)
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
@@ -56,10 +56,15 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	rf := addRefreshFlags(fs)
 	trigger := addTriggerFlag(fs)
 	serveMode := fs.Bool("serve", false, "answer a JSON array of queries per stdin line with one report per stdout line, until end of input (for install hooks)")
-	if code, ok := parseFlags(fs, args); !ok {
+	code, ok := parseFlags(fs, args)
+	l.ev.Trigger = *trigger
+	if !ok {
+		rec.End(sp)
+		if code != fastvuln.ExitClean {
+			return l.usage()
+		}
 		return code
 	}
-	l.located(*dbf.cacheDir, *trigger)
 	if *serveMode {
 		rec.End(sp)
 		if fs.NArg() != 0 || *stdinMode {

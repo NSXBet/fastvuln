@@ -11,7 +11,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/osvbuild"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
@@ -132,7 +131,6 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		return nil, err
 	}
 	defer unlock()
-	_ = events.Prune(db.LogDir(), db.now(), events.Retention(), events.MaxLogBytes) // best effort, safe beside another pruner
 	now := db.now().UTC()
 	origin := st.Backend.String()
 	cur, stateErr := db.local.State()

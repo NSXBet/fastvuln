@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"os"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -15,8 +15,12 @@ import (
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 )
 
-func runSync(args []string) {
-	fs := flag.NewFlagSet("sync", flag.ExitOnError)
+func syncCommand(args []string, stdout, stderr io.Writer) (code int) {
+	l := startCommand(events.KindSync, "", stderr)
+	defer l.finish(&code)
+	sp := l.rec.Start(events.SpanFlags)
+	fs := flag.NewFlagSet("sync", flag.ContinueOnError)
+	fs.SetOutput(stderr)
 	dbf := addDBFlags(fs)
 	minInterval := fs.Duration("min-interval", fastvuln.DefaultMinInterval, "do not contact the origin if the last sync did less than this ago")
 	revalidate := fs.Bool("revalidate", false, "always fetch the pointer and manifest and verify reused files without allowing rollback")
@@ -29,51 +33,63 @@ func runSync(args []string) {
 	jsonOut := fs.Bool("json", false, "print the database state as JSON on stdout")
 	trigger := addTriggerFlag(fs)
 	of := addOCIFlags(fs)
-	_ = fs.Parse(args)
+	code, ok := parseFlags(fs, args)
+	l.rec.End(sp)
+	l.ev.Trigger = *trigger
+	if !ok {
+		if code != fastvuln.ExitClean {
+			return l.usage()
+		}
+		return code
+	}
 
 	sources, err := syncSources(*from)
 	if err != nil {
-		recordFailure(events.KindSync, *trigger, *dbf.cacheDir, errUsage, os.Stderr)
-		fmt.Fprintf(os.Stderr, "sync: %v\n", err)
-		os.Exit(2)
+		fmt.Fprintf(stderr, "sync: %v\n", err)
+		return l.usage()
 	}
-	db, err := dbf.open()
+	db, err := dbf.locate(l.rec)
 	if err != nil {
-		recordFailure(events.KindSync, *trigger, *dbf.cacheDir, err, os.Stderr)
-		fail("%v", err)
+		fmt.Fprintf(stderr, "sync: %v\n", err)
+		l.ev.ErrorCode = errorCode(err)
+		return 1
 	}
-	ctx := context.Background()
+	ctx := events.WithRecorder(context.Background(), l.rec)
 
 	if *verify {
 		if err := db.Verify(); err != nil {
-			fail("verify: %v", err)
+			fmt.Fprintf(stderr, "verify: %v\n", err)
+			l.ev.ErrorCode = errorCode(err)
+			return 1
 		}
-		fmt.Fprintf(os.Stderr, "%s: every file matches its manifest\n", db.Dir())
-		return
+		fmt.Fprintf(stderr, "%s: every file matches its manifest\n", db.Dir())
+		l.ev.Outcome = string(fastvuln.SyncVerified)
+		return 0
 	}
 
 	var res *fastvuln.SyncResult
-	start := time.Now()
 	if len(sources) > 0 { // only osv today
 		res, err = db.SyncFromOSV(ctx, fastvuln.OSVOptions{Ecosystems: strings.Split(*ecosystems, ","), BaseURL: *baseURL, ReplaceSource: *replaceSource})
 	} else {
 		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force, Revalidate: *revalidate, ReplaceSource: *replaceSource}
 		if opts.Store, err = of.store(); err != nil {
-			record(db, syncEvent(*trigger, start, nil, err), os.Stderr)
-			fail("%v", err)
+			l.ev.ErrorCode = errorCode(err)
+			fmt.Fprintf(stderr, "sync: %v\n", err)
+			return 1
 		}
 		res, err = db.Sync(ctx, opts)
 	}
-	ev := syncEvent(*trigger, start, res, err)
+	l.ev = syncEvent(*trigger, l.t0, res, err)
 	if err != nil {
-		record(db, ev, os.Stderr)
 		if st, stErr := db.State(); stErr == nil {
 			_, age := st.Freshness(time.Now(), 0)
-			fail("sync: %v (kept the local database, verified %s ago)", err, age.Round(time.Minute))
+			fmt.Fprintf(stderr, "sync: %v (kept the local database, verified %s ago)\n", err, age.Round(time.Minute))
+		} else {
+			fmt.Fprintf(stderr, "sync: %v\n", err)
 		}
-		fail("sync: %v", err)
+		return 1
 	}
-	fmt.Fprintln(os.Stderr, describeSync(res, time.Now()))
+	fmt.Fprintln(stderr, describeSync(res, time.Now()))
 	if *jsonOut {
 		// The state, with what this sync did.
 		b, _ := json.MarshalIndent(struct {
@@ -81,9 +97,9 @@ func runSync(args []string) {
 			*localdb.State
 			Downloaded *syncDownload `json:"downloaded,omitempty"`
 		}{res.Outcome, res.State, downloadOf(res)}, "", "  ")
-		fmt.Println(string(b))
+		fmt.Fprintln(stdout, string(b))
 	}
-	record(db, ev, os.Stderr) // after the answer
+	return 0
 }
 
 // syncDownload is what an installing sync moved, in `sync --json`.

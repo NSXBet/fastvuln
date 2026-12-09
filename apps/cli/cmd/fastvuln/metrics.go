@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"flag"
@@ -11,6 +12,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
@@ -30,26 +34,24 @@ func addTriggerFlag(fs *flag.FlagSet) *string {
 func syncEvent(trigger string, start time.Time, res *fastvuln.SyncResult, err error) events.Event {
 	ev := events.Event{Kind: events.KindSync, At: start.UTC(), Trigger: trigger, DurationUs: time.Since(start).Microseconds()}
 	if err != nil {
-		ev.Error, ev.ErrorCode = redact(err.Error()), errorCode(err)
+		ev.ErrorCode = errorCode(err)
 		return ev
 	}
 	ev.Outcome, ev.Bytes, ev.Files, ev.Reused = string(res.Outcome), res.Bytes, res.Files, res.Reused
 	return ev
 }
 
-// checkEvent describes a check or scan: counts, the exit, the data age and
-// the primary ids of the findings, never package names.
+// checkEvent describes a check or scan without retaining any finding IDs.
 func checkEvent(trigger string, start time.Time, rep *fastvuln.Report) events.Event {
-	exit := rep.ExitCode()
 	ev := events.Event{
 		Kind: events.KindCheck, At: start.UTC(), Trigger: trigger, DurationUs: time.Since(start).Microseconds(),
 		Queries: rep.Summary.Queries, Vulnerable: rep.Summary.Vulnerable, Malware: rep.Summary.Malware, Unknown: rep.Summary.Unknown,
-		Exit: &exit, Database: string(rep.Database.Status), AgeSeconds: rep.Database.AgeSeconds, Skipped: len(rep.Skipped),
+		Database: string(rep.Database.Status), AgeSeconds: rep.Database.AgeSeconds, Skipped: len(rep.Skipped),
 	}
 	if rep.Sync != nil {
 		ev.SyncUs = rep.Sync.DurationMs * 1000
-		ev.Outcome, ev.Error = string(rep.Sync.Outcome), redact(rep.Sync.Error)
-		if ev.Error != "" {
+		ev.Outcome = string(rep.Sync.Outcome)
+		if rep.Sync.Error != "" {
 			ev.ErrorCode = events.ErrOther // refined by a caller that has the error
 		}
 	}
@@ -62,9 +64,6 @@ func checkEvent(trigger string, start time.Time, rep *fastvuln.Report) events.Ev
 				ev.Severities["malware"]++
 			} else {
 				ev.Severities[f.Severity.String()]++
-			}
-			if len(f.IDs) > 0 && !slices.Contains(ev.Advisories, f.IDs[0]) {
-				ev.Advisories = append(ev.Advisories, f.IDs[0])
 			}
 		}
 	}
@@ -98,8 +97,8 @@ func status(args []string, stdout, stderr io.Writer) int {
 	if st != nil {
 		out.Origin, out.Bundle, out.Shards = st.Origin, st.BundleSha256, st.Shards
 	}
-	if evs, _, err := events.Last(db.LogDir(), 1, func(ev events.Event) bool { return syncOf(ev) != nil }); err == nil && len(evs) == 1 {
-		last := exported(*syncOf(evs[0]))
+	if evs, _, err := events.Last(logDir(), 1, func(ev events.Event) bool { return syncOf(ev) != nil }); err == nil && len(evs) == 1 {
+		last := *syncOf(evs[0])
 		out.LastSync = &last
 	}
 	code := fastvuln.ExitClean
@@ -107,7 +106,7 @@ func status(args []string, stdout, stderr io.Writer) int {
 		code = fastvuln.ExitNoAnswer
 	}
 	if *jsonOut {
-		writeJSON(stdout, out)
+		writeMetricsJSON(stdout, out, true)
 		return code
 	}
 	now := time.Now()
@@ -132,7 +131,7 @@ func status(args []string, stdout, stderr io.Writer) int {
 		if what == "" {
 			what = "failed"
 		}
-		fmt.Fprintf(stdout, "last sync  %s by %s, %s, %.1f ms\n", ago(&out.LastSync.At), out.LastSync.Trigger, what, float64(out.LastSync.DurationUs)/1000)
+		fmt.Fprintf(stdout, "last sync  %s by %s, %s, %.1f ms\n", ago(&out.LastSync.At), terminalText(out.LastSync.Trigger), terminalText(what), float64(out.LastSync.DurationUs)/1000)
 	}
 	return code
 }
@@ -157,12 +156,12 @@ func stats(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	db, err := dbf.open()
+	_, err := dbf.open()
 	if err != nil {
 		fmt.Fprintf(stderr, "stats: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
-	evs, bad, err := events.Read(db.LogDir(), time.Now().Add(-*since))
+	evs, bad, err := events.Read(logDir(), time.Now().Add(-*since))
 	if err != nil {
 		fmt.Fprintf(stderr, "stats: %v\n", err)
 		return fastvuln.ExitNoAnswer
@@ -172,14 +171,14 @@ func stats(args []string, stdout, stderr io.Writer) int {
 	}
 	if *raw {
 		for _, ev := range evs {
-			writeJSONLine(stdout, exported(ev))
+			writeMetricsJSON(stdout, ev, false)
 		}
 		return fastvuln.ExitClean
 	}
 	sum := summarize(evs, *since)
 	sum.SkippedLines = bad
 	if *jsonOut {
-		writeJSON(stdout, sum)
+		writeMetricsJSON(stdout, sum, true)
 		return fastvuln.ExitClean
 	}
 	writeStats(stdout, sum)
@@ -190,12 +189,11 @@ func stats(args []string, stdout, stderr io.Writer) int {
 type Summary struct {
 	// FormatVersion is the version of the lines summarised; SkippedLines
 	// counts those of another version, or torn, left out.
-	FormatVersion int            `json:"format_version"`
-	SkippedLines  int            `json:"skipped_lines"`
-	SinceSeconds  int64          `json:"since_seconds"`
-	Syncs         []SyncStats    `json:"syncs"`
-	Checks        []CheckStats   `json:"checks"`
-	Advisories    map[string]int `json:"advisories,omitempty"` // finding id -> checks it appeared in
+	FormatVersion int          `json:"format_version"`
+	SkippedLines  int          `json:"skipped_lines"`
+	SinceSeconds  int64        `json:"since_seconds"`
+	Syncs         []SyncStats  `json:"syncs"`
+	Checks        []CheckStats `json:"checks"`
 	// Process is the whole process per kind of command; Phases are where
 	// the time went inside the commands that recorded their phases.
 	Process []ProcessStats `json:"process"`
@@ -311,7 +309,7 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 			c.Queries += ev.Queries
 			smp.dur = append(smp.dur, ev.DurationUs)
 			checkUs[ev.Trigger] += ev.DurationUs - ev.SyncUs
-			if (ev.Error != "" || ev.ErrorCode != "") && ev.Database != "" {
+			if ev.ErrorCode != "" && ev.Database != "" && ev.SyncUs > 0 {
 				c.SyncFailed++
 			} else if ev.Outcome != "" && ev.Outcome != string(fastvuln.SyncSkipped) {
 				c.SyncedInline++
@@ -331,12 +329,7 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 			if ev.AgeSeconds != nil {
 				smp.age = append(smp.age, *ev.AgeSeconds)
 			}
-			for _, id := range ev.Advisories {
-				if sum.Advisories == nil {
-					sum.Advisories = map[string]int{}
-				}
-				sum.Advisories[id]++
-			}
+
 		}
 	}
 	for t, s := range syncs {
@@ -379,7 +372,7 @@ func writeStats(w io.Writer, s Summary) {
 		fmt.Fprintln(w, "\nsyncs        count  skipped unchanged verified installed failed  files reused  downloaded  p50 ms  p95 ms  max ms")
 		for _, x := range s.Syncs {
 			o := x.Outcomes
-			fmt.Fprintf(w, "%-12s %5d  %7d %9d %8d %9d %6d  %5d %6d  %10s  %6.1f  %6.1f  %6.1f\n", x.Trigger, x.Count,
+			fmt.Fprintf(w, "%-12s %5d  %7d %9d %8d %9d %6d  %5d %6d  %10s  %6.1f  %6.1f  %6.1f\n", terminalText(x.Trigger), x.Count,
 				o["skipped"], o["unchanged"], o["verified"], o["installed"], o["failed"], x.Files, x.Reused, byteSize(x.Bytes),
 				ms(x.Duration.P50), ms(x.Duration.P95), ms(x.Duration.Max))
 		}
@@ -387,29 +380,13 @@ func writeStats(w io.Writer, s Summary) {
 	if len(s.Checks) > 0 {
 		fmt.Fprintln(w, "\nchecks       count  packages  p50 ms  p95 ms  µs/pkg  synced (p95 ms)  sync failed  exit 0/1/2  data age p95")
 		for _, x := range s.Checks {
-			fmt.Fprintf(w, "%-12s %5d  %8d  %6.1f  %6.1f  %6.1f  %6d (%6.0f)  %11d  %3d/%d/%d  %s\n", x.Trigger, x.Count, x.Queries,
+			fmt.Fprintf(w, "%-12s %5d  %8d  %6.1f  %6.1f  %6.1f  %6d (%6.0f)  %11d  %3d/%d/%d  %s\n", terminalText(x.Trigger), x.Count, x.Queries,
 				ms(x.Duration.P50), ms(x.Duration.P95), x.PerPackageUs, x.SyncedInline, ms(x.SyncUs.P95), x.SyncFailed,
 				x.Exit[0], x.Exit[1], x.Exit[2], (time.Duration(x.DataAge.P95) * time.Second).String())
 		}
 	}
 	writeProcess(w, s.Process)
 	writePhases(w, s.Phases)
-	if len(s.Advisories) > 0 {
-		ids := make([]string, 0, len(s.Advisories))
-		for id := range s.Advisories {
-			ids = append(ids, id)
-		}
-		sort.Slice(ids, func(i, j int) bool {
-			if s.Advisories[ids[i]] != s.Advisories[ids[j]] {
-				return s.Advisories[ids[i]] > s.Advisories[ids[j]]
-			}
-			return ids[i] < ids[j]
-		})
-		fmt.Fprintln(w, "\nfindings (checks they appeared in)")
-		for _, id := range ids[:min(len(ids), 10)] {
-			fmt.Fprintf(w, "  %-28s %d\n", id, s.Advisories[id])
-		}
-	}
 }
 
 // syncOf is the sync ev tells of: a sync line, or the sync a check ran
@@ -420,10 +397,10 @@ func syncOf(ev events.Event) *events.Event {
 	switch {
 	case ev.Kind == events.KindSync:
 		return &ev
-	case ev.Kind == events.KindCheck && ev.Database != "" && (ev.Outcome != "" || ev.ErrorCode != "" || ev.Error != ""):
+	case ev.Kind == events.KindCheck && ev.Database != "" && (ev.Outcome != "" || ev.SyncUs > 0):
 		return &events.Event{
 			V: ev.V, Kind: events.KindSync, At: ev.At, Trigger: ev.Trigger, DurationUs: ev.SyncUs,
-			Outcome: ev.Outcome, Error: ev.Error, ErrorCode: ev.ErrorCode, TraceID: ev.TraceID, SpanID: ev.SpanID,
+			Outcome: ev.Outcome, ErrorCode: ev.ErrorCode, TraceID: ev.TraceID, SpanID: ev.SpanID,
 		}
 	}
 	return nil
@@ -516,7 +493,7 @@ func writeProcess(w io.Writer, ps []ProcessStats) {
 	}
 	fmt.Fprintln(w, "\nprocess      count  failed  p50 ms  p95 ms  max ms  command p50 ms  cpu p50 ms  rss p95 MB")
 	for _, p := range ps {
-		fmt.Fprintf(w, "%-12s %5d  %6d  %6.2f  %6.2f  %6.2f  %14.3f  %10.2f  %10.1f\n", p.Kind, p.Count, p.Failed,
+		fmt.Fprintf(w, "%-12s %5d  %6d  %6.2f  %6.2f  %6.2f  %14.3f  %10.2f  %10.1f\n", terminalText(p.Kind), p.Count, p.Failed,
 			ms(p.Wall.P50), ms(p.Wall.P95), ms(p.Wall.Max), ms(p.Command.P50), ms(p.CPU.P50), float64(p.MaxRSSKB.P95)/1024)
 	}
 }
@@ -526,16 +503,40 @@ func writePhases(w io.Writer, ps []PhaseStats) {
 	for _, p := range ps {
 		if p.Kind != kind {
 			kind = p.Kind
-			fmt.Fprintf(w, "\nphases of %-18s count  p50 ms  p95 ms  max ms  share\n", kind)
+			fmt.Fprintf(w, "\nphases of %-18s count  p50 ms  p95 ms  max ms  share\n", terminalText(kind))
 		}
-		name := strings.Repeat("  ", p.Depth) + p.Name
+		name := strings.Repeat("  ", p.Depth) + terminalText(p.Name)
 		fmt.Fprintf(w, "  %-26s %5d  %6.3f  %6.3f  %6.3f  %4.0f%%\n", name, p.Count,
 			ms(p.Duration.P50), ms(p.Duration.P95), ms(p.Duration.Max), 100*p.Share)
 	}
 }
 
-func writeJSONLine(w io.Writer, v any) {
-	_ = json.NewEncoder(w).Encode(v)
+// writeMetricsJSON also escapes terminal controls that encoding/json can
+// leave literal in otherwise valid JSON, without changing decoded strings.
+func writeMetricsJSON(w io.Writer, v any, pretty bool) {
+	var raw bytes.Buffer
+	enc := json.NewEncoder(&raw)
+	if pretty {
+		enc.SetIndent("", "  ")
+	}
+	if err := enc.Encode(v); err != nil {
+		return
+	}
+	s := raw.String()
+	start := 0
+	for i, r := range s {
+		if r >= 0x80 && (unicode.IsControl(r) || unicode.Is(unicode.Cf, r)) {
+			_, _ = io.WriteString(w, s[start:i])
+			if r <= 0xffff {
+				fmt.Fprintf(w, `\u%04x`, r)
+			} else {
+				hi, lo := utf16.EncodeRune(r)
+				fmt.Fprintf(w, `\u%04x\u%04x`, hi, lo)
+			}
+			start = i + utf8.RuneLen(r)
+		}
+	}
+	_, _ = io.WriteString(w, s[start:])
 }
 
 func ms(us int64) float64 { return float64(us) / 1000 }

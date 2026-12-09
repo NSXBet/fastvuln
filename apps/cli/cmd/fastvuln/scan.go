@@ -19,9 +19,9 @@ func runScan(args []string) {
 	os.Exit(scan(args, os.Stdout, os.Stderr))
 }
 
-func scan(args []string, stdout, stderr io.Writer) int {
-	l := startCommand(events.KindCheck, stderr)
-	defer l.finish()
+func scan(args []string, stdout, stderr io.Writer) (code int) {
+	l := startCommand(events.KindCheck, "", stderr)
+	defer l.finish(&code)
 	rec := l.rec
 	sp := rec.Start(events.SpanFlags)
 	fs := flag.NewFlagSet("scan", flag.ContinueOnError)
@@ -37,10 +37,15 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		exact = append(exact, path)
 		return nil
 	})
-	if code, ok := parseFlags(fs, args); !ok {
+	code, ok := parseFlags(fs, args)
+	l.ev.Trigger = *trigger
+	if !ok {
+		rec.End(sp)
+		if code != fastvuln.ExitClean {
+			return l.usage()
+		}
 		return code
 	}
-	l.located(*dbf.cacheDir, *trigger)
 	if len(exact) > 0 && fs.NArg() != 0 {
 		fmt.Fprintln(stderr, "scan: --lockfile cannot be combined with a positional path")
 		return l.usage()
@@ -58,9 +63,6 @@ func scan(args []string, stdout, stderr io.Writer) int {
 		return l.usage()
 	}
 	rec.End(sp)
-	if abs, err := filepath.Abs(root); err == nil {
-		l.paths = append(l.paths, abs)
-	}
 
 	ctx := events.WithRecorder(context.Background(), rec)
 	sp = rec.Start(events.SpanLockfileParse)

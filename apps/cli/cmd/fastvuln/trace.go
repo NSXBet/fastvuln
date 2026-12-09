@@ -28,12 +28,12 @@ func trace(args []string, stdout, stderr io.Writer) int {
 		}
 		return fastvuln.ExitNoAnswer
 	}
-	db, err := dbf.open()
+	_, err := dbf.open()
 	if err != nil {
 		fmt.Fprintf(stderr, "trace: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
-	evs, bad, err := events.Last(db.LogDir(), *last, func(ev events.Event) bool { return *kind == "" || ev.Kind == *kind })
+	evs, bad, err := events.Last(logDir(), *last, func(ev events.Event) bool { return *kind == "" || ev.Kind == *kind })
 	if err != nil {
 		fmt.Fprintf(stderr, "trace: %v\n", err)
 		return fastvuln.ExitNoAnswer
@@ -42,11 +42,10 @@ func trace(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "trace: skipped %d lines of another format version, or torn\n", bad)
 	}
 	if *jsonOut {
-		out := make([]events.Event, 0, len(evs))
-		for _, ev := range evs {
-			out = append(out, exported(ev))
+		if evs == nil {
+			evs = []events.Event{}
 		}
-		writeJSON(stdout, out)
+		writeMetricsJSON(stdout, evs, true)
 		return fastvuln.ExitClean
 	}
 	if len(evs) == 0 {

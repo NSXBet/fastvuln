@@ -11,7 +11,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"log/slog"
 	"os"
 	"runtime/debug"
 	"strings"
@@ -54,7 +53,6 @@ flags go before the arguments.
 `
 
 func main() {
-	exportTrace()
 	if name, tool := shimTool(os.Args[0]); tool != "" {
 		os.Exit(wrapAs(name, tool, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
@@ -64,7 +62,7 @@ func main() {
 	}
 	switch os.Args[1] {
 	case "sync":
-		runSync(os.Args[2:])
+		os.Exit(syncCommand(os.Args[2:], os.Stdout, os.Stderr))
 	case "check":
 		runCheck(os.Args[2:])
 	case "scan":
@@ -130,9 +128,4 @@ type ociFlags struct{ ref *string }
 
 func addOCIFlags(fs *flag.FlagSet) ociFlags {
 	return ociFlags{ref: fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "OCI registry stream to sync from (default $FASTVULN_OCI_REPO, else the public stream); credentials from $FASTVULN_OCI_USERNAME / $FASTVULN_OCI_PASSWORD")}
-}
-
-func fail(format string, args ...any) {
-	slog.Error(fmt.Sprintf(format, args...))
-	os.Exit(1)
 }

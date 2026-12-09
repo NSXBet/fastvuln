@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/lockfile"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
@@ -52,36 +53,38 @@ func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer)
 // wrapAs is wrap for a tool started under another name (a shim named pip3
 // runs the real pip3 with the pip policy): name is what is looked up on PATH,
 // tool is the policy.
-func wrapAs(name, tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func wrapAs(name, tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+	l := startCommand(events.KindCheck, "install:"+tool, stderr)
+	defer l.finish(&code)
 	bin, err := realTool(name)
 	if err != nil {
+		l.ev.ErrorCode = errorCode(err)
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 		return 127
 	}
 	var plan *installPlan
 	if !off(os.Getenv("FASTVULN_HOOK")) {
 		if plan, err = planInstall(tool, bin, args); err != nil {
-			recordCheckFailure("install:"+tool, err, stderr)
 			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
-			return fastvuln.ExitNoAnswer
+			return l.fail(err)
 		}
 	}
 	if plan != nil {
-		if code := checkInstall(tool, plan, stderr); code != 0 {
+		if code := checkInstall(l, plan, stderr); code != 0 {
 			return code
 		}
 	}
-	return execTool(bin, name, args, stdin, stdout, stderr)
+	return execTool(bin, name, args, stdin, stdout, stderr, func() { l.finish(&code) })
 }
 
 // checkInstall applies the install policy to what plan finds; 0 lets the
 // command run.
-func checkInstall(tool string, plan *installPlan, stderr io.Writer) int {
+func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
 	ctx := context.Background()
 	saved, err := saveFiles(plan.backup)
 	if err != nil {
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
 	refuse := func(code int) int {
 		if err := saved.restore(); err != nil {
@@ -94,25 +97,26 @@ func checkInstall(tool string, plan *installPlan, stderr io.Writer) int {
 		found, err := lockfile.Extract(ctx, plan.lockfile)
 		if err != nil {
 			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
-			return fastvuln.ExitNoAnswer
+			return l.fail(err)
 		}
 		if len(found.Skipped) > 0 && found.Skipped[0].Reason == fastvuln.SkipUnreadable {
 			fmt.Fprintf(stderr, "fastvuln: cannot read %s: %s\n", plan.lockfile, found.Skipped[0].Detail)
+			l.ev.ErrorCode = events.ErrDisk
 			return fastvuln.ExitNoAnswer
 		}
 		queries = found.Queries()
 	} else {
 		if queries, err = plan.resolve(ctx); err != nil {
 			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
-			return refuse(fastvuln.ExitNoAnswer)
+			return refuse(l.fail(err))
 		}
 	}
-	rep, err := installCheck("install:"+tool, queries, stderr)
+	rep, syncErr, err := installCheck(events.WithRecorder(ctx, l.rec), queries, stderr)
 	if err != nil {
-		recordCheckFailure("install:"+tool, err, stderr)
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
-		return refuse(fastvuln.ExitNoAnswer)
+		return refuse(l.fail(err))
 	}
+	l.answered(rep, syncErr)
 	if msg := judge(rep, plan.ecosystem, stderr); msg != "" {
 		fmt.Fprintln(stderr, msg)
 		return refuse(fastvuln.ExitFindings)
@@ -122,31 +126,29 @@ func checkInstall(tool string, plan *installPlan, stderr io.Writer) int {
 
 // installCheck is check --sync for an install: the hooks' environment
 // (FASTVULN_SYNC=0, FASTVULN_SYNC_TIMEOUT, FASTVULN_MAX_AGE,
-// FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO), recorded as one check event.
-func installCheck(trigger string, queries []fastvuln.Query, stderr io.Writer) (*fastvuln.Report, error) {
+// FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO).
+func installCheck(ctx context.Context, queries []fastvuln.Query, stderr io.Writer) (*fastvuln.Report, error, error) {
 	maxAge, err := envDuration("FASTVULN_MAX_AGE", fastvuln.DefaultMaxAge)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	timeout, err := envDuration("FASTVULN_SYNC_TIMEOUT", DefaultSyncTimeout)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	db, err := fastvuln.Open(fastvuln.Options{Name: fastvuln.DefaultName})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	on, after, ref := !off(os.Getenv("FASTVULN_SYNC")), fastvuln.DefaultPollAfter, os.Getenv("FASTVULN_OCI_REPO")
 	rf := refreshFlags{on: &on, timeout: &timeout, pollAfter: &after, oci: ociFlags{ref: &ref}}
-	start := processStart
-	synced := rf.run(db, maxAge, trigger, stderr)
-	rep, err := db.Check(context.Background(), queries, fastvuln.CheckOptions{MaxAge: maxAge})
+	synced, syncErr := rf.sync(ctx, db, maxAge, stderr)
+	rep, err := db.Check(ctx, queries, fastvuln.CheckOptions{MaxAge: maxAge})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rep.Sync = synced
-	record(db, checkEvent(trigger, start, rep), stderr)
-	return rep, nil
+	return rep, syncErr, nil
 }
 
 // judge returns why the install is refused, or "" and prints the warnings.
@@ -367,6 +369,7 @@ func planUv(bin string, args []string) (*installPlan, error) {
 		return &installPlan{ecosystem: "PyPI", resolve: func(ctx context.Context) ([]fastvuln.Query, error) {
 			cmd := exec.CommandContext(ctx, bin, append(append(slices.Clone(pre), psub, "--dry-run"), prest...)...)
 			var out bytes.Buffer
+			cmd.Env = append(packageManagerEnv(), "FASTVULN_HOOK=0")
 			cmd.Stdout, cmd.Stderr = &out, &out
 			if err := cmd.Run(); err != nil {
 				return nil, fmt.Errorf("%s: %w\n%s", strings.Join(cmd.Args, " "), err, out.String())
@@ -510,7 +513,7 @@ func lockQueries(ctx context.Context, path string) ([]fastvuln.Query, error) {
 func runQuiet(cmd *exec.Cmd) error {
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	cmd.Env = append(os.Environ(), "FASTVULN_HOOK=0")
+	cmd.Env = append(packageManagerEnv(), "FASTVULN_HOOK=0")
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s: %w\n%s", strings.Join(cmd.Args, " "), err, strings.TrimSpace(out.String()))
 	}

@@ -212,7 +212,7 @@ func run(stderr io.Writer, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	// The hooks being installed must not check their own installation (a
 	// stale or missing database would refuse it).
-	cmd.Env = append(os.Environ(), "FASTVULN_HOOK=0")
+	cmd.Env = append(packageManagerEnv(), "FASTVULN_HOOK=0")
 	cmd.Stdout, cmd.Stderr = stderr, stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
@@ -227,7 +227,7 @@ func commandOutput(name string, args ...string) string {
 		return ""
 	}
 	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), "FASTVULN_HOOK=0")
+	cmd.Env = append(packageManagerEnv(), "FASTVULN_HOOK=0")
 	out, err := cmd.Output()
 	if err != nil {
 		return ""

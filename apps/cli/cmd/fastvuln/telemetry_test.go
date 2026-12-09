@@ -85,7 +85,7 @@ func TestLogPrivacy(t *testing.T) {
 	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(ev.TraceID) || !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(ev.SpanID) {
 		t.Fatalf("trace %q span %q", ev.TraceID, ev.SpanID)
 	}
-	if ev.ProcessUs < ev.DurationUs || ev.OS == "" || ev.Arch == "" || ev.FastvulnVersion == "" || ev.Advisories[0] != "GHSA-35jh" {
+	if ev.ProcessUs < ev.DurationUs || ev.OS == "" || ev.Arch == "" || ev.FastvulnVersion == "" || ev.Severities["critical"] != 1 {
 		t.Fatalf("line %+v", ev)
 	}
 	names := make([]string, 0, len(ev.Spans))
@@ -123,24 +123,24 @@ func TestLogEarlyFailure(t *testing.T) {
 	if len(evs) != 3 {
 		t.Fatalf("%d lines, want 3", len(evs))
 	}
-	if ev := evs[0]; ev.ErrorCode != events.ErrDisk || ev.Exit == nil || *ev.Exit != 2 || ev.Error == "" || strings.Contains(ev.Error, root) || ev.Database != "" {
+	if ev := evs[0]; ev.ErrorCode != events.ErrDisk || ev.Exit == nil || *ev.Exit != 2 || ev.Database != "" {
 		t.Fatalf("failed check: %+v", ev)
 	}
-	if ev := evs[1]; ev.ErrorCode != events.ErrUsage || ev.Error != "" {
+	if ev := evs[1]; ev.ErrorCode != events.ErrUsage {
 		t.Fatalf("bad input: %+v", ev)
 	}
-	if ev := evs[2]; ev.ErrorCode == "" || strings.Contains(ev.Error, root) {
+	if ev := evs[2]; ev.ErrorCode == "" {
 		t.Fatalf("failed scan: %+v", ev)
 	}
 	if strings.Contains(readLogs(t, logs), "lodash") {
 		t.Fatal("a failure line names the package")
 	}
 
-	// Help and a flag error write nothing: no command ran.
+	// Both help and invalid flags finalize with their actual exit codes.
 	before := len(evs)
 	check([]string{"--cache-dir", root, "-h"}, nil, &out, &errOut)
 	check([]string{"--cache-dir", root, "--nope"}, nil, &out, &errOut)
-	if n := len(logLines(t, logs)); n != before {
+	if n := len(logLines(t, logs)); n != before+2 {
 		t.Fatalf("help wrote %d lines", n-before)
 	}
 
@@ -152,7 +152,7 @@ func TestLogEarlyFailure(t *testing.T) {
 	if err := json.Unmarshal(sum.Bytes(), &s); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Process) != 1 || s.Process[0].Failed != 3 || s.Checks[0].SyncFailed != 0 {
+	if len(s.Process) != 1 || s.Process[0].Failed != 4 || s.Checks[0].SyncFailed != 0 {
 		t.Fatalf("stats %+v", s)
 	}
 }
@@ -251,8 +251,8 @@ func TestLogInlineSync(t *testing.T) {
 	if len(evs) != 1 || evs[0].ErrorCode != events.ErrNetwork || evs[0].Database != "fresh" || evs[0].Spans[2].Name != events.SpanRefresh {
 		t.Fatalf("lines %+v", evs)
 	}
-	if evs[0].Error == "" || evs[0].SyncUs <= 0 {
-		t.Fatalf("the local line keeps the error text and the sync time: %+v", evs[0])
+	if evs[0].SyncUs <= 0 {
+		t.Fatalf("the local line keeps the sync time: %+v", evs[0])
 	}
 	out.Reset()
 	if code := status([]string{"--cache-dir", root}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "last sync") {
@@ -286,18 +286,6 @@ func TestLogInlineSync(t *testing.T) {
 	trace([]string{"--cache-dir", root}, &out, &errOut)
 	if strings.Contains(out.String(), "127.0.0.1") || !strings.Contains(out.String(), "error network") {
 		t.Fatalf("trace:\n%s", out.String())
-	}
-}
-
-// The trace this process exports is the one its lines carry.
-func TestExportTrace(t *testing.T) {
-	logEnv(t)
-	t.Setenv("TRACEPARENT", "")
-	exportTrace()
-	tp := os.Getenv("TRACEPARENT")
-	id, parent, _, ok := events.ParseTraceparent(tp)
-	if !ok || id != processTrace().TraceID || parent != processTrace().SpanID {
-		t.Fatalf("exported %q, trace %+v", tp, processTrace())
 	}
 }
 

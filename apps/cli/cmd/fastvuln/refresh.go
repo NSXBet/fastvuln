@@ -36,15 +36,6 @@ func addRefreshFlags(fs *flag.FlagSet) refreshFlags {
 	}
 }
 
-// run syncs when due and says what happened, for Report.Sync; nil when
-// --sync is off. A failure is reported, not fatal: the check that follows
-// answers from the installed database and its freshness decides the exit.
-// The sync is part of the check's metrics line, not a line of its own.
-func (f refreshFlags) run(db *fastvuln.DB, maxAge time.Duration, _ string, stderr io.Writer) *fastvuln.SyncReport {
-	rep, _ := f.sync(context.Background(), db, maxAge, stderr)
-	return rep
-}
-
 // sync is run under ctx: it records a refresh span into the context's
 // recorder, and returns the error too, for the line's error code.
 func (f refreshFlags) sync(ctx context.Context, db *fastvuln.DB, maxAge time.Duration, stderr io.Writer) (*fastvuln.SyncReport, error) {

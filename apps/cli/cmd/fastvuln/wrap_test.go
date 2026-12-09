@@ -64,7 +64,7 @@ func TestWrapNpmRefusesAndRestores(t *testing.T) {
 		t.Fatalf("plan %+v, %v: want a resolution", plan, err)
 	}
 	var stderr bytes.Buffer
-	if code := checkInstall("npm", plan, &stderr); code != fastvuln.ExitFindings {
+	if code := checkInstall(&cmdLog{}, plan, &stderr); code != fastvuln.ExitFindings {
 		t.Fatalf("exit %d, stderr %s", code, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "fastvuln blocked the install") || !strings.Contains(stderr.String(), "lodash@4.17.20") {
@@ -98,7 +98,7 @@ func TestWrapNpmLockfileFastPath(t *testing.T) {
 			t.Fatalf("%v: plan %+v, %v: want the lockfile", args, plan, err)
 		}
 		var stderr bytes.Buffer
-		if code := checkInstall("npm", plan, &stderr); code != 0 {
+		if code := checkInstall(&cmdLog{}, plan, &stderr); code != 0 {
 			t.Fatalf("%v: exit %d, stderr %s", args, code, stderr.String())
 		}
 	}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -8,8 +9,8 @@ import (
 	"io/fs"
 	"net"
 	"os"
-	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,106 +28,108 @@ import (
 // initialisation, before main.
 var processStart = time.Now()
 
-// writeWait bounds how long a slow disk may hold the exit for the metrics
-// line. The answer is already out; past this the line is dropped. A write
-// takes about 35 us on a local disk, so 10 ms is some 300 times that: it
-// drops a line only when the disk is truly stuck (a hung network home, a
-// spun-down drive), and never holds an install for longer than a blink.
+// writeWait bounds how long the CLI waits for metrics after choosing its
+// verdict. A syscall already in progress cannot be canceled.
 const writeWait = 10 * time.Millisecond
 
-// processTrace is this process's trace identity, adopting $TRACEPARENT.
+const childTraceEnv = "FASTVULN_TRACEPARENT"
+
+// Generic trace context is not from fastvuln. A fastvuln parent may pass
+// its trace only to another fastvuln process, never to an external tool.
 var processTrace = sync.OnceValue(func() events.Trace {
-	return events.NewTrace(os.Getenv("TRACEPARENT"))
+	return events.NewTrace(os.Getenv(childTraceEnv))
 })
 
 func eventsOff() bool { return os.Getenv("FASTVULN_NO_EVENTS") == "1" }
 
-// exportTrace makes this process the parent of every process it starts
-// (the real tool behind a wrapper, a hook's check --serve, …): they inherit
-// TRACEPARENT and their lines join this one's trace.
-func exportTrace() {
-	if !eventsOff() {
-		_ = os.Setenv("TRACEPARENT", processTrace().Traceparent())
+func packageManagerEnv() []string {
+	env := os.Environ()
+	out := env[:0]
+	for _, e := range env {
+		key, _, _ := strings.Cut(e, "=")
+		if !strings.EqualFold(key, childTraceEnv) && !strings.EqualFold(key, "TRACEPARENT") {
+			out = append(out, e)
+		}
 	}
+	return out
 }
 
 // logDir is the metrics log's directory, as DB.LogDir would say: the
 // user's state directory, whatever the cache; "" when there is none.
 func logDir() string {
+	if eventsOff() {
+		return ""
+	}
 	d, _ := events.Dir()
 	return d
 }
 
-func resolveRoot(cacheDir string) (string, error) {
-	if cacheDir != "" {
-		return cacheDir, nil
+func logTrigger(trigger string) string {
+	switch trigger {
+	case "cli", "ci", "timer", "install:bun", "install:pnpm", "install:poetry", "install:npm", "install:pip", "install:uv":
+		return trigger
+	default:
+		return "other"
 	}
-	return localdb.DefaultRoot()
 }
 
-// cmdLog is the metrics line of one command: started with the command,
-// filled as it goes, written once by finish after the answer is out.
+// cmdLog is a command's metrics, written once after the answer is out.
 type cmdLog struct {
 	ev     events.Event
 	rec    *events.Recorder // nil when the log is off
 	t0     time.Time
-	dir    string        // the log directory; "" writes nothing (help, a flag error)
-	busy   time.Duration // when set, DurationUs (check --serve: time not spent waiting)
-	paths  []string      // replaced in error text, with home: the cache root, a scanned dir
+	busy   time.Duration // for check --serve, time spent answering
 	stderr io.Writer
+	done   bool
 }
 
-func startCommand(kind string, stderr io.Writer) *cmdLog {
+func startCommand(kind, trigger string, stderr io.Writer) *cmdLog {
 	l := &cmdLog{t0: time.Now(), stderr: stderr}
-	l.ev = events.Event{Kind: kind, At: l.t0.UTC()}
+	if trigger == "" {
+		trigger = "cli"
+	}
+	l.ev = events.Event{Kind: kind, At: l.t0.UTC(), Trigger: trigger}
 	if !eventsOff() {
 		l.rec = events.NewRecorder(l.t0)
 	}
 	return l
 }
 
-// located says where the log goes, once the flags are parsed.
-func (l *cmdLog) located(cacheDir, trigger string) {
-	l.ev.Trigger = trigger
-	l.dir = logDir()
-	if root, err := resolveRoot(cacheDir); err == nil {
-		l.paths = append(l.paths, root)
-	}
-}
-
-// fail records a command that ended without an answer; the exit is
-// ExitNoAnswer, returned. A usage error keeps no text: it may quote input.
+// fail records only the class of a failure, not its text.
 func (l *cmdLog) fail(err error) int {
-	exit := fastvuln.ExitNoAnswer
-	l.ev.Exit = &exit
 	l.ev.ErrorCode = errorCode(err)
-	if l.ev.ErrorCode != events.ErrUsage {
-		l.ev.Error = redact(err.Error(), l.paths...)
-	}
-	return exit
+	return fastvuln.ExitNoAnswer
 }
 
-// usage is fail for bad arguments or input.
 func (l *cmdLog) usage() int { return l.fail(errUsage) }
 
 var errUsage = errors.New("usage")
 
-// answered records the report of a check or scan.
 func (l *cmdLog) answered(rep *fastvuln.Report, syncErr error) {
-	ev := checkEvent(l.ev.Trigger, l.t0, rep)
-	ev.Spans = nil
-	if syncErr != nil {
-		ev.ErrorCode = errorCode(syncErr)
-		ev.Error = redact(syncErr.Error(), l.paths...)
-	}
-	l.ev = ev
-}
-
-// finish writes the line, if the command got far enough to know where.
-func (l *cmdLog) finish() {
-	if l.rec == nil || l.dir == "" {
+	if l.rec == nil {
 		return
 	}
+	l.ev = checkEvent(l.ev.Trigger, l.t0, rep)
+	if syncErr != nil {
+		l.ev.ErrorCode = errorCode(syncErr)
+	}
+}
+
+// finish is deferred directly so a panic can be recorded best effort and
+// then re-raised unchanged. An exec handoff calls it before replacing us.
+func (l *cmdLog) finish(code *int) {
+	if p := recover(); p != nil {
+		defer func() { panic(p) }()
+		l.ev.ErrorCode = events.ErrOther
+		exit := fastvuln.ExitNoAnswer // the Go runtime exits 2 after an unrecovered panic
+		code = &exit
+	}
+	if l.rec == nil || l.done {
+		return
+	}
+	l.done = true
+	exit := *code
+	l.ev.Exit = &exit
 	l.ev.DurationUs = time.Since(l.t0).Microseconds()
 	if l.busy > 0 {
 		l.ev.DurationUs = l.busy.Microseconds()
@@ -137,81 +140,65 @@ func (l *cmdLog) finish() {
 			l.ev.SyncUs = s.DurUs // microseconds, where the report has milliseconds
 		}
 	}
-	emit(l.dir, &l.ev, l.stderr)
+	emit("", &l.ev, l.stderr)
 }
 
-// record writes ev to the database's metrics log, with the process's
-// numbers. A failure is reported, never fatal: logging must not change a
-// verdict.
-func record(db *fastvuln.DB, ev events.Event, stderr io.Writer) {
-	emit(db.LogDir(), &ev, stderr)
-}
-
-// recordFailure records a command that failed before it had a database to
-// open; cacheDir ("" for the default) is left out of the error text.
-func recordFailure(kind, trigger, cacheDir string, err error, stderr io.Writer) {
-	if eventsOff() {
-		return
-	}
-	l := &cmdLog{t0: processStart, stderr: stderr, ev: events.Event{Kind: kind, At: processStart.UTC()}}
-	l.located(cacheDir, trigger)
-	l.fail(err)
-	if l.dir != "" {
-		l.ev.DurationUs = time.Since(processStart).Microseconds()
-		emit(l.dir, &l.ev, stderr)
-	}
-}
-
-// recordCheckFailure is recordFailure for a check.
-func recordCheckFailure(trigger string, err error, stderr io.Writer) {
-	recordFailure(events.KindCheck, trigger, "", err, stderr)
-}
-
-// emit adds the process's identity and numbers to ev and writes it, in a
-// goroutine waited for at most writeWait: one open, one write, one close,
-// no fsync.
+// emit waits for encoding, file activity and CLI timings within one
+// deadline. It never emits a diagnostic for a metrics failure.
 func emit(dir string, ev *events.Event, stderr io.Writer) {
 	if eventsOff() {
 		return
 	}
-	t := processTrace()
-	ev.TraceID, ev.SpanID, ev.ParentSpanID = t.TraceID, t.SpanID, t.ParentSpanID
-	ev.FastvulnVersion, ev.OS, ev.Arch = currentVersion(), runtime.GOOS, runtime.GOARCH
-	setRusage(ev)
-	ev.ProcessUs = time.Since(processStart).Microseconds()
-	line, err := events.Marshal(ev)
-	if err == nil {
-		done := make(chan error, 1)
-		go func() { done <- events.WriteLine(dir, ev.At, line) }()
-		select {
-		case err = <-done:
-		case <-time.After(writeWait):
-			err = fmt.Errorf("not written within %s", writeWait)
+	defer func() { _ = recover() }() // an in-process timings writer may panic
+	ctx, cancel := context.WithTimeout(context.Background(), writeWait)
+	defer cancel()
+	done := make(chan []byte, 1)
+	timings := os.Getenv("FASTVULN_TIMINGS") == "1"
+	go func(ev events.Event) {
+		defer close(done)
+		defer func() { _ = recover() }() // telemetry must not change the command's exit
+		t := processTrace()
+		ev.TraceID, ev.SpanID, ev.ParentSpanID = t.TraceID, t.SpanID, t.ParentSpanID
+		ev.Trigger = logTrigger(ev.Trigger)
+		ev.FastvulnVersion, ev.OS, ev.Arch = currentVersion(), runtime.GOOS, runtime.GOARCH
+		setRusage(&ev)
+		ev.ProcessUs = time.Since(processStart).Microseconds()
+		if dir == "" {
+			dir = logDir()
 		}
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "fastvuln: metrics log: %v\n", err)
-	}
-	if os.Getenv("FASTVULN_TIMINGS") == "1" {
-		writeTree(stderr, *ev)
+		line, err := events.Marshal(&ev)
+		if err == nil && dir != "" && ctx.Err() == nil {
+			_ = events.WriteCurrentLine(ctx, dir, line)
+		}
+		if !timings || ctx.Err() != nil {
+			return
+		}
+		var tree bytes.Buffer
+		writeTree(&tree, ev)
+		if ctx.Err() != nil {
+			return
+		}
+		if f, ok := stderr.(*os.File); ok {
+			writeTimings(f, tree.Bytes())
+			return
+		}
+		// In-process callers own their writer. The worker must not touch it
+		// after a timeout returns control to the caller.
+		done <- tree.Bytes()
+	}(*ev)
+	select {
+	case tree := <-done:
+		if len(tree) > 0 && ctx.Err() == nil {
+			_, _ = stderr.Write(tree)
+		}
+	case <-ctx.Done():
 	}
 }
 
-// exported is ev fit to leave the machine's log (stats --events, trace
-// --json, status --json): the error code stays, the free text does not.
-func exported(ev events.Event) events.Event {
-	ev.Error = ""
-	return ev
-}
-
-// redact replaces paths, then the home directory, in an error's text.
-func redact(s string, paths ...string) string {
-	for _, p := range paths {
-		if p = filepath.Clean(p); len(p) > 1 {
-			s = strings.ReplaceAll(s, p, "<dir>")
-		}
-	}
-	return events.ErrorText(s)
+// terminalText makes strings decoded from a local log safe to print.
+func terminalText(s string) string {
+	quoted := strconv.QuoteToGraphic(s)
+	return quoted[1 : len(quoted)-1]
 }
 
 // errorCode puts err in one of the log's categories, from the errors the
@@ -242,10 +229,14 @@ func errorCode(err error) events.ErrorCode {
 	case errors.As(err, &dns):
 		return events.ErrDNS
 	case errors.As(err, &status):
-		if status.Code >= 500 {
+		switch status.Code / 100 {
+		case 4:
+			return events.ErrHTTP4xx
+		case 5:
 			return events.ErrHTTP5xx
+		default:
+			return events.ErrOther
 		}
-		return events.ErrHTTP4xx
 	case errors.Is(err, oci.ErrUnauthorized):
 		return events.ErrHTTP4xx
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
@@ -267,20 +258,20 @@ func writeTree(w io.Writer, ev events.Event) {
 		exit = fmt.Sprint(*ev.Exit)
 	}
 	fmt.Fprintf(w, "%s %s by %s, exit %s: command %.3f ms, process %.3f ms",
-		ev.Kind, ev.At.Local().Format("2006-01-02 15:04:05.000"), ev.Trigger, exit, ms(ev.DurationUs), ms(ev.ProcessUs))
+		terminalText(ev.Kind), ev.At.Local().Format("2006-01-02 15:04:05.000"), terminalText(ev.Trigger), exit, ms(ev.DurationUs), ms(ev.ProcessUs))
 	if ev.CPUUserUs+ev.CPUSysUs > 0 {
 		fmt.Fprintf(w, ", cpu user %.3f ms sys %.3f ms, max rss %d KB", ms(ev.CPUUserUs), ms(ev.CPUSysUs), ev.MaxRSSKB)
 	}
 	fmt.Fprintln(w)
 	if ev.ErrorCode != "" {
-		fmt.Fprintf(w, "  error %s\n", ev.ErrorCode)
+		fmt.Fprintf(w, "  error %s\n", terminalText(string(ev.ErrorCode)))
 	}
 	if ev.DroppedSpans > 0 {
 		fmt.Fprintf(w, "  %d phases not recorded (past the cap)\n", ev.DroppedSpans)
 	}
-	fmt.Fprintf(w, "  trace %s span %s", ev.TraceID, ev.SpanID)
+	fmt.Fprintf(w, "  trace %s span %s", terminalText(ev.TraceID), terminalText(ev.SpanID))
 	if ev.ParentSpanID != "" {
-		fmt.Fprintf(w, " parent %s", ev.ParentSpanID)
+		fmt.Fprintf(w, " parent %s", terminalText(ev.ParentSpanID))
 	}
 	fmt.Fprintln(w)
 	if len(ev.Spans) == 0 {
@@ -288,18 +279,20 @@ func writeTree(w io.Writer, ev events.Event) {
 	}
 	depth := make([]int, len(ev.Spans))
 	width := 0
+	names := make([]string, len(ev.Spans))
 	for i, s := range ev.Spans {
 		if p := s.Parent; p >= 0 && p < i {
 			depth[i] = depth[p] + 1
 		}
-		width = max(width, 2*depth[i]+len(s.Name))
+		names[i] = terminalText(string(s.Name))
+		width = max(width, 2*depth[i]+len(names[i]))
 	}
 	fmt.Fprintf(w, "  %-*s  %9s  %9s\n", width, "phase", "start ms", "ms")
 	for i, s := range ev.Spans {
-		name := strings.Repeat("  ", depth[i]) + string(s.Name)
+		name := strings.Repeat("  ", depth[i]) + names[i]
 		fmt.Fprintf(w, "  %-*s  %9.3f  %9.3f", width, name, ms(s.StartUs), ms(s.DurUs))
 		for _, a := range s.Attrs() {
-			fmt.Fprintf(w, "  %s", a)
+			fmt.Fprintf(w, "  %s", terminalText(a.String()))
 		}
 		fmt.Fprintln(w)
 	}
