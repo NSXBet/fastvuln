@@ -27,10 +27,18 @@ Every hook checks the packages about to be installed before they are installed i
 |---|---|
 | Reported malicious package (OpenSSF `MAL-*`) | install refused, always |
 | Vulnerability at or above `FASTVULN_FATAL_SEVERITY` (default `high`) | install refused |
-| Any other vulnerability | printed; the install goes on |
+| Vulnerability below it (`low` or `medium` by default), or one whose advisory has no severity | printed as a warning; the install goes on |
 | No database, or one without the ecosystem | install refused: run `fastvuln sync` |
 | Database older than its max age (2 hours), after the sync in front of the check | install refused; `FASTVULN_ALLOW_STALE=1` turns it into a warning |
 | `fastvuln` missing, failing or too slow | install refused: the hooks fail closed |
+
+You choose where the line is. The default refuses `high` and `critical` because most dependency trees carry a low or medium advisory somewhere, and a hook that refuses every install gets removed. To refuse more, set the threshold where your shell and CI start:
+
+```sh
+export FASTVULN_FATAL_SEVERITY=low   # or medium, high, critical, none
+```
+
+`low` refuses every vulnerability that has a severity; `none` refuses only malware. An advisory without a severity score is printed at every setting. The [CI gate](ci.md) is stricter than any of these: `fastvuln scan` exits 1 on any vulnerability, whatever its severity.
 
 Git, URL, `file:` and directory dependencies have no registry version to look up, so they are not checked. An unknown verdict (a version fastvuln cannot parse) passes; the [CI gate](ci.md) with `--strict` catches it.
 
@@ -87,7 +95,23 @@ It is built to cost almost nothing:
 - When the install comes from a current lockfile (`npm ci`, `npm install` with a lockfile newer than `package.json`, `uv sync` and `uv run` with a current `uv.lock`, or `--frozen`/`--locked`), the lockfile is checked in process: about 3 ms on top of the tool.
 - Otherwise the tool resolves first without installing (`npm install --package-lock-only --ignore-scripts`, `uv lock` or `uv add --no-sync`, `pip install --dry-run --report`, `uv pip install --dry-run`), then the real command runs. Files the resolution rewrote (`package.json`, the lockfile, `pyproject.toml`) are put back when the install is refused.
 
-`npm exec`/`npx`, `uv tool install`/`uvx` and `pip download` are passed through unchecked.
+### What a wrapper checks, and what it lets through
+
+A wrapper knows a fixed list of commands that install. It does not guess: any other command goes to the real tool unchanged, with your arguments and your configuration. The real tool also does the resolving, so your registry, `.npmrc`, index URLs and proxies apply to the check exactly as they apply to the install.
+
+| Tool | Checked | Not checked |
+|---|---|---|
+| npm | `install` and its aliases (`i`, `add`, ...), `ci`, `update`, `install-test`, `install-ci-test`, with or without `-g` | `npx` and `npm exec`, `npm init` and `npm create`, `npm audit fix`, `npm dedupe`, `npm link`, `npm rebuild` |
+| pip | `pip install` | `pip download`, `pip wheel`, and `python -m pip`, which never starts the wrapper |
+| uv | `uv sync`, `uv run`, `uv add`, `uv pip install`, `uv pip sync` | `uvx` and `uv tool`, `uv run --with`, `uv run` on a script with inline dependencies, `uv build` |
+
+::: warning Gap
+The list is an allowlist, so a command that installs and is not on it is not checked. Yarn has no hook at all. A tool started by its full path, or through another launcher (`python -m pip`, `corepack`), does not go through a wrapper or a shim. Treat the wrappers as a guard for the everyday commands, and keep the [CI gate](ci.md) on the lockfile as the check that cannot be skipped.
+:::
+
+::: warning Gap
+For Python, finding out what would be installed can run package code. `pip install --dry-run`, `uv lock` and `uv pip install --dry-run` build a source distribution to read its metadata when the package has no wheel, and that runs its `setup.py` before fastvuln has an answer (checked with pip 26.2 and uv 0.13). Packages that ship wheels are not affected, and npm resolves without running scripts.
+:::
 
 ## Settings
 
