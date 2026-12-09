@@ -63,12 +63,12 @@ func syncCommand(args []string, stdout, stderr io.Writer) (code int) {
 			return 1
 		}
 		fmt.Fprintf(stderr, "%s: every file matches its manifest\n", db.Dir())
-		l.ev.Outcome = string(fastvuln.SyncVerified)
 		return 0
 	}
 
 	var res *fastvuln.SyncResult
 	if len(sources) > 0 { // only osv today
+		l.ev.SyncAttempt = true
 		res, err = db.SyncFromOSV(ctx, fastvuln.OSVOptions{Ecosystems: strings.Split(*ecosystems, ","), BaseURL: *baseURL, ReplaceSource: *replaceSource})
 	} else {
 		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force, Revalidate: *revalidate, ReplaceSource: *replaceSource}
@@ -77,6 +77,7 @@ func syncCommand(args []string, stdout, stderr io.Writer) (code int) {
 			fmt.Fprintf(stderr, "sync: %v\n", err)
 			return 1
 		}
+		l.ev.SyncAttempt = true
 		res, err = db.Sync(ctx, opts)
 	}
 	l.ev = syncEvent(*trigger, l.t0, res, err)

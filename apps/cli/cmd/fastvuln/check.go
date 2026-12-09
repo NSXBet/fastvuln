@@ -109,7 +109,7 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 		return l.fail(err)
 	}
 	ctx := events.WithRecorder(context.Background(), rec)
-	synced, syncErr := rf.sync(ctx, db, *maxAge, stderr)
+	synced, syncErr := rf.sync(ctx, l, db, *maxAge, stderr)
 	rep, err := db.Check(ctx, queries, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)

@@ -111,7 +111,7 @@ func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
 			return refuse(l.fail(err))
 		}
 	}
-	rep, syncErr, err := installCheck(events.WithRecorder(ctx, l.rec), queries, stderr)
+	rep, syncErr, err := installCheck(events.WithRecorder(ctx, l.rec), l, queries, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 		return refuse(l.fail(err))
@@ -127,7 +127,7 @@ func checkInstall(l *cmdLog, plan *installPlan, stderr io.Writer) int {
 // installCheck is check --sync for an install: the hooks' environment
 // (FASTVULN_SYNC=0, FASTVULN_SYNC_TIMEOUT, FASTVULN_MAX_AGE,
 // FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO).
-func installCheck(ctx context.Context, queries []fastvuln.Query, stderr io.Writer) (*fastvuln.Report, error, error) {
+func installCheck(ctx context.Context, l *cmdLog, queries []fastvuln.Query, stderr io.Writer) (*fastvuln.Report, error, error) {
 	maxAge, err := envDuration("FASTVULN_MAX_AGE", fastvuln.DefaultMaxAge)
 	if err != nil {
 		return nil, nil, err
@@ -142,7 +142,7 @@ func installCheck(ctx context.Context, queries []fastvuln.Query, stderr io.Write
 	}
 	on, after, ref := !off(os.Getenv("FASTVULN_SYNC")), fastvuln.DefaultPollAfter, os.Getenv("FASTVULN_OCI_REPO")
 	rf := refreshFlags{on: &on, timeout: &timeout, pollAfter: &after, oci: ociFlags{ref: &ref}}
-	synced, syncErr := rf.sync(ctx, db, maxAge, stderr)
+	synced, syncErr := rf.sync(ctx, l, db, maxAge, stderr)
 	rep, err := db.Check(ctx, queries, fastvuln.CheckOptions{MaxAge: maxAge})
 	if err != nil {
 		return nil, nil, err

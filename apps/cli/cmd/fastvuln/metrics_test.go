@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
-	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 )
 
@@ -62,7 +61,9 @@ func TestSyncReportsWhatItDownloaded(t *testing.T) {
 			if ev.Bytes != tc.res.Bytes || ev.Files != tc.res.Files || ev.Reused != tc.res.Reused {
 				t.Errorf("event %+v does not carry %+v", ev, tc.res)
 			}
-			sum := summarize([]events.Event{ev}, time.Hour)
+			acc := newStatsAccumulator()
+			acc.add(ev)
+			sum := acc.summary(time.Hour, 0)
 			if got := sum.Syncs[0]; got.Bytes != tc.res.Bytes || got.Files != tc.res.Files || got.Reused != tc.res.Reused {
 				t.Errorf("summary %+v does not carry %+v", got, tc.res)
 			}

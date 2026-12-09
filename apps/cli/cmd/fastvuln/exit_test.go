@@ -258,9 +258,9 @@ func TestOneLinePerProcess(t *testing.T) {
 				t.Fatalf("line exit %v, want %d", ev.Exit, c.want.exit)
 			}
 			if log := os.Getenv("FAKE_LOG"); c.want.code == 0 && c.script {
-				// Neither inherited context nor this process's trace reaches npm.
+				// The caller's generic context is left alone, not replaced by ours.
 				data, err := os.ReadFile(log)
-				if err != nil || !strings.HasSuffix(string(data), "TRACEPARENT= FASTVULN_TRACEPARENT=\n") {
+				if err != nil || !strings.HasSuffix(string(data), "TRACEPARENT="+testParentTrace+" FASTVULN_TRACEPARENT=\n") {
 					t.Fatalf("the tool saw %q: %v", data, err)
 				}
 			}

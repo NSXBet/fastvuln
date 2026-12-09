@@ -83,7 +83,7 @@ func scan(args []string, stdout, stderr io.Writer) (code int) {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
 		return l.fail(err)
 	}
-	synced, syncErr := rf.sync(ctx, db, *maxAge, stderr)
+	synced, syncErr := rf.sync(ctx, l, db, *maxAge, stderr)
 	rep, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)

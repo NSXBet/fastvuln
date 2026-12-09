@@ -23,7 +23,7 @@ import (
 // caller decides from the reports.
 func serve(l *cmdLog, db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, stdin io.Reader, stdout, stderr io.Writer) int {
 	start := time.Now()
-	synced, syncErr := rf.sync(events.WithRecorder(context.Background(), l.rec), db, opts.MaxAge, stderr)
+	synced, syncErr := rf.sync(events.WithRecorder(context.Background(), l.rec), l, db, opts.MaxAge, stderr)
 	c, err := db.NewChecker(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)

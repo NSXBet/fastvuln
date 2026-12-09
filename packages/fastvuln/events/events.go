@@ -69,6 +69,10 @@ type Event struct {
 	OS              string `json:"os,omitempty"`
 	Arch            string `json:"arch,omitempty"`
 
+	// SyncAttempt distinguishes SDK sync work (including skipped attempts)
+	// from invocations that only parse flags, help, or verify local files.
+	SyncAttempt bool `json:"sync_attempt,omitempty"`
+
 	// Outcome is a sync's (or a check's inline sync's); empty when it
 	// failed. ErrorCode says why a sync failed, or why a command
 	// failed before it had an answer (then a check has no Database).
@@ -330,10 +334,16 @@ func (d logDirectory) pruneDaily(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	// Creating the marker gives it today's mtime, but not a claim. The
-	// content distinguishes an empty (unclaimed) marker from a claim.
+	// A newly created marker already has today's mtime. It remains
+	// empty until the first prune completes.
 	if st.Size() != 0 && !st.ModTime().Before(day) {
 		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := d.prune(ctx, now, Retention(), MaxLogBytes); err != nil {
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -343,7 +353,7 @@ func (d logDirectory) pruneDaily(ctx context.Context, now time.Time) error {
 	} else if n != 1 {
 		return io.ErrShortWrite
 	}
-	return d.prune(ctx, now, Retention(), MaxLogBytes)
+	return nil
 }
 
 // Prune deletes old daily files, then the oldest ones while their total
@@ -372,6 +382,7 @@ func (d logDirectory) prune(ctx context.Context, now time.Time, keep time.Durati
 		old  bool
 	}
 	var all []file
+	var errs []error
 	var total uint64
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
@@ -379,7 +390,10 @@ func (d logDirectory) prune(ctx context.Context, now time.Time, keep time.Durati
 		}
 		st, err := d.fileState(name)
 		if err != nil {
-			continue // not a private regular file, or pruned meanwhile
+			if !errors.Is(err, errUnsafeEntry) && !errors.Is(err, os.ErrNotExist) {
+				errs = append(errs, err)
+			}
+			continue
 		}
 		total += uint64(st.size)
 		day, _ := fileDate(name)
@@ -387,7 +401,6 @@ func (d logDirectory) prune(ctx context.Context, now time.Time, keep time.Durati
 			all = append(all, file{name, st.size, day.Add(dayLength).Before(now.Add(-max(0, keep)))})
 		}
 	}
-	var errs []error
 	for _, f := range all {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -425,30 +438,40 @@ func (d logDirectory) files(since time.Time) ([]string, error) {
 // Read returns the events in dir at or after since, oldest file first.
 // Lines it cannot parse are counted in bad and skipped.
 func Read(dir string, since time.Time) (evs []Event, bad int, err error) {
-	d, err := openLogDirectory(dir, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, 0, nil
-	}
+	bad, err = Visit(dir, since, func(ev Event) { evs = append(evs, ev) })
 	if err != nil {
 		return nil, 0, err
+	}
+	return evs, bad, nil
+}
+
+// Visit calls each for one matching event at a time, oldest file first.
+// Lines it cannot parse are counted in bad and skipped.
+func Visit(dir string, since time.Time, each func(Event)) (bad int, err error) {
+	d, err := openLogDirectory(dir, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
 	}
 	defer d.Close() //nolint:errcheck // read only
 	names, err := d.files(since)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	for _, name := range names {
 		n, err := d.readFile(name, func(ev Event) {
 			if !ev.At.Before(since) {
-				evs = append(evs, ev)
+				each(ev)
 			}
 		})
 		bad += n
 		if err != nil {
-			return nil, 0, fmt.Errorf("events: %s: %w", name, err)
+			return bad, fmt.Errorf("events: %s: %w", name, err)
 		}
 	}
-	return evs, bad, nil
+	return bad, nil
 }
 
 // Last returns the last n matching events, oldest first. It scans the

@@ -44,10 +44,13 @@ func eventsOff() bool { return os.Getenv("FASTVULN_NO_EVENTS") == "1" }
 
 func packageManagerEnv() []string {
 	env := os.Environ()
+	if eventsOff() {
+		return env
+	}
 	out := env[:0]
 	for _, e := range env {
 		key, _, _ := strings.Cut(e, "=")
-		if !strings.EqualFold(key, childTraceEnv) && !strings.EqualFold(key, "TRACEPARENT") {
+		if !strings.EqualFold(key, childTraceEnv) {
 			out = append(out, e)
 		}
 	}
@@ -109,7 +112,9 @@ func (l *cmdLog) answered(rep *fastvuln.Report, syncErr error) {
 	if l.rec == nil {
 		return
 	}
+	attempted, outcome := l.ev.SyncAttempt, l.ev.Outcome
 	l.ev = checkEvent(l.ev.Trigger, l.t0, rep)
+	l.ev.SyncAttempt, l.ev.Outcome = attempted, outcome
 	if syncErr != nil {
 		l.ev.ErrorCode = errorCode(syncErr)
 	}
@@ -136,7 +141,7 @@ func (l *cmdLog) finish(code *int) {
 	}
 	l.ev.Spans, l.ev.DroppedSpans = l.rec.Spans(), l.rec.Dropped()
 	for _, s := range l.ev.Spans {
-		if s.Name == events.SpanRefresh && l.ev.Database != "" {
+		if s.Name == events.SpanRefresh {
 			l.ev.SyncUs = s.DurUs // microseconds, where the report has milliseconds
 		}
 	}

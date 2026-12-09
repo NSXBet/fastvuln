@@ -38,7 +38,7 @@ func addRefreshFlags(fs *flag.FlagSet) refreshFlags {
 
 // sync is run under ctx: it records a refresh span into the context's
 // recorder, and returns the error too, for the line's error code.
-func (f refreshFlags) sync(ctx context.Context, db *fastvuln.DB, maxAge time.Duration, stderr io.Writer) (*fastvuln.SyncReport, error) {
+func (f refreshFlags) sync(ctx context.Context, l *cmdLog, db *fastvuln.DB, maxAge time.Duration, stderr io.Writer) (*fastvuln.SyncReport, error) {
 	if !*f.on {
 		return nil, nil
 	}
@@ -53,7 +53,14 @@ func (f refreshFlags) sync(ctx context.Context, db *fastvuln.DB, maxAge time.Dur
 	var res *fastvuln.SyncResult
 	if err == nil {
 		opts.Store = store
+		l.ev.SyncAttempt = true
 		res, err = db.Refresh(ctx, opts)
+		if res != nil {
+			l.ev.Outcome = string(res.Outcome)
+		}
+		if err != nil {
+			l.ev.ErrorCode = errorCode(err)
+		}
 	}
 	rep := &fastvuln.SyncReport{DurationMs: time.Since(start).Milliseconds()}
 	if err != nil {

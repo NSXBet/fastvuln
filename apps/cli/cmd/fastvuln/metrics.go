@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"slices"
-	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -32,7 +30,7 @@ func addTriggerFlag(fs *flag.FlagSet) *string {
 }
 
 func syncEvent(trigger string, start time.Time, res *fastvuln.SyncResult, err error) events.Event {
-	ev := events.Event{Kind: events.KindSync, At: start.UTC(), Trigger: trigger, DurationUs: time.Since(start).Microseconds()}
+	ev := events.Event{Kind: events.KindSync, SyncAttempt: true, At: start.UTC(), Trigger: trigger, DurationUs: time.Since(start).Microseconds()}
 	if err != nil {
 		ev.ErrorCode = errorCode(err)
 		return ev
@@ -50,7 +48,6 @@ func checkEvent(trigger string, start time.Time, rep *fastvuln.Report) events.Ev
 	}
 	if rep.Sync != nil {
 		ev.SyncUs = rep.Sync.DurationMs * 1000
-		ev.Outcome = string(rep.Sync.Outcome)
 		if rep.Sync.Error != "" {
 			ev.ErrorCode = events.ErrOther // refined by a caller that has the error
 		}
@@ -161,7 +158,12 @@ func stats(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "stats: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
-	evs, bad, err := events.Read(logDir(), time.Now().Add(-*since))
+	acc := newStatsAccumulator()
+	visit := acc.add
+	if *raw {
+		visit = func(ev events.Event) { writeMetricsJSON(stdout, ev, false) }
+	}
+	bad, err := events.Visit(logDir(), time.Now().Add(-*since), visit)
 	if err != nil {
 		fmt.Fprintf(stderr, "stats: %v\n", err)
 		return fastvuln.ExitNoAnswer
@@ -170,13 +172,9 @@ func stats(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "stats: skipped %d lines of another format version, or torn\n", bad)
 	}
 	if *raw {
-		for _, ev := range evs {
-			writeMetricsJSON(stdout, ev, false)
-		}
 		return fastvuln.ExitClean
 	}
-	sum := summarize(evs, *since)
-	sum.SkippedLines = bad
+	sum := acc.summary(*since, bad)
 	if *jsonOut {
 		writeMetricsJSON(stdout, sum, true)
 		return fastvuln.ExitClean
@@ -245,7 +243,7 @@ type CheckStats struct {
 	SyncedInline int            `json:"synced_inline"`  // checks whose sync reached the network
 	SyncUs       Percentiles    `json:"sync_us"`        // of those
 	SyncFailed   int            `json:"sync_failed"`    // checks whose sync failed
-	Exit         map[int]int    `json:"exit"`           // 0 clean, 1 findings, 2 no answer
+	Exit         map[int]int    `json:"exit"`           // 0 clean, 1 findings, 2 no answer, 256 outside the byte range
 	Findings     int            `json:"findings"`       // vulnerable results
 	Malware      int            `json:"malware"`
 	Severities   map[string]int `json:"severities,omitempty"`
@@ -257,97 +255,6 @@ type Percentiles struct {
 	P50 int64 `json:"p50"`
 	P95 int64 `json:"p95"`
 	Max int64 `json:"max"`
-}
-
-func percentiles(xs []int64) Percentiles {
-	if len(xs) == 0 {
-		return Percentiles{}
-	}
-	slices.Sort(xs)
-	at := func(q float64) int64 { return xs[min(len(xs)-1, int(q*float64(len(xs))))] }
-	return Percentiles{P50: at(0.5), P95: at(0.95), Max: xs[len(xs)-1]}
-}
-
-func summarize(evs []events.Event, since time.Duration) Summary {
-	sum := Summary{FormatVersion: events.Version, SinceSeconds: int64(since / time.Second), Syncs: []SyncStats{}, Checks: []CheckStats{}}
-	syncs := map[string]*SyncStats{}
-	syncDur := map[string][]int64{}
-	checks := map[string]*CheckStats{}
-	type samples struct{ dur, sync, age []int64 }
-	cs := map[string]*samples{}
-	checkUs := map[string]int64{}
-	for _, ev := range evs {
-		if sy := syncOf(ev); sy != nil {
-			ev := *sy
-			s := syncs[ev.Trigger]
-			if s == nil {
-				s = &SyncStats{Trigger: ev.Trigger, Outcomes: map[string]int{}}
-				syncs[ev.Trigger] = s
-			}
-			s.Count++
-			outcome := ev.Outcome
-			if outcome == "" {
-				outcome = "failed"
-			}
-			s.Outcomes[outcome]++
-			s.Bytes += ev.Bytes
-			s.Files += ev.Files
-			s.Reused += ev.Reused
-			if outcome != string(fastvuln.SyncSkipped) {
-				syncDur[ev.Trigger] = append(syncDur[ev.Trigger], ev.DurationUs)
-			}
-		}
-		if ev.Kind == events.KindCheck {
-			c := checks[ev.Trigger]
-			if c == nil {
-				c = &CheckStats{Trigger: ev.Trigger, Exit: map[int]int{}}
-				checks[ev.Trigger] = c
-				cs[ev.Trigger] = &samples{}
-			}
-			smp := cs[ev.Trigger]
-			c.Count++
-			c.Queries += ev.Queries
-			smp.dur = append(smp.dur, ev.DurationUs)
-			checkUs[ev.Trigger] += ev.DurationUs - ev.SyncUs
-			if ev.ErrorCode != "" && ev.Database != "" && ev.SyncUs > 0 {
-				c.SyncFailed++
-			} else if ev.Outcome != "" && ev.Outcome != string(fastvuln.SyncSkipped) {
-				c.SyncedInline++
-				smp.sync = append(smp.sync, ev.SyncUs)
-			}
-			if ev.Exit != nil {
-				c.Exit[*ev.Exit]++
-			}
-			c.Findings += ev.Vulnerable
-			c.Malware += ev.Malware
-			for k, n := range ev.Severities {
-				if c.Severities == nil {
-					c.Severities = map[string]int{}
-				}
-				c.Severities[k] += n
-			}
-			if ev.AgeSeconds != nil {
-				smp.age = append(smp.age, *ev.AgeSeconds)
-			}
-
-		}
-	}
-	for t, s := range syncs {
-		s.Duration = percentiles(syncDur[t])
-		sum.Syncs = append(sum.Syncs, *s)
-	}
-	for t, c := range checks {
-		smp := cs[t]
-		c.Duration, c.SyncUs, c.DataAge = percentiles(smp.dur), percentiles(smp.sync), percentiles(smp.age)
-		if c.Queries > 0 {
-			c.PerPackageUs = float64(checkUs[t]) / float64(c.Queries)
-		}
-		sum.Checks = append(sum.Checks, *c)
-	}
-	sum.Process, sum.Phases = processStats(evs), phaseStats(evs)
-	sort.Slice(sum.Syncs, func(i, j int) bool { return sum.Syncs[i].Trigger < sum.Syncs[j].Trigger })
-	sort.Slice(sum.Checks, func(i, j int) bool { return sum.Checks[i].Trigger < sum.Checks[j].Trigger })
-	return sum
 }
 
 // byteSize prints a byte count in the unit that keeps it readable: a sync
@@ -364,7 +271,7 @@ func byteSize(n int64) string {
 
 func writeStats(w io.Writer, s Summary) {
 	fmt.Fprintf(w, "last %s\n", time.Duration(s.SinceSeconds)*time.Second)
-	if len(s.Syncs) == 0 && len(s.Checks) == 0 {
+	if len(s.Process) == 0 {
 		fmt.Fprintln(w, "no events")
 		return
 	}
@@ -394,97 +301,23 @@ func writeStats(w io.Writer, s Summary) {
 // nil for neither. One process writes one line, so a sync is counted once
 // whichever line holds it.
 func syncOf(ev events.Event) *events.Event {
-	switch {
-	case ev.Kind == events.KindSync:
+	if !ev.SyncAttempt {
+		return nil
+	}
+	switch ev.Kind {
+	case events.KindSync:
 		return &ev
-	case ev.Kind == events.KindCheck && ev.Database != "" && (ev.Outcome != "" || ev.SyncUs > 0):
-		return &events.Event{
-			V: ev.V, Kind: events.KindSync, At: ev.At, Trigger: ev.Trigger, DurationUs: ev.SyncUs,
-			Outcome: ev.Outcome, ErrorCode: ev.ErrorCode, TraceID: ev.TraceID, SpanID: ev.SpanID,
+	case events.KindCheck:
+		sync := &events.Event{
+			V: ev.V, Kind: events.KindSync, SyncAttempt: true, At: ev.At, Trigger: ev.Trigger, DurationUs: ev.SyncUs,
+			Outcome: ev.Outcome, TraceID: ev.TraceID, SpanID: ev.SpanID, ParentSpanID: ev.ParentSpanID,
 		}
+		if ev.Outcome == "" {
+			sync.ErrorCode = ev.ErrorCode
+		}
+		return sync
 	}
 	return nil
-}
-
-func processStats(evs []events.Event) []ProcessStats {
-	type samples struct{ wall, cmd, cpu, rss []int64 }
-	by := map[string]*ProcessStats{}
-	smp := map[string]*samples{}
-	var kinds []string
-	for _, ev := range evs {
-		p := by[ev.Kind]
-		if p == nil {
-			p = &ProcessStats{Kind: ev.Kind}
-			by[ev.Kind], smp[ev.Kind] = p, &samples{}
-			kinds = append(kinds, ev.Kind)
-		}
-		x := smp[ev.Kind]
-		p.Count++
-		if ev.ErrorCode != "" && (ev.Kind == events.KindSync || ev.Database == "") {
-			p.Failed++
-		}
-		x.wall = append(x.wall, ev.ProcessUs)
-		x.cmd = append(x.cmd, ev.DurationUs)
-		if ev.CPUUserUs+ev.CPUSysUs > 0 {
-			x.cpu = append(x.cpu, ev.CPUUserUs+ev.CPUSysUs)
-		}
-		if ev.MaxRSSKB > 0 {
-			x.rss = append(x.rss, ev.MaxRSSKB)
-		}
-	}
-	sort.Strings(kinds)
-	out := make([]ProcessStats, 0, len(kinds))
-	for _, k := range kinds {
-		p, x := by[k], smp[k]
-		p.Wall, p.Command, p.CPU, p.MaxRSSKB = percentiles(x.wall), percentiles(x.cmd), percentiles(x.cpu), percentiles(x.rss)
-		out = append(out, *p)
-	}
-	return out
-}
-
-// phaseStats groups spans by kind and name, in the order names first
-// appear, so the table reads as the tree of a typical command.
-func phaseStats(evs []events.Event) []PhaseStats {
-	type acc struct {
-		PhaseStats
-		durs  []int64
-		total int64
-	}
-	var order []*acc
-	by := map[[2]string]*acc{}
-	totals := map[string]int64{} // command time of the commands with phases
-	for _, ev := range evs {
-		if len(ev.Spans) == 0 {
-			continue
-		}
-		totals[ev.Kind] += ev.DurationUs
-		depth := make([]int, len(ev.Spans))
-		for i, sp := range ev.Spans {
-			if p := sp.Parent; p >= 0 && p < i {
-				depth[i] = depth[p] + 1
-			}
-			k := [2]string{ev.Kind, string(sp.Name)}
-			a := by[k]
-			if a == nil {
-				a = &acc{PhaseStats: PhaseStats{Kind: ev.Kind, Name: string(sp.Name), Depth: depth[i]}}
-				by[k] = a
-				order = append(order, a)
-			}
-			a.Count++
-			a.durs = append(a.durs, sp.DurUs)
-			a.total += sp.DurUs
-		}
-	}
-	sort.SliceStable(order, func(i, j int) bool { return order[i].Kind < order[j].Kind })
-	out := make([]PhaseStats, 0, len(order))
-	for _, a := range order {
-		a.Duration = percentiles(a.durs)
-		if t := totals[a.Kind]; t > 0 {
-			a.Share = float64(a.total) / float64(t)
-		}
-		out = append(out, a.PhaseStats)
-	}
-	return out
 }
 
 func writeProcess(w io.Writer, ps []ProcessStats) {

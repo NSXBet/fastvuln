@@ -32,6 +32,9 @@ func appendEvent(b []byte, ev *Event, at []byte) []byte {
 	b = appendStr(b, "fastvuln_version", ev.FastvulnVersion, true)
 	b = appendStr(b, "os", ev.OS, true)
 	b = appendStr(b, "arch", ev.Arch, true)
+	if ev.SyncAttempt {
+		b = append(b, `,"sync_attempt":true`...)
+	}
 	b = appendStr(b, "outcome", ev.Outcome, true)
 	b = appendStr(b, "error_code", string(ev.ErrorCode), true)
 	b = appendInt(b, "bytes", ev.Bytes, true)
