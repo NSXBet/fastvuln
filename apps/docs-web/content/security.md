@@ -36,7 +36,7 @@ With `--strict`, any unknown verdict and any skipped entry exits `2` (a finding 
 
 ## 3. Keep the database fresh, and keep `--max-age` tight
 
-`check` and `scan` read the database `fastvuln sync` last installed. Freshness is the age of `verified_at`, the last time the publisher confirmed the bundle is current, not when your machine downloaded it. (A database built locally with `sync --from-osv` stamps the time the build started.) The publisher renews `verified_at` on every run, every 10 minutes (later when GitHub's scheduler lags), and the default `--max-age` is 2 hours: room for a slow scheduler or a missed run, not for a publisher that stopped.
+`check` and `scan` read the database `fastvuln sync` last installed. Freshness is the age of `verified_at`, the last time the publisher confirmed the bundle is current, not when your machine downloaded it. (A database built locally with `sync --from osv` stamps the time the build started.) The publisher renews `verified_at` on every run, every 10 minutes (later when GitHub's scheduler lags), and the default `--max-age` is 2 hours: room for a slow scheduler or a missed run, not for a publisher that stopped.
 
 Nobody has to remember to sync. The [install hooks](install-hooks.md) sync in front of their check when the database is due, `check --sync` and `scan --sync` do the same in CI, and `fastvuln service install` keeps a machine current in the background. See [Keep the database fresh](freshness.md).
 
@@ -119,7 +119,3 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 - **No reachability.** A vulnerable version is reported whether or not your code calls the affected function.
 - **Severity comes from CVSS v3 or the advisory's own label.** A CVSS v4-only advisory without a label has severity `unknown`, which ranks below every `FASTVULN_FATAL_SEVERITY` threshold: the install hooks warn instead of refusing. The CI gate is not affected; any finding exits `1`.
 - **Withdrawn advisories are skipped**, as OSV intends: they stay in the dumps with their ranges intact.
-
-::: warning Gap
-Until the first tagged release, the Go API is v0 and the npm packages are not published.
-:::

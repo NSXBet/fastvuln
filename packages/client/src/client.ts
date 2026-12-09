@@ -155,7 +155,7 @@ export class Client {
   async sync(opts: SyncOptions = {}): Promise<DatabaseState> {
     const args = ["sync", "--json", ...this.#dbArgs];
     if (opts.fromOSV) {
-      args.push("--from-osv");
+      args.push("--from", "osv");
       if (opts.fromOSV.ecosystems?.length) args.push("--ecosystems", opts.fromOSV.ecosystems.join(","));
     } else {
       if (opts.stream) args.push("--oci", opts.stream);

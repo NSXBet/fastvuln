@@ -44,10 +44,6 @@ Go 1.25 or later:
 go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest
 ```
 
-::: warning Gap
-No release is tagged yet. These installs start working with the first one.
-:::
-
 The install script reads three variables: `FASTVULN_VERSION` (a tag such as `v1.2.3`; the latest by default), `FASTVULN_INSTALL_DIR` (`~/.local/bin` by default) and `FASTVULN_RELEASES` (a mirror of the releases URL). Release archives for Linux, macOS and Windows (amd64 and arm64) have a `checksums.txt` beside them.
 
 Hooks and the background service installed through `bunx` or `npx` copy the binary to the config directory, so they keep working after the npm cache is cleaned. Run the install command again after you upgrade.
@@ -70,7 +66,7 @@ fastvuln status            # how old the data is, and when this machine last syn
 Without a stream, build the database yourself from the public OSV dumps (about 20 seconds for npm, PyPI and Go):
 
 ```sh
-fastvuln sync --from-osv --ecosystems npm,PyPI,Go
+fastvuln sync --from osv --ecosystems npm,PyPI,Go
 ```
 
 ## Check one version

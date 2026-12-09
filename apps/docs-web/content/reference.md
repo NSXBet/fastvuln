@@ -44,8 +44,8 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--min-interval` | sync | `1h` | skip the request when the last sync was more recent; `0` always asks |
 | `--force` | sync | off | download even if unchanged |
 | `--verify` | sync | off | rehash every local file against the manifest, then exit |
-| `--from-osv` | sync | off | build the database from the public OSV dumps instead of a stream |
-| `--ecosystems` | sync | `npm,PyPI,Go` | with `--from-osv`: the ecosystems to build |
+| `--from` | sync | none | build the database on this machine from these sources instead of downloading a bundle; a comma-separated list, and `osv` (the public OSV dumps) is the only source today |
+| `--ecosystems` | sync | `npm,PyPI,Go` | with `--from`: the ecosystems to build |
 | `--since` | stats | `24h` | the window to summarise |
 | `--events` | stats | off | print the raw events (JSON lines) |
 | `--interval` | service | `10m` | how often the background sync runs |

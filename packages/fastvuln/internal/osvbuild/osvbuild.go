@@ -1,5 +1,5 @@
 // Package osvbuild builds a bundle straight from the public OSV dumps: the
-// build-full step of the pipeline, and what `fastvuln sync --from-osv` and
+// build-full step of the pipeline, and what `fastvuln sync --from osv` and
 // fastvuln.DB.SyncFromOSV run on a developer machine.
 package osvbuild
 

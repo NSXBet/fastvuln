@@ -50,8 +50,8 @@ must(await run(["mise", "install", OSV_SCANNER]), "mise install");
 const osv = join((await run(["mise", "where", OSV_SCANNER])).stdout.trim(), "osv-scanner");
 
 console.error("downloading both databases");
-const fvSync = await run([fastvuln, "sync", "--from-osv", "--cache-dir", fvCache]);
-must(fvSync, "fastvuln sync --from-osv");
+const fvSync = await run([fastvuln, "sync", "--from", "osv", "--cache-dir", fvCache]);
+must(fvSync, "fastvuln sync --from osv");
 const osvArgs = ["scan", "source", "-r", "--offline-vulnerabilities", "--format", "json"];
 const osvEnv = { OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY: osvCache };
 const osvFirst = await run([osv, ...osvArgs, "--download-offline-databases", corpus], osvEnv);

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,15 +19,20 @@ func runSync(args []string) {
 	dbf := addDBFlags(fs)
 	minInterval := fs.Duration("min-interval", fastvuln.DefaultMinInterval, "do not contact the origin if the last sync did less than this ago")
 	force := fs.Bool("force", false, "ignore --min-interval and download the bundle even if unchanged")
-	fromOSV := fs.Bool("from-osv", false, "build the database from the public OSV dumps instead of a bundle stream")
-	ecosystems := fs.String("ecosystems", "npm,PyPI,Go", "with --from-osv: ecosystems to build")
-	baseURL := fs.String("base-url", "", "with --from-osv: OSV base URL (empty = public)")
+	from := fs.String("from", "", "build the database on this machine from these sources instead of downloading a bundle (comma-separated; known: osv)")
+	ecosystems := fs.String("ecosystems", "npm,PyPI,Go", "with --from: ecosystems to build")
+	baseURL := fs.String("base-url", "", "with --from osv: OSV base URL (empty = public)")
 	verify := fs.Bool("verify", false, "check every file of the local database against its manifest, then exit")
 	jsonOut := fs.Bool("json", false, "print the database state as JSON on stdout")
 	trigger := addTriggerFlag(fs)
 	of := addOCIFlags(fs)
 	_ = fs.Parse(args)
 
+	sources, err := syncSources(*from)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "sync: %v\n", err)
+		os.Exit(2)
+	}
 	db, err := dbf.open()
 	if err != nil {
 		fail("%v", err)
@@ -43,7 +49,7 @@ func runSync(args []string) {
 
 	var res *fastvuln.SyncResult
 	start := time.Now()
-	if *fromOSV {
+	if len(sources) > 0 { // only osv today
 		res, err = db.SyncFromOSV(ctx, fastvuln.OSVOptions{Ecosystems: strings.Split(*ecosystems, ","), BaseURL: *baseURL})
 	} else {
 		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force}
@@ -88,4 +94,26 @@ func describeSync(outcome fastvuln.SyncOutcome, st *localdb.State, now time.Time
 	}[outcome]
 	return fmt.Sprintf("%s: %s, bundle %s from %s, shards %s, verified %s ago",
 		st.Source, what, short, st.Origin, strings.Join(st.Shards, ","), age.Round(time.Minute))
+}
+
+// knownSources are the values --from takes. The flag is a list so that a
+// second source can join OSV without a new flag.
+var knownSources = []string{"osv"}
+
+// syncSources parses --from: the sources to build the database from, none
+// for the default (a bundle stream).
+func syncSources(from string) ([]string, error) {
+	names := strings.Split(from, ",")
+	sources := make([]string, 0, len(names))
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" || slices.Contains(sources, name) {
+			continue
+		}
+		if !slices.Contains(knownSources, name) {
+			return nil, fmt.Errorf("unknown source %q in --from (known: %s)", name, strings.Join(knownSources, ", "))
+		}
+		sources = append(sources, name)
+	}
+	return sources, nil
 }

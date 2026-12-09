@@ -121,7 +121,7 @@ are from interleaved runs on the same machine.
 | `Check` after the v4 changes | `BenchmarkCheckPyPIManyPoints` +2.6%, secondary +1.8%, same allocations |
 | Open, heap (`fst.ReadBundle`) | ~25 ms, RSS ~52 MiB, Go heap 30.7 MiB, first lookup ~13 µs |
 | Open, local DB (`fst.OpenDir`, mmap) | ~0.4 ms, RSS ~8.7 MiB, Go heap ~1.8 MiB, first lookup ~26 µs |
-| `fastvuln sync --from-osv` (3 ecosystems, cold) | 17.4 s |
+| `fastvuln sync --from osv` (3 ecosystems, cold) | 17.4 s |
 | `fastvuln check --stdin`, 10,000 queries | ~58 ms per process, open included |
 | Lookup vs Check agreement (`bench/cmd/validate`, CHECK 8) | 0 mismatches: npm 1,618,695 · PyPI 1,243,440 · Go 105,012 |
 

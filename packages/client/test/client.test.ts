@@ -139,7 +139,7 @@ describe("Client", () => {
     expect((await c.sync({ stream: "ghcr.io/x/y:current", minInterval: "0s", force: true })).outcome).toBe("installed");
     expect(calls[0]?.args).toEqual(["sync", "--json", "--oci", "ghcr.io/x/y:current", "--min-interval", "0s", "--force"]);
     await c.sync({ fromOSV: { ecosystems: ["npm", "PyPI"] } });
-    expect(calls[1]?.args).toEqual(["sync", "--json", "--from-osv", "--ecosystems", "npm,PyPI"]);
+    expect(calls[1]?.args).toEqual(["sync", "--json", "--from", "osv", "--ecosystems", "npm,PyPI"]);
   });
 
   test("a failed sync is a CommandError", async () => {
