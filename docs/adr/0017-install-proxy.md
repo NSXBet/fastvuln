@@ -2,6 +2,11 @@
 
 **Status:** Proposed
 
+The download boundary below is unchanged by the package runner
+pre-check. Covered npx, npm exec and initializer, uvx, and uv tool run
+commands can now refuse cached versions even with the proxy off. This
+ADR's original context describes the behavior before that pre-check.
+
 ## Context
 
 The npm, pip and uv wrappers (ADR-0014 puts them in the CLI) check an install
@@ -170,8 +175,8 @@ Each line has a test that shows it (`TestNotSeen…` in
 CLI, and the warm-cache cases of `mise run e2e`).
 
 - **A cache hit.** A version the tool already has is not requested. The
-  pre-install check still refuses it for the commands it covers; for `npx`
-  and `uvx` nothing does.
+  pre-check still refuses it for the commands it covers, including
+  `npx` and `uvx` when the pre-check is enabled.
 - **A host that is not on the list.** A private registry or mirror that is
   not in `FASTVULN_PROXY_HOSTS`, the intercepted registry by its IP address
   or another name, a Git remote, a tarball URL on another site. Registries
@@ -232,8 +237,9 @@ as the run that warmed the network path.
 
 ## Consequences
 
-- `npx`, `uvx` and the other commands without a pre-install check get one, at
-  the download, when the proxy is on and the cache is cold.
+- Commands without a pre-check are judged at the download when the proxy
+  is on and the cache is cold. This remains true of package runners when
+  their pre-check is explicitly disabled.
 - With the proxy on, every command of a wrapped tool runs as a child of the
   wrapper instead of replacing it, since the proxy has to outlive the tool.
   Signals are passed on. The local log stores the wrapper exit, the child
@@ -283,15 +289,15 @@ uses a local repository.
 | npm | Git dependency | — | Yes | — |
 | npm | Lockfile install | Yes | Yes | — |
 | npm | NO_PROXY bypass | Yes | Yes | — |
-| npx | Warm cache | — | — | Yes |
-| npx | Redirect | Yes | — | — |
-| npx | Private registry declared | Yes | — | — |
-| npx | Private registry not declared | — | — | Yes |
-| npx | Direct tarball / wheel URL | Yes | — | — |
-| npx | Registry by IP | — | — | Yes |
-| npx | Git dependency | — | — | Yes |
+| npx | Warm cache | — | Yes | — |
+| npx | Redirect | Yes | Yes | — |
+| npx | Private registry declared | Yes | Yes | — |
+| npx | Private registry not declared | — | Yes | — |
+| npx | Direct tarball / wheel URL | Yes | Input refused | — |
+| npx | Registry by IP | — | Yes | — |
+| npx | Git dependency | — | Input refused | Yes |
 | npx | Lockfile install | — | — | No lockfile install command |
-| npx | NO_PROXY bypass | Yes | — | — |
+| npx | NO_PROXY bypass | Yes | Yes | — |
 | pip | Warm cache | — | Yes | — |
 | pip | Redirect | Yes | Yes | — |
 | pip | Private registry declared | Yes | Yes | — |
@@ -310,15 +316,15 @@ uses a local repository.
 | uv | Git dependency | — | Input refused | Yes |
 | uv | Lockfile install | Yes | Yes | — |
 | uv | NO_PROXY bypass | Yes | Yes | — |
-| uvx | Warm cache | — | — | Yes |
-| uvx | Redirect | Yes | — | — |
-| uvx | Private registry declared | Yes | — | — |
-| uvx | Private registry not declared | — | — | Yes |
-| uvx | Direct tarball / wheel URL | Yes | — | — |
-| uvx | Registry by IP | — | — | Yes |
-| uvx | Git dependency | — | — | Yes |
+| uvx | Warm cache | — | Yes | — |
+| uvx | Redirect | Yes | Yes | — |
+| uvx | Private registry declared | Yes | Yes | — |
+| uvx | Private registry not declared | — | Yes | — |
+| uvx | Direct tarball / wheel URL | Yes | Input refused | — |
+| uvx | Registry by IP | — | Yes | — |
+| uvx | Git dependency | — | Input refused | Yes |
 | uvx | Lockfile install | — | — | No lockfile install command |
-| uvx | NO_PROXY bypass | Yes | — | — |
+| uvx | NO_PROXY bypass | Yes | Yes | — |
 | pnpm | Warm cache | — | Yes | — |
 | pnpm | Redirect | Yes | Yes | — |
 | pnpm | Private registry declared | Yes | Yes | — |

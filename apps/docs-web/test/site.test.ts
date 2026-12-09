@@ -24,7 +24,9 @@ test("the install proxy guide scopes Python refusals to observed requests", () =
 test("the wrapper guide distinguishes pre-install checks from proxy checks", () => {
   const guide = readFileSync(join(root, "content", "install-hooks.md"), "utf8");
   expect(guide).toContain("not pre-checked");
-  expect(guide).toContain("Without `FASTVULN_PROXY=1`, the `npx` and `uvx` shims pass through unchecked");
+  expect(guide).toContain("even on a cache hit and with the install proxy off");
+  expect(guide).toContain("### Package runners");
+  expect(guide).not.toContain("the `npx` and `uvx` shims pass through unchecked");
   expect(guide).not.toContain("a command that installs and is not on it is not checked");
 });
 

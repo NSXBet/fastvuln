@@ -167,15 +167,77 @@ fastvuln does not check them for vulnerabilities.
 
 | Tool | Pre-checked | Not pre-checked |
 |---|---|---|
-| npm | `install` and its aliases (`i`, `add`, ...), `ci`, `update`, `install-test`, `install-ci-test`, with or without `-g` | `npx` and `npm exec`, `npm init` and `npm create`, `npm audit fix`, `npm dedupe`, `npm link`, `npm rebuild` |
+| npm | `install` and its aliases (`i`, `add`, ...), `ci`, `update`, `install-test`, `install-ci-test`, with or without `-g`. Also `npx`, `npm exec`, and `npm init` or `npm create` with a registry initializer | Bare `npm init`, `npm audit fix`, `npm dedupe`, `npm link`, `npm rebuild` |
 | pip | `pip install` | `pip download`, `pip wheel`, and `python -m pip`, which never starts the wrapper |
-| uv | `uv sync`, project commands through `uv run`, `uv add` and `uv remove` when they sync, `uv pip install`, `uv pip sync` | `uvx`, `uv tool`, `uv build`, commands that only resolve or edit the lock |
+| uv | `uv sync`, project `uv run`, `uv run --with` for registry requirements, `uv add` and `uv remove` when they sync, `uv pip install`, `uv pip sync`, `uvx` and `uv tool run` | Other `uv tool` commands, `uv build`, commands that only resolve or edit the lock |
 
 With the [install proxy](#the-install-proxy) on, the wrapped commands in the last column can be checked when they request a recognized file from a listed registry through it.
 
 ::: warning Gap
-Without `FASTVULN_PROXY=1`, the `npx` and `uvx` shims pass through unchecked. Yarn has no hook. A tool started by its full path or through another launcher (`python -m pip`, `corepack`) does not start the wrapper or the proxy. Keep the [CI gate](ci.md) on the lockfile as a separate check.
+Yarn has no hook. A tool started by its full path or through another launcher (`python -m pip`, `corepack`) does not start the wrapper or the proxy. Keep the [CI gate](ci.md) on the lockfile as a separate check.
 :::
+
+### Package runners
+
+The wrapper checks the package selection before starting the executable,
+even on a cache hit and with the install proxy off. Call the explicit
+wrapper or use its PATH shim:
+
+```sh
+fastvuln npx --yes cowsay hello
+fastvuln npm exec --package=cowsay -- cowsay hello
+fastvuln npm create vite@latest
+fastvuln uvx ruff check
+fastvuln uv run --no-project --with ruff ruff check
+```
+
+With npm's `--package` (or npx's `-p`), those specs are dependencies and
+the first positional argument is the binary. Otherwise the first
+positional argument is the package spec. Use `--` with npm exec to keep
+options for the binary separate from options for npm.
+
+npm previews in a temporary prefix with lifecycle scripts disabled. For
+a new install the wrapper materializes the checked lock, then runs
+installation scripts and the verified binary after the verdict. Where
+the project or npx cache provides a verifiable installation, it checks
+that installed selection. It will not look up another binary on PATH
+if it cannot verify the owner. Shell strings (`--call` or `-c`),
+ambiguous workspaces and unverified global binaries are refused.
+
+uv uses prebuilt wheels for the selected installed Python and does not
+download a new interpreter. It verifies a reused tool environment or
+installs the checked, hashed wheel selection. A project `uv run --with`
+requires a current registry-backed project lock it can verify. With
+`--no-sync` the wrapper checks the already-installed project packages
+as well as the overlay.
+
+Registry-only previews restrict package manager requests to configured
+registry origins. The wrapper refuses explicit Git, URL and local
+package inputs by default. It also refuses previews and executable
+owners it cannot verify. For a trusted command the wrapper cannot
+check, use `FASTVULN_HOOK=0` for that invocation. An enabled install proxy still
+checks recognized downloads. Neither check is a sandbox.
+
+#### Measured runner overhead
+
+Linux x86-64, Ryzen 9 9950X, Node 26.14.0, npm 11.21.3 and uv 0.13.12.
+The loopback benchmark used 30 balanced pairs per row, a fresh local
+database, and sync and install proxy off. Warm caches were seeded
+outside the timed commands. Added time is the median of the paired
+differences, not the difference of the two medians.
+
+| Runner | Cache | Hook off | Checked | Added |
+| --- | --- | ---: | ---: | ---: |
+| npx | Cold | 186.1 ms | 426.4 ms | 238.7 ms |
+| npx | Warm | 155.6 ms | 187.7 ms | 30.7 ms |
+| uvx | Cold | 93.1 ms | 111.5 ms | 19.6 ms |
+| uvx | Warm | 22.0 ms | 28.2 ms | 5.9 ms |
+
+Across the 30 checked warm runs, npx made 30 metadata requests and
+uvx made none. Neither received package artifacts. For cold runs,
+the checked npx preview and staging made 60 requests with 30 artifact
+responses. The checked uvx preview and staging made 120 requests with
+90 artifact responses. The fixture executables made no requests.
 
 ### Python source builds
 
@@ -254,8 +316,8 @@ prevent building the project explicitly requested by `uv build`.
 | pip's report has no SHA-256 hash and you did not pin the archive | Use an index that supplies hashes or provide your own hash pin. |
 | A staged pip archive does not satisfy all hash pins for its package | Use a requirements file for the selected platform and version if different marker branches use different pins. |
 | pip requests a VCS checkout or a non-editable directory | Use a trusted hashed archive. For a trusted local directory, opt in to source builds and use `fastvuln pip install -e PATH`. |
-| `uv run` with inline script metadata, a remote or stdin script, or no project, or `uv sync --script` | These environments are not checked. Only for a command you trust, set `FASTVULN_HOOK=0` for that invocation. |
-| `uv run --with`, `--with-editable`, or `--with-requirements`, even with `--no-sync` | Add registry requirements with `fastvuln uv add PACKAGE`, then retry without the extra input. For trusted standalone inputs, set `FASTVULN_HOOK=0` for that invocation. |
+| `uv run` with inline script metadata, a remote or stdin script, a projectless run without `--with`, or `uv sync --script` | These environments are not checked. Only for a command you trust, set `FASTVULN_HOOK=0` for that invocation. |
+| `uv run --with-editable` or `--with-requirements`, including with `--no-sync` | Put supported registry requirements in `uv run --with PACKAGE` or use `fastvuln uv add PACKAGE`. For trusted inputs the wrapper cannot check, set `FASTVULN_HOOK=0` for the invocation. |
 | `uv run` needs to sync but `uv.lock` is missing or out of date | Run `fastvuln uv sync` or `uv lock`, then retry. The wrapper does not silently use a stale lock. |
 | `uv sync --locked` or `--frozen` without an existing lock | Create it with `uv lock`, or run `fastvuln uv sync` without those flags. For `--dry-run` or `--check`, create the lock first and include `--locked`. |
 | Upgrade flags on `uv sync` or `uv run` | Run `uv lock --upgrade`, `uv lock --upgrade-package PACKAGE`, or `uv lock --upgrade-group GROUP`. Then run `fastvuln uv sync --locked` or retry `uv run` without the upgrade flag. |
@@ -281,7 +343,7 @@ With `FASTVULN_PROXY=1` a wrapper starts an HTTPS proxy on a loopback port and s
 
 What it adds to the pre-install check:
 
-- `npx`, `npm exec`, `uvx` and `pip download` get this download check even when there is no pre-install check. `npx` and `uvx` are wrapped for this: `fastvuln npx`, `fastvuln uvx`, and a [shim](#shims-instead-of-aliases) for each. Without `FASTVULN_PROXY=1` they run the real tool unchanged.
+- `pip download` gets this download check even though it has no pre-install check. The proxy also checks downloads made by covered package runners, in addition to their pre-check.
 - The proxy can see a request the resolution did not report, such as one a lifecycle script sends through the proxy to a listed registry.
 - Python previews, uv locking, pip archive staging, and the real install all use the same proxy. The wrapper keeps its wheel-only default and its checked install plan. A recognized download refused during preview or staging stops the install, and fastvuln reports the proxy's reason once.
 - If you opt into source builds, the proxy can block a recognized source distribution request during resolution before forwarding it. It cannot block build code from a cached or unobserved archive.
@@ -316,7 +378,10 @@ without per-host overrides.
 A clean install behind the proxy means that no download it could judge was refused. It does not mean that everything the command fetched was judged.
 
 ::: warning Gap
-A warm cache. A version that is already in the tool's cache is not downloaded, so the proxy never sees it. For the commands the wrappers check, the pre-install check still refuses it. For `npx` and `uvx` nothing does: a refused version that was cached earlier runs.
+A warm cache. A version that is already in the tool's cache is not
+downloaded, so the proxy never sees it. Covered commands, including
+`npx` and `uvx`, still check the selected version unless the pre-check
+is explicitly disabled.
 :::
 
 ::: warning Gap
@@ -345,7 +410,7 @@ Three more limits follow from how the proxy decides:
 
 These results come from loopback installs on Linux using a synthetic blocked version.
 The tests run the proxy alone and the pre-check or hook alone, so both
-columns can say yes. “Input refused” means the default pip or uv wrapper
+columns can say yes. “Input refused” means the default wrapper
 stops the command before it checks a package version. The proxy-only run
 does not use that input restriction. The redirect stays on the declared host. The IP
 case reaches the same registry at an address not on the host list. The
@@ -366,15 +431,15 @@ or registry configurations.
 | npm | Git dependency | — | Yes | — |
 | npm | Lockfile install | Yes | Yes | — |
 | npm | NO_PROXY bypass | Yes | Yes | — |
-| npx | Warm cache | — | — | Yes |
-| npx | Redirect | Yes | — | — |
-| npx | Private registry declared | Yes | — | — |
-| npx | Private registry not declared | — | — | Yes |
-| npx | Direct tarball / wheel URL | Yes | — | — |
-| npx | Registry by IP | — | — | Yes |
-| npx | Git dependency | — | — | Yes |
+| npx | Warm cache | — | Yes | — |
+| npx | Redirect | Yes | Yes | — |
+| npx | Private registry declared | Yes | Yes | — |
+| npx | Private registry not declared | — | Yes | — |
+| npx | Direct tarball / wheel URL | Yes | Input refused | — |
+| npx | Registry by IP | — | Yes | — |
+| npx | Git dependency | — | Input refused | Yes |
 | npx | Lockfile install | — | — | No lockfile install command |
-| npx | NO_PROXY bypass | Yes | — | — |
+| npx | NO_PROXY bypass | Yes | Yes | — |
 | pip | Warm cache | — | Yes | — |
 | pip | Redirect | Yes | Yes | — |
 | pip | Private registry declared | Yes | Yes | — |
@@ -393,15 +458,15 @@ or registry configurations.
 | uv | Git dependency | — | Input refused | Yes |
 | uv | Lockfile install | Yes | Yes | — |
 | uv | NO_PROXY bypass | Yes | Yes | — |
-| uvx | Warm cache | — | — | Yes |
-| uvx | Redirect | Yes | — | — |
-| uvx | Private registry declared | Yes | — | — |
-| uvx | Private registry not declared | — | — | Yes |
-| uvx | Direct tarball / wheel URL | Yes | — | — |
-| uvx | Registry by IP | — | — | Yes |
-| uvx | Git dependency | — | — | Yes |
+| uvx | Warm cache | — | Yes | — |
+| uvx | Redirect | Yes | Yes | — |
+| uvx | Private registry declared | Yes | Yes | — |
+| uvx | Private registry not declared | — | Yes | — |
+| uvx | Direct tarball / wheel URL | Yes | Input refused | — |
+| uvx | Registry by IP | — | Yes | — |
+| uvx | Git dependency | — | Input refused | Yes |
 | uvx | Lockfile install | — | — | No lockfile install command |
-| uvx | NO_PROXY bypass | Yes | — | — |
+| uvx | NO_PROXY bypass | Yes | Yes | — |
 | pnpm | Warm cache | — | Yes | — |
 | pnpm | Redirect | Yes | Yes | — |
 | pnpm | Private registry declared | Yes | Yes | — |

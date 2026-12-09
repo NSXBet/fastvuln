@@ -27,7 +27,8 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln hook install\|uninstall\|print pnpm\|poetry` | a package manager's [install hook](install-hooks.md) |
 | `fastvuln shims install\|uninstall\|print [--dir DIR]` | a directory of package manager [shims](install-hooks.md#shims-instead-of-aliases) to put on `PATH`, or in [mise.toml](mise.md) |
 | `fastvuln npm\|pip\|uv <args>` | run the package manager after [checking what it installs](install-hooks.md#npm-uv-and-pip) |
-| `fastvuln npx\|uvx\|pnpm\|yarn\|bun\|poetry <args>` | run the tool behind the [install proxy](install-hooks.md#the-install-proxy) when `FASTVULN_PROXY=1`; unchanged otherwise |
+| `fastvuln npx\|uvx <args>` | check the package runner’s selected versions before executing its binary. The install proxy is optional |
+| `fastvuln pnpm\|yarn\|bun\|poetry <args>` | run the tool behind the install proxy when enabled, otherwise run it unchanged |
 | `fastvuln version` | print the version |
 
 ## Flags

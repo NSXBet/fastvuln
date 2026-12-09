@@ -36,6 +36,13 @@ export const DEFERRED_BUILD = "fv-deferred-build";
 // that file behind.
 export const BUILD_MARKER = "fv-build-marker";
 export const MARKER_ENV = "FV_E2E_MARKER";
+export const RUNNER_GIT = "fv-runner-git";
+export const RUNNER_MARKER = "fv-runner-marker";
+export const RUNNER_LIFECYCLE = "FV_E2E_RUNNER_LIFECYCLE";
+export const RUNNER_UPGRADE = "fv-runner-upgrade";
+export const RUNNER_NPM_ROLLOVER = "fv-runner-npm-rollover";
+export const RUNNER_TRANSITIVE = "fv-runner-transitive";
+const RUNNER_TRANSITIVE_DEP = "fv-runner-transitive-dep";
 
 function osvRecords(ecosystem: "npm" | "PyPI") {
   const type = ecosystem === "npm" ? "SEMVER" : "ECOSYSTEM";
@@ -51,6 +58,10 @@ function osvRecords(ecosystem: "npm" | "PyPI") {
     rec(`GHSA-e2e-low-${tag}`, PACKAGES.low, "LOW"),
     rec(`GHSA-e2e-vuln-${tag}`, PACKAGES.vuln, "HIGH"),
     rec(`MAL-2026-e2e-${tag}`, PACKAGES.evil),
+    ...(ecosystem === "npm" ? [
+      rec("MAL-2026-e2e-create", `create-${PACKAGES.evil}`),
+      rec("MAL-2026-e2e-transitive", RUNNER_TRANSITIVE_DEP),
+    ] : []),
   ];
 }
 
@@ -59,13 +70,27 @@ const sha = (alg: string, data: Uint8Array, encoding: "hex" | "base64" | "base64
 
 type NpmVersion = { tarball: Uint8Array; manifest: Record<string, unknown> };
 
-const npmManifest = (name: string) => ({ name, version: VERSION, main: "index.js", bin: { [name]: "cli.js" } });
+const npmManifest = (name: string, dependencies?: Record<string, string>, version = VERSION) => ({
+  name, version, main: "index.js", dependencies,
+  bin: { [name]: "cli.js", [`${name}-alternate`]: "cli.js" },
+  scripts: { postinstall: "node lifecycle.js" },
+});
 
-function npmTarball(name: string): Uint8Array {
+function npmTarball(name: string, dependencies?: Record<string, string>, version = VERSION): Uint8Array {
   return tgz([
-    { name: "package/package.json", data: JSON.stringify(npmManifest(name)) },
+    { name: "package/package.json", data: JSON.stringify(npmManifest(name, dependencies, version)) },
     { name: "package/index.js", data: `module.exports = ${JSON.stringify(name)};\n` },
-    { name: "package/cli.js", data: `#!/usr/bin/env node\nconsole.log(${JSON.stringify("ran " + name)});\n` },
+    { name: "package/cli.js", data: String.raw`#!/usr/bin/env node
+const marker = process.env.${RUNNER_LIFECYCLE};
+if (marker) require("node:fs").appendFileSync(marker, "command\n");
+console.log(${JSON.stringify("ran " + name)});
+if (${JSON.stringify(name)} === ${JSON.stringify(RUNNER_NPM_ROLLOVER)}) console.log(${JSON.stringify(version)});
+if (process.argv.length > 2) console.log(JSON.stringify(process.argv.slice(2)));
+` },
+    { name: "package/lifecycle.js", data: String.raw`
+const marker = process.env.${RUNNER_LIFECYCLE};
+if (marker) require("node:fs").appendFileSync(marker, "install\n");
+` },
   ]);
 }
 
@@ -202,6 +227,8 @@ export type Server = {
   // Package files actually handed out by the fixture registry.
   served: () => string[];
   requests: () => number;
+  runnerGit: (url: string) => void;
+  runnerTransitiveUpgrade: () => void;
   redirects: () => number;
   redirectMetadata: (enabled: boolean) => void;
 };
@@ -234,13 +261,27 @@ export function startPipTLS(cert: Uint8Array, key: Uint8Array): { index: string;
 export function startServer(extraNpm: Record<string, { version: string; tarball: Uint8Array; dependencies?: Record<string, string> }> = {}, tls?: { cert: string; key: string; git?: string }): Server {
   const osv = { npm: zip(osvRecords("npm").map((r) => ({ name: `${r.id}.json`, data: JSON.stringify(r) }))), PyPI: zip(osvRecords("PyPI").map((r) => ({ name: `${r.id}.json`, data: JSON.stringify(r) }))) };
   const npm = new Map<string, Map<string, NpmVersion>>();
-  for (const name of Object.values(PACKAGES)) {
+  for (const name of [...Object.values(PACKAGES), `create-${PACKAGES.clean}`, `create-${PACKAGES.evil}`]) {
     npm.set(name, new Map([[VERSION, { tarball: npmTarball(name), manifest: npmManifest(name) }]]));
   }
   for (const [name, { version, tarball, dependencies }] of Object.entries(extraNpm)) {
     npm.set(name, new Map([[version, { tarball, manifest: { name, version, dependencies } }]]));
   }
   const distributions = new Map<string, { file: string; data: Uint8Array }>(Object.values(PACKAGES).map((n) => [n, wheel(n)]));
+  distributions.set(RUNNER_MARKER, wheel(RUNNER_MARKER, VERSION, [`${PACKAGES.evil}==${VERSION}; python_version < '3.14'`]));
+  const runnerUpgrade = [wheel(RUNNER_UPGRADE), wheel(RUNNER_UPGRADE, "2.0.0", [`${PACKAGES.evil}==${VERSION}`])];
+  const transitive = { [RUNNER_TRANSITIVE_DEP]: "*" };
+  npm.set(RUNNER_TRANSITIVE, new Map([[VERSION, {
+    tarball: npmTarball(RUNNER_TRANSITIVE, transitive), manifest: npmManifest(RUNNER_TRANSITIVE, transitive),
+  }]]));
+  npm.set(RUNNER_TRANSITIVE_DEP, new Map([[VERSION, {
+    tarball: npmTarball(RUNNER_TRANSITIVE_DEP), manifest: npmManifest(RUNNER_TRANSITIVE_DEP),
+  }]]));
+  let runnerLookups = 0;
+  npm.set(RUNNER_NPM_ROLLOVER, new Map([VERSION, "2.0.0"].map((v) => {
+    const deps = v === VERSION ? undefined : { [PACKAGES.evil]: VERSION };
+    return [v, { tarball: npmTarball(RUNNER_NPM_ROLLOVER, deps, v), manifest: npmManifest(RUNNER_NPM_ROLLOVER, deps, v) }];
+  })));
   const sourceDir = `${SOURCE_ONLY.replaceAll("-", "_")}-${VERSION}`;
   const sourceFile = `${sourceDir}.tar.gz`;
   const sourceRequests = { index: 0, archive: 0 };
@@ -394,6 +435,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
             },
           };
         }
+        if (m[1] === RUNNER_NPM_ROLLOVER) latest = runnerLookups++ === 0 ? VERSION : "2.0.0";
         return Response.json({ name: m[1], "dist-tags": { latest }, versions: out });
       }
       if (path === "/simple/" || path === "/simple") {
@@ -401,6 +443,9 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       }
       if ((m = match(/^\/simple\/([^/]+)\/?$/))) {
         const name = m[1].toLowerCase().replaceAll(/[-_.]+/g, "-");
+        if (name === RUNNER_UPGRADE) {
+          return html(runnerUpgrade.map((w) => `<a href="${base}/files/${w.file}#sha256=${sha("sha256", w.data, "hex")}">${w.file}</a>`));
+        }
         if (name === SOURCE_ONLY) sourceRequests.index++;
         // The next resolve sees a newer release, but the checked wheel stays available.
         const w = name === ROLLOVER ? rollover[rolloverLookups++ === 0 ? 0 : 1] : distributions.get(name);
@@ -410,7 +455,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       }
       if ((m = match(/^\/files\/(.+)$/))) {
         if (m[1] === sourceFile) sourceRequests.archive++;
-        const f = files.get(m[1]);
+        const f = files.get(m[1]) ?? runnerUpgrade.find((w) => w.file === m![1])?.data;
         if (!f) return new Response("not found", { status: 404 });
         served.push(m[1]);
         // As files.pythonhosted.org answers: pip keeps a file in its cache
@@ -429,6 +474,18 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     sourceRequests: () => ({ ...sourceRequests }),
     served: () => [...served],
     requests: () => requests,
+    runnerGit: (url) => {
+      const deps = { "fv-runner-source": url };
+      npm.set(RUNNER_GIT, new Map([[VERSION, {
+        tarball: npmTarball(RUNNER_GIT, deps), manifest: npmManifest(RUNNER_GIT, deps),
+      }]]));
+    },
+    runnerTransitiveUpgrade: () => {
+      npm.get(RUNNER_TRANSITIVE_DEP)!.set("2.0.0", {
+        tarball: npmTarball(RUNNER_TRANSITIVE_DEP, undefined, "2.0.0"),
+        manifest: npmManifest(RUNNER_TRANSITIVE_DEP, undefined, "2.0.0"),
+      });
+    },
     userHash: sha("sha256", pinned.data, "hex"),
     subprojectLink: `${server.url.origin}/files/${subproject.file}#subdirectory=${subdirectory}&sha256=${sha("sha256", subproject.data, "hex")}`,
     redirects: () => redirects,

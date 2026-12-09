@@ -55,7 +55,8 @@ test("Python explicit sources exercise two separate modes and both protections t
     }
     expect(coverageModes(tool, "Lockfile install")).toEqual(["proxy", "hook"]);
   }
-  expect(coverageModes("uvx", "Git dependency")).toEqual(["proxy"]);
+  expect(coverageModes("uvx", "Git dependency")).toEqual(["proxy", "hook", "combined"]);
+  expect(coverageModes("npx", "Direct tarball / wheel URL")).toEqual(["proxy", "hook", "combined"]);
 });
 
 test("a pre-check refusal only proves combined coverage with a started proxy event", () => {

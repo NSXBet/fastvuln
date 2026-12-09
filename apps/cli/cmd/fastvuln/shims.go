@@ -18,9 +18,8 @@ import (
 // covers every way a tool is started: a shell, a script, a mise task, mise
 // exec.
 //
-// npx and uvx say nothing about what they fetch before they run, so there
-// is no pre-install check for them: their shims run the real tool behind
-// the install proxy when FASTVULN_PROXY=1 and are the real tool otherwise.
+// npx and uvx use their wrapper's package runner check. An enabled
+// install proxy also checks downloads made by the command.
 //
 // No loop is possible: the shim directory comes first on PATH, but realTool
 // skips every PATH entry that resolves to this binary, so the shim never finds

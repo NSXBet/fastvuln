@@ -170,7 +170,9 @@ func newProxyFixture(t *testing.T, cache string) *proxyFixture {
 	t.Setenv("SSL_CERT_FILE", roots)
 	t.Setenv("FASTVULN_PROXY", "1")
 	t.Setenv("FASTVULN_PROXY_HOSTS", "npm="+strings.TrimPrefix(registry.URL, "https://"))
-	t.Setenv("FASTVULN_HOOK", "")
+	// The stand-in accepts artifact URLs as its arguments. Exercise the
+	// download proxy in isolation, independent of the runner planner.
+	t.Setenv("FASTVULN_HOOK", "0")
 	t.Setenv("FASTVULN_MAX_AGE", "")
 	t.Setenv("FASTVULN_TEST_EXIT", "")
 	t.Setenv("FASTVULN_TEST_DIRECT", "")

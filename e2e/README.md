@@ -107,10 +107,10 @@ per case:
 
 | case | cache | expected |
 | --- | --- | --- |
-| a refused version, through a command that has no pre-install check (`npm exec`, `npx`, `pip download`, proxy-only `uv run --with`, `uvx`) | cold | refused at the download: the registry never hands the file out |
+| a refused version with only download checking (`pip download`, or a runner with `FASTVULN_HOOK=0`) | cold | refused at the download: the registry never hands the file out |
 | a clean package | cold | installs or runs, through the proxy |
 | a refused version, installed | warm | refused by the pre-install check, without a download |
-| a refused version, `npx` and `uvx` | warm | runs: the recorded gap, a cached package makes no request |
+| a refused version, `npx` and `uvx` | warm | the pre-check refuses before the binary runs. A cache hit has no download request for the proxy alone to judge |
 | `proxy` and `noproxy` in `.npmrc`, `proxy` in `pip.conf` | cold | the tool still goes through the install proxy, and the install proxy goes out through the proxy of the user |
 | pip install and uv pip install with the pre-check on | cold | pip preview and staging both download through the proxy. A refused uv preview never receives the archive. |
 
@@ -172,3 +172,28 @@ The full run fails when either published table differs from the generated
 result. The matrix requires OpenSSL, Git and a preinstalled Yarn 4 (CI
 pins 4.12.0). Corepack downloads are disabled for all fixture commands.
 The tagged Go proxy refuses non-loopback dials before resolving a name.
+
+### Package runner probes and timing
+
+The runner cases assert exit status, the advisory ID and execution
+markers. They cover cold and warm state, positional and explicit npm
+specs, installed executables, initializer names, wheel markers on two
+installed interpreters, and a second loopback origin that must never
+receive a connection for a refused source.
+
+Set `E2E_RUNCHECK_PYTHON_313` or `E2E_RUNCHECK_PYTHON_314` to an installed
+interpreter when it is not on PATH. The fixture never installs Python.
+
+To collect paired wall-clock measurements against the same loopback
+fixtures, run:
+
+```sh
+E2E_ONLY=npx,uvx E2E_RUNCHECK_BENCH=1 bun e2e/run.ts
+```
+
+The harness alternates checked-first and hook-off-first over 30 pairs per
+manager and cache condition. It disables database sync and the install
+proxy, creates separate cold state per sample and seeds warm state
+outside timing. The benchmark binaries do not make network requests.
+The request and artifact counts therefore measure preview, staging
+and native package-manager traffic, not package code at execution.

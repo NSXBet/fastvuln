@@ -55,6 +55,7 @@ type installPlan struct {
 	policyFile    string
 	python        *pythonInstall
 	pip           *pipReplay
+	runner        *checkedRunner
 }
 
 func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -154,11 +155,24 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 			return session.finish(l, l.fail(err), false, stderr)
 		}
 		if plan != nil {
+			if plan.runner != nil {
+				defer plan.runner.close()
+			}
 			plan.policyFile = policyFile
 			if code := checkInstallWithProxy(l, plan, db, env, session.through(stderr), session); code != 0 {
 				return session.finish(l, code, false, stderr)
 			}
 			rollback = plan.rollbackFinal
+			if plan.runner != nil {
+				toolCode, childExit := plan.runner.run(ctx, env, stdin, stdout, stderr)
+				if session != nil {
+					l.ev.ChildExit = childExit
+					if childExit == nil && len(session.proxy.Refusals()) != 0 {
+						toolCode = fastvuln.ExitFindings
+					}
+				}
+				return session.finish(l, toolCode, childExit != nil, stderr)
+			}
 			if plan.pip != nil {
 				toolCode, childExit := plan.pip.run(ctx, bin, name, env, session, stdin, stdout, stderr)
 				if session != nil {
@@ -553,13 +567,15 @@ func planInstall(tool, bin string, args []string) (*installPlan, error) {
 	switch tool {
 	case "npm":
 		return planNpm(bin, args)
+	case "npx":
+		return planNpmRunner(pairedNpm(bin), "npx", args)
 	case "pip":
 		return planPip(bin, args)
 	case "uv":
 		return planUv(bin, args)
+	case "uvx":
+		return planUvRunner(pairedUv(bin), nil, args, false)
 	default:
-		// npx and uvx: nothing says what they will fetch before they run.
-		// The install proxy alone checks them.
 		return nil, nil
 	}
 }
@@ -575,6 +591,9 @@ var npmValueFlags = []string{"--registry", "--prefix", "-C", "--cache", "--userc
 	"--omit", "--include", "--install-strategy", "--loglevel", "--before", "--save-prefix"}
 
 func planNpm(bin string, args []string) (*installPlan, error) {
+	if sub := npmRunnerCommand(args); sub != "" {
+		return planNpmRunner(bin, sub, args)
+	}
 	sub, rest := subcommand(args, npmValueFlags)
 	if !slices.Contains(npmInstall, sub) {
 		return nil, nil
@@ -687,12 +706,19 @@ func planUv(bin string, args []string) (*installPlan, error) {
 		if err != nil {
 			return nil, err
 		}
-		if sub == "tool" && slices.Contains([]string{"install", "upgrade", "run"}, child) ||
+		if sub == "tool" && child == "run" {
+			return planUvRunner(bin, uvToolGlobals(args, rest, childArgs), childArgs, false)
+		}
+		if sub == "tool" && slices.Contains([]string{"install", "upgrade"}, child) ||
 			sub == "workspace" && child == "metadata" {
 			return planUvResolution(args, childArgs)
 		}
 		return nil, nil
-	case "sync", "run", "add":
+	case "run":
+		if uvHasOverlay(rest) {
+			return planUvRunner(bin, args[:len(args)-len(rest)-1], rest, true)
+		}
+	case "sync", "add":
 	default:
 		// uv venv --seed already disallows builds in uv itself.
 		return nil, nil

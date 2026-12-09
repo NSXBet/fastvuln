@@ -21,6 +21,7 @@ func TestProxyInterruptDuringPreflight(t *testing.T) {
 		os.Exit(wrap("npm", []string{"install", "lodash"}, os.Stdin, os.Stdout, os.Stderr))
 	}
 	newProxyFixture(t, cacheRoot(t, time.Now().Add(-time.Hour)))
+	t.Setenv("FASTVULN_HOOK", "1")
 	project := t.TempDir()
 	manifest := filepath.Join(project, "package.json")
 	if err := os.WriteFile(manifest, []byte("{}\n"), 0o600); err != nil {

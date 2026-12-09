@@ -39,17 +39,15 @@ const pkg = PACKAGES.evil;
 const finding = /MAL-2026-e2e/;
 const refused = /fastvuln proxy: refuse .*(?:fv-evil|fv_evil)/;
 const python = (tool: Tool) => tool === "pip" || tool === "uv" || tool === "uvx" || tool === "poetry";
-const native = (tool: Tool) => tool !== "npx" && tool !== "uvx" && tool !== "yarn";
-
-function pythonRefusesExplicitSource(tool: Tool, scenario: Case): boolean {
-  return (tool === "pip" || tool === "uv") &&
+function wrapperRefusesExplicitSource(tool: Tool, scenario: Case): boolean {
+  return (tool === "pip" || tool === "uv" || tool === "uvx" || tool === "npx") &&
     (scenario === "Direct tarball / wheel URL" || scenario === "Git dependency");
 }
 
 export function coverageModes(tool: Tool, scenario: Case): Mode[] {
   const modes: Mode[] = ["proxy"];
-  if (native(tool)) modes.push("hook");
-  if (pythonRefusesExplicitSource(tool, scenario)) modes.push("combined");
+  if (tool !== "yarn") modes.push("hook");
+  if (wrapperRefusesExplicitSource(tool, scenario)) modes.push("combined");
   return modes;
 }
 
@@ -334,11 +332,11 @@ ${hook ? '\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n' : ""
           const r = await via(args, dir, wrapped, true);
           server.redirectMetadata(false);
           const served = server.served().slice(before).some((f) => /^fv[-_]evil-/.test(f));
-          if (mode !== "proxy" && pythonRefusesExplicitSource(tool, scenario)) {
-            // The default Python wrappers stop explicit sources before
+          if (mode !== "proxy" && wrapperRefusesExplicitSource(tool, scenario)) {
+            // The default wrappers stop explicit sources before
             // resolution. That is an input refusal, not a version verdict.
             assertion(r, label + " must refuse the input before any fixture request",
-              r.code === 2 && /direct or unsupported requirement refused/.test(r.out) &&
+              r.code === 2 && /direct or unsupported (?:npm )?requirement refused/.test(r.out) &&
               server.requests() === requests);
             if (mode === "combined") {
               assertion(r, label + " must record a started proxy with no download refused",

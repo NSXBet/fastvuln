@@ -128,6 +128,9 @@ const proxyUser = "fastvuln"
 type Config struct {
 	Hosts  []Host
 	Decide Decider
+	// Permit limits a resolver's transport before dialing. Without Hosts
+	// this is an admission-only proxy and leaves its TLS untouched.
+	Permit func(scheme, authority string) bool
 	// Recorder collects only counts and timings. Nil disables metrics.
 	Recorder *events.Recorder
 	// Upstream is the proxy to reach an authority through, nil for none
@@ -209,7 +212,7 @@ var defaultProxyDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * t
 
 // Start listens on a loopback port and serves until Close.
 func Start(cfg Config) (*Proxy, error) {
-	if cfg.Decide == nil {
+	if cfg.Decide == nil && (cfg.Permit == nil || len(cfg.Hosts) != 0) {
 		return nil, errors.New("installproxy: no Decider")
 	}
 	names := make([]string, 0, len(cfg.Hosts))
@@ -234,13 +237,13 @@ func Start(cfg Config) (*Proxy, error) {
 		cfg.dial = defaultProxyDial
 	}
 	authority := cfg.authority
-	if authority == nil {
+	if authority == nil && (len(names) != 0 || cfg.Permit == nil) {
 		var err error
 		if authority, err = NewAuthority(names); err != nil {
 			return nil, err
 		}
 	}
-	if cfg.leaf == nil {
+	if cfg.leaf == nil && authority != nil {
 		cfg.leaf = authority.Leaf
 	}
 	secret := make([]byte, 16)
@@ -519,6 +522,9 @@ func (p *Proxy) serveClient(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fastvuln install proxy: this is a proxy, not a server", http.StatusBadRequest)
 		return
 	}
+	if !p.admit(w, r.URL.Scheme, r.URL.Host) {
+		return
+	}
 	port := r.URL.Port()
 	if port == "" {
 		port = defaultPort(r.URL.Scheme)
@@ -531,12 +537,25 @@ func (p *Proxy) serveClient(w http.ResponseWriter, r *http.Request) {
 	p.forwardRequest(w, r)
 }
 
+func (p *Proxy) admit(w http.ResponseWriter, scheme, authority string) bool {
+	if p.cfg.Permit == nil || p.cfg.Permit(scheme, authority) {
+		return true
+	}
+	reason := fmt.Sprintf("fastvuln: resolution refused a connection outside the configured registry origins: %s://%s", scheme, authority)
+	p.recordRefusal(interceptedRequest{shown: authority}, reason, true)
+	http.Error(w, reason, http.StatusForbidden)
+	return false
+}
+
 // connect opens a tunnel. To an intercepted host the proxy is the other
 // end; to any other host it only moves bytes.
 func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 	name, port, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		http.Error(w, "fastvuln install proxy: CONNECT wants host:port", http.StatusBadRequest)
+		return
+	}
+	if !p.admit(w, "https", r.Host) {
 		return
 	}
 	hijacker, ok := w.(http.Hijacker)

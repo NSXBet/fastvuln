@@ -136,7 +136,7 @@ func TestWrapNpmLockfileFastPath(t *testing.T) {
 	if plan, _ := planNpm(npm, []string{"install"}); plan == nil || plan.resolve == nil {
 		t.Fatalf("plan %+v: want a resolution", plan)
 	}
-	for _, args := range [][]string{{"run", "build"}, {"--version"}, {"view", "install"}, {"exec", "--", "install"}} {
+	for _, args := range [][]string{{"run", "build"}, {"--version"}, {"view", "install"}} {
 		if plan, _ := planNpm(npm, args); plan != nil {
 			t.Fatalf("%v: installs nothing, got plan %+v", args, plan)
 		}
@@ -725,7 +725,7 @@ func TestUvRefusesUncheckedUpgradeAndRunInputs(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"sync", "--upgrade"}, {"sync", "-Pdemo"}, {"run", "--with", "demo", "pytest"},
+		{"sync", "--upgrade"}, {"sync", "-Pdemo"}, {"run", "--with-editable", "demo", "pytest"},
 		{"run", "--no-sync", "--with-requirements=req.txt", "pytest"}, {"run", "task.py"},
 		{"run", "--script", "task"}, {"run", "--no-project", "pytest"}, {"run", "-qw", "demo", "pytest"},
 	} {
@@ -844,7 +844,7 @@ func TestPythonRefusalRemedies(t *testing.T) {
 		{"pip", []string{"install", "-qr", "req.txt"}, "FASTVULN_HOOK=0"},
 		{"uv", []string{"sync", "--upgrade"}, "uv lock --upgrade"},
 		{"uv", []string{"run", "-Pdemo", "pytest"}, "uv lock --upgrade-package"},
-		{"uv", []string{"run", "--with", "demo", "pytest"}, "fastvuln uv add"},
+		{"uv", []string{"run", "--with-editable", "demo", "pytest"}, "fastvuln uv add"},
 		{"uv", []string{"run", "task.py"}, "FASTVULN_HOOK=0"},
 		{"uv", []string{"sync", "--script", "task.py"}, "FASTVULN_HOOK=0"},
 		{"uv", []string{"run", "-qw", "demo", "pytest"}, "FASTVULN_HOOK=0"},

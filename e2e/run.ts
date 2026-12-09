@@ -15,6 +15,7 @@ import { childEnvironment } from "./child-env";
 import { installGitNetworkGuard } from "./git-network";
 import { POETRY_VERSION, startWheelIndex } from "./poetry";
 import { proxyCoverage } from "./proxy-coverage";
+import { runcheck, runcheckBenchmark } from "./runcheck";
 import { BUILD_MARKER, DEFERRED_BUILD, EDITABLE, editableProject, HASH_PIN, MARKER_ENV, PACKAGES, PRIVATE_WHEEL, ROLLOVER, SOURCE_ONLY, startPipTLS, startServer, SUBPROJECT, VERSION } from "./server";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -879,9 +880,8 @@ const proxyCases: ProxyCase[] = [
     env: () => ({ FASTVULN_HOOK: "0" }), cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`],
     want: "refused", says: () => proxyRefused, served: false,
   },
-  // npm: exec is not an install command, so only the proxy stands in its way.
   { tool: "npm", name: "proxy, cold cache: npm exec of malware refused at the download", pkg: "evil", project: packageJSON,
-    cmd: (pkg) => ["fastvuln", "npm", "exec", "--yes", "--", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), served: false },
+    env: () => ({ FASTVULN_HOOK: "0" }), cmd: (pkg) => ["fastvuln", "npm", "exec", "--yes", "--", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), served: false },
   { tool: "npm", name: "proxy, cold cache: a clean package installs through it", pkg: "clean", project: packageJSON,
     cmd: (pkg) => ["fastvuln", "npm", "install", `${pkg}@${VERSION}`], want: "ok", says: proxyAllowed, served: true },
   { tool: "npm", name: "proxy, warm cache: the pre-install check still refuses", pkg: "evil", project: packageJSON,
@@ -899,11 +899,9 @@ const proxyCases: ProxyCase[] = [
     project: (dir) => writeFileSync(join(dir, "user.npmrc"), "proxy=http://127.0.0.1:1\nhttps-proxy=http://127.0.0.1:1\nnoproxy=127.0.0.1\n"),
     env: (dir) => ({ npm_config_userconfig: join(dir, "user.npmrc") }),
     cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
-  // The documented gap: npx has no pre-install check, and a cached package
-  // makes no request for the proxy to refuse.
-  { tool: "npx", name: "proxy, warm cache: not seen, the package runs (documented gap)", pkg: "evil",
+  { tool: "npx", name: "proxy, warm cache: pre-check refuses before the command", pkg: "evil",
     warm: (pkg) => ["npx", "--yes", `${pkg}@${VERSION}`],
-    cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "ok", says: itRan, silent: proxyRefused, served: false },
+    cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
 
   // pip: download is not an install command either.
   { tool: "pip", name: "proxy, cold cache: pip download of malware refused", pkg: "evil",
@@ -970,9 +968,9 @@ const proxyCases: ProxyCase[] = [
     cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
   { tool: "uvx", name: "proxy, cold cache: a clean package runs", pkg: "clean",
     cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "ok", says: itRan, served: true },
-  { tool: "uvx", name: "proxy, warm cache: not seen, the package runs (documented gap)", pkg: "evil",
+  { tool: "uvx", name: "proxy, warm cache: pre-check refuses before the command", pkg: "evil",
     warm: (pkg) => ["uvx", "--from", `${pkg}==${VERSION}`, pkg],
-    cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "ok", says: itRan, silent: proxyRefused, served: false },
+    cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
 ];
 
 const proxyNeeds: Record<ProxyCase["tool"], string[]> = { npm: ["npm"], npx: ["npx"], pip: ["python3"], uv: ["uv"], uvx: ["uvx"] };
@@ -1027,6 +1025,17 @@ for (const tool of ["npm", "npx", "pip", "uv", "uvx"] as const) {
     if (!ok) failed = true;
     results.push({ manager: tool, case: c.name, ok, detail: ok ? (c.want === "ok" ? "ran" : "refused") : `${problems.join("; ")}\n${indent(r.out)}`, ms: r.ms, code: r.code, out: r.out });
   }
+}
+
+try {
+  const runnerOptions = { server, work: WORK, db: FRESH, env, only, run };
+  const runs = await runcheck(runnerOptions);
+  results.push(...runs);
+  failed ||= runs.some((r) => !r.ok);
+  if (process.env.E2E_RUNCHECK_BENCH === "1") await runcheckBenchmark(runnerOptions);
+} catch (err) {
+  failed = true;
+  console.error(err);
 }
 
 try {
