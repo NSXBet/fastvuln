@@ -28,6 +28,8 @@ commands:
   stats     metrics of past syncs and checks (--since 24h, --json, --events)
   service   install, uninstall or print the background sync (systemd user timer, launchd agent)
   hook      install, uninstall or print a package manager's native install hook (pnpm, poetry)
+  shims     install, uninstall or print a directory of npm, pip, pip3 and uv shims
+            that check first; put it on PATH (or in mise.toml) instead of aliases
   npm, pip, uv
             run the package manager, checking what it installs first:
             fastvuln npm install, fastvuln uv sync, fastvuln pip install -r …
@@ -44,6 +46,9 @@ flags go before the arguments.
 `
 
 func main() {
+	if name, tool := shimTool(os.Args[0]); tool != "" {
+		os.Exit(wrapAs(name, tool, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
@@ -63,6 +68,8 @@ func main() {
 		os.Exit(service(os.Args[2:], os.Stdout, os.Stderr))
 	case "hook":
 		os.Exit(hook(os.Args[2:], os.Stdout, os.Stderr))
+	case "shims":
+		os.Exit(shims(os.Args[2:], os.Stdout, os.Stderr))
 	case "npm", "pip", "uv":
 		os.Exit(wrap(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "version", "--version":

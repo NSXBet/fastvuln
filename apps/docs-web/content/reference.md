@@ -23,6 +23,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln stats` | a summary of past syncs and checks from the [metrics log](freshness.md#metrics) |
 | `fastvuln service install\|uninstall\|print` | the [background sync](freshness.md#sync-in-the-background): a systemd user timer or a launchd agent |
 | `fastvuln hook install\|uninstall\|print pnpm\|poetry` | a package manager's [install hook](install-hooks.md) |
+| `fastvuln shims install\|uninstall\|print [--dir DIR]` | a directory of `npm`, `pip`, `pip3` and `uv` [shims](install-hooks.md#shims-instead-of-aliases) to put on `PATH`, or in [mise.toml](mise.md) |
 | `fastvuln npm\|pip\|uv <args>` | run the package manager after [checking what it installs](install-hooks.md#npm-pip-and-uv) |
 | `fastvuln version` | print the version |
 

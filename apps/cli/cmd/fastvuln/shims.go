@@ -1,0 +1,222 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// Shims: a directory of symlinks named npm, pip, pip3 and uv that all point
+// at this binary. Started under one of those names the binary behaves as
+// `fastvuln <tool> <args>` (see shimTool), so a directory on PATH covers every
+// way a tool is started: a shell, a script, a mise task, mise exec.
+//
+// No loop is possible: the shim directory comes first on PATH, but realTool
+// skips every PATH entry that resolves to this binary, so the shim never finds
+// itself and goes on to the real tool.
+
+// shimNames maps each shim to the policy it applies.
+var shimNames = map[string]string{"npm": "npm", "pip": "pip", "pip3": "pip", "uv": "uv"}
+
+// shimOrder lists the shims in a stable order.
+var shimOrder = []string{"npm", "pip", "pip3", "uv"}
+
+// shimTool returns what argv0 is a shim for: the name to look up on PATH and
+// the policy to apply, or empty strings when it is not one.
+func shimTool(argv0 string) (name, tool string) {
+	base := filepath.Base(argv0)
+	if i := strings.LastIndexAny(argv0, `/\`); i >= 0 {
+		base = argv0[i+1:] // a Windows path on any OS
+	}
+	name = strings.TrimSuffix(strings.ToLower(base), ".exe")
+	tool, ok := shimNames[name]
+	if !ok {
+		return "", ""
+	}
+	return name, tool
+}
+
+func shims(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 || (args[0] != "install" && args[0] != "uninstall" && args[0] != "print") {
+		fmt.Fprintln(stderr, "usage: fastvuln shims <install|uninstall|print> [--dir DIR]")
+		return 2
+	}
+	action := args[0]
+	fs := flag.NewFlagSet("shims "+action, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dir := fs.String("dir", "", "the shim directory (default <user config dir>/fastvuln/shims)")
+	if code, ok := parseFlags(fs, args[1:]); !ok {
+		return code
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "shims: unexpected argument %q\n", fs.Arg(0))
+		return 2
+	}
+	if runtime.GOOS == "windows" {
+		fmt.Fprintln(stderr, "shims: not supported on Windows yet (symlinks need privileges); use the aliases: see the install hooks guide")
+		return 1
+	}
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "shims: %v\n", err)
+		return 1
+	}
+	if *dir == "" {
+		*dir = filepath.Join(cfg, "fastvuln", "shims")
+	}
+	abs, err := filepath.Abs(*dir)
+	if err != nil {
+		fmt.Fprintf(stderr, "shims: %v\n", err)
+		return 1
+	}
+	switch action {
+	case "print":
+		fmt.Fprint(stdout, shimSnippets(abs))
+		return 0
+	case "uninstall":
+		removed, err := uninstallShims(abs)
+		if err != nil {
+			fmt.Fprintf(stderr, "shims: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stderr, "removed %d shim(s) from %s\n", len(removed), abs)
+		return 0
+	}
+	bin, err := shimBin(filepath.Join(cfg, "fastvuln"), stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "shims: %v\n", err)
+		return 1
+	}
+	if err := installShims(abs, bin); err != nil {
+		fmt.Fprintf(stderr, "shims: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stderr, "installed %s -> %s\n\nnext:\n\n%s", abs, bin, shimSnippets(abs))
+	return 0
+}
+
+// shimBin is the binary the shims point at: the pinned one, copied out of a
+// mise install directory too, which a version upgrade removes.
+func shimBin(configDir string, stderr io.Writer) (string, error) {
+	bin, err := pinnedBin(configDir, stderr)
+	if err != nil {
+		return "", err
+	}
+	if !inMiseInstalls(bin) {
+		return bin, nil
+	}
+	dst := filepath.Join(configDir, "bin", "fastvuln")
+	if err := copyExecutable(bin, dst); err != nil {
+		return "", fmt.Errorf("copy the binary out of the mise install directory: %w", err)
+	}
+	fmt.Fprintf(stderr, "fastvuln: copied the binary to %s (a mise install directory goes away on upgrade); run this command again after upgrading\n", dst)
+	return dst, nil
+}
+
+func inMiseInstalls(bin string) bool {
+	slashed := filepath.ToSlash(bin)
+	if data := os.Getenv("MISE_DATA_DIR"); data != "" && strings.HasPrefix(slashed, strings.TrimSuffix(filepath.ToSlash(data), "/")+"/installs/") {
+		return true
+	}
+	return strings.Contains(slashed, "/mise/installs/")
+}
+
+func shimSnippets(dir string) string {
+	return fmt.Sprintf(`shim directory: %[1]s
+
+1. Put it first on PATH, in your shell profile:
+
+     export PATH=%[2]s:"$PATH"
+
+2. Or let mise do it for a project, in mise.toml (it comes before the tools mise installs):
+
+     [env]
+     _.path = [%[3]q]
+
+Check with: which npm   (it should print %[4]s)
+`, dir, shellQuote(dir), dir, filepath.Join(dir, "npm"))
+}
+
+// shellQuote quotes s for a POSIX shell only when it needs it.
+func shellQuote(s string) string {
+	if !strings.ContainsAny(s, " \t\"'$`\\!&;|<>()*?[]{}#~") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ownedShim reports whether path is a symlink to a fastvuln binary: its
+// target is named fastvuln, or resolves to this binary or to the pinned one.
+func ownedShim(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return false
+	}
+	target, err := os.Readlink(path)
+	if err != nil {
+		return false
+	}
+	base := strings.TrimSuffix(filepath.Base(target), ".exe")
+	if base == "fastvuln" {
+		return true
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	return err == nil && resolved == self
+}
+
+// installShims links every shim in dir to bin. It replaces the links it owns
+// and refuses, before changing anything, a path that is anything else.
+func installShims(dir, bin string) error {
+	for _, name := range shimOrder {
+		path := filepath.Join(dir, name)
+		if _, err := os.Lstat(path); err == nil && !ownedShim(path) {
+			return fmt.Errorf("%s exists and is not a link to a fastvuln binary; move it away first", path)
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	for _, name := range shimOrder {
+		path := filepath.Join(dir, name)
+		tmp := filepath.Join(dir, ".fastvuln-"+name)
+		_ = os.Remove(tmp)
+		if err := os.Symlink(bin, tmp); err != nil {
+			return err
+		}
+		if err := os.Rename(tmp, path); err != nil { // atomic: no moment without a shim
+			_ = os.Remove(tmp)
+			return err
+		}
+	}
+	return nil
+}
+
+// uninstallShims removes the links it owns and leaves everything else; it
+// returns the names removed.
+func uninstallShims(dir string) ([]string, error) {
+	removed := make([]string, 0, len(shimOrder))
+	for _, name := range shimOrder {
+		path := filepath.Join(dir, name)
+		if !ownedShim(path) {
+			continue
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return removed, err
+		}
+		removed = append(removed, name)
+	}
+	_ = os.Remove(dir) // only when empty
+	return removed, nil
+}

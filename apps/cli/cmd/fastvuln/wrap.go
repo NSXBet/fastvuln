@@ -46,7 +46,14 @@ type installPlan struct {
 }
 
 func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	bin, err := realTool(tool)
+	return wrapAs(tool, tool, args, stdin, stdout, stderr)
+}
+
+// wrapAs is wrap for a tool started under another name (a shim named pip3
+// runs the real pip3 with the pip policy): name is what is looked up on PATH,
+// tool is the policy.
+func wrapAs(name, tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	bin, err := realTool(name)
 	if err != nil {
 		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 		return 127
@@ -63,7 +70,7 @@ func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer)
 			return code
 		}
 	}
-	return execTool(bin, tool, args, stdin, stdout, stderr)
+	return execTool(bin, name, args, stdin, stdout, stderr)
 }
 
 // checkInstall applies the install policy to what plan finds; 0 lets the
@@ -513,6 +520,7 @@ func runQuiet(cmd *exec.Cmd) error {
 func realTool(tool string) (string, error) {
 	self, _ := os.Executable()
 	self, _ = filepath.EvalSymlinks(self)
+	selfInfo, _ := os.Stat(self)
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if dir == "" {
 			dir = "."
@@ -523,6 +531,9 @@ func realTool(tool string) (string, error) {
 		}
 		if r, err := filepath.EvalSymlinks(p); err == nil && r == self {
 			continue
+		}
+		if info, err := os.Stat(p); err == nil && selfInfo != nil && os.SameFile(info, selfInfo) {
+			continue // a hard link to this binary
 		}
 		return p, nil
 	}

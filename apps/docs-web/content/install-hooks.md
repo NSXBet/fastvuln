@@ -70,6 +70,17 @@ The wrapper runs the real tool with the same arguments after checking what it is
 alias npm="fastvuln npm" pip="fastvuln pip" uv="fastvuln uv"
 ```
 
+### Shims instead of aliases
+
+An alias covers only your interactive shell. A directory of shims covers scripts, `mise run` tasks and `mise exec` too:
+
+```sh
+fastvuln shims install
+export PATH="$HOME/.config/fastvuln/shims:$PATH"   # the line `shims install` prints; the directory differs on macOS
+```
+
+`fastvuln shims install` links `npm`, `pip`, `pip3` and `uv` in that directory to the fastvuln binary. Run as one of them, fastvuln checks, then runs the real tool found further down `PATH`. `fastvuln shims uninstall` removes the links, and `fastvuln shims print` shows the directory and the snippets. To set it up for a whole project, see [Use it with mise](mise.md). Not on Windows yet.
+
 It is built to cost almost nothing:
 
 - A command that installs nothing (`npm run`, `uv lock`, `pip list`) is handed to the real tool at once, replacing the fastvuln process: about 2 ms.

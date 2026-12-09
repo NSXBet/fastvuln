@@ -2,7 +2,7 @@
 title: Embed it
 description: The Go SDK, the TypeScript client, and a long-running service that refreshes itself.
 group: Guides
-order: 5
+order: 6
 icon: blocks
 ---
 
