@@ -1,6 +1,6 @@
 ---
 title: Bun scanner
-description: Stop bun install before it writes a malicious or vulnerable package.
+description: Check the registry versions Bun supplies to its security scanner.
 group: Guides
 order: 4
 icon: package
@@ -8,7 +8,8 @@ icon: package
 
 # Bun scanner
 
-`@nsxbet/fastvuln-bun-scanner` implements Bun's security scanner API. Bun hands it every package it is about to install; it answers from the local database in one `fastvuln check` call, after a sync when the database is due.
+`@nsxbet/fastvuln-bun-scanner` implements Bun's security scanner API. It checks the exact npm registry versions Bun supplies. The check reads
+the local database, after a sync when one is due.
 
 ## Setup
 
@@ -28,7 +29,9 @@ icon: package
 
 ## What stops an install
 
-The policy is the one every [install hook](install-hooks.md#the-policy) applies.
+The scanner applies the [install policy](install-hooks.md#the-policy)
+to the versions it can check. See the [protection contract](protection-contract.md)
+for the scanner boundary.
 
 | Finding | Level | Effect |
 |---|---|---|
@@ -39,7 +42,10 @@ The policy is the one every [install hook](install-hooks.md#the-policy) applies.
 | Database older than its max age (2 hours), after the sync | error | install stopped; `FASTVULN_ALLOW_STALE=1` turns it into a warning |
 | `fastvuln` missing, or a check slower than `FASTVULN_TIMEOUT_MS` | error | install stopped |
 
-When the scanner gets no answer from the database, nothing is installed. Unknown verdicts warn by default, including git, tarball and local dependencies without a registry version. Set `FASTVULN_STRICT=1` to refuse them.
+When the scanner gets no usable OSV answer, it stops the covered install.
+Bun can already have downloaded and extracted packages into its cache.
+Unknown verdicts warn by default, including Git, tarball and local inputs
+without a registry version. Set `FASTVULN_STRICT=1` to refuse them.
 
 An [active exception](install-hooks.md#exceptions) removes only its matching finding. The scanner prints a warning with the exception details instead of returning that finding to Bun.
 

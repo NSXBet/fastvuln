@@ -1,6 +1,6 @@
 ---
 title: CI gate
-description: Fail a pull request on a known vulnerability, a reported malicious package, or a missing answer, before anything is installed.
+description: Scan the selected lockfiles before the dependency install step.
 group: Guides
 order: 2
 icon: workflow
@@ -8,7 +8,12 @@ icon: workflow
 
 # CI gate
 
-Put the gate before the install. `fastvuln scan` reads the lockfiles in the repository (`bun.lock`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, `requirements.txt` and the others the [security guide](security.md#10-know-what-is-not-checked) lists) and needs nothing installed: no `node_modules`, no virtualenv, no `bun install`. So the job can refuse a dependency before any package code runs on the runner. An install script, a `postinstall` hook or a `setup.py` has not run when the job fails, because the install step never started.
+Put the gate before the install. `fastvuln scan` reads the selected
+[lockfiles](security.md#10-know-what-is-not-checked) without installing
+dependencies. If the workflow honors a failure, the later install step
+does not start. Scripts, build backends or `setup.py` from that skipped
+step cannot run. The gate says nothing about steps that already ran.
+See the [protection contract](protection-contract.md).
 
 That order is the point of the gate. A scan after `bun install`, `npm ci`, `pnpm install`, `uv sync` or `pip install` may still fail the job, but a malicious package could already have run with the runner's network and any secrets the job holds.
 
@@ -69,9 +74,12 @@ jobs:
           bun install --frozen-lockfile
 ```
 
-List the exact lockfiles your frozen install consumes, relative to the checkout. The Bun example requires `bun.lock` and rejects the legacy binary lockfile. For multiple installs, separate paths with commas, for example `web/bun.lock,api/uv.lock`. A lockfile found as a symlink is reported as unreadable, not silently skipped.
+List the exact lockfiles your frozen install consumes, relative to the checkout. Keep the shadow-file guards, including symlinks. The Bun example scans only `bun.lock` and rejects the legacy binary path. A package-lock-only gate must reject `npm-shrinkwrap.json` because npm can use it instead and the scan can report zero packages. For multiple installs, separate paths with commas, for example `web/bun.lock,api/uv.lock`. A lockfile found as a symlink is reported as unreadable, not silently skipped.
 
-When the gate exits non-zero the step fails, the job stops, and the install step is skipped.
+Let the job stop if the gate fails. A passing gate still only covers
+the selected inputs. A requirements file that pins direct dependencies
+can leave transitive versions unscanned. Pin the full closure and make
+the install use it.
 
 The action applies no exceptions by default. With `exceptions: base`, it uses the base commit for pull requests targeting the default branch and the revision before the push for pushes to that branch. The action takes both revisions from the runner event and does not accept a caller-supplied SHA. Other events, other refs, and pushes without a previous revision apply no exceptions, and the summary says so. The gate and shims use the same selection. They never read exceptions from the checkout being checked or from machine policy.
 

@@ -83,7 +83,7 @@ func TestWrapNpmRefusesAndRestores(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plan, err := planNpm(npm, []string{"install", "lodash@4.17.20"})
+	plan, err := planNpm(npm, []string{"install", "lodash@4.17.20"}, nil)
 	if err != nil || plan == nil || plan.resolve == nil {
 		t.Fatalf("plan %+v, %v: want a resolution", plan, err)
 	}
@@ -107,18 +107,15 @@ func TestWrapNpmRefusesAndRestores(t *testing.T) {
 	}
 }
 
-func TestWrapNpmLockfileFastPath(t *testing.T) {
+func TestWrapNpmOnlyFrozenCommandsUseExistingLock(t *testing.T) {
 	wrapEnv(t, cacheRoot(t, time.Now().Add(-time.Hour)))
 	npm := fakeNpm(t, "")
 	t.Chdir(t.TempDir())
-	if err := os.WriteFile("package.json", []byte(`{}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile("package-lock.json", []byte(lockJSON(map[string]string{"lodash": "4.17.21"})), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{{"ci"}, {"install"}, {"--loglevel", "warn", "i"}} {
-		plan, err := planNpm(npm, args)
+	writeContractFile(t, "package.json", `{"dependencies":{"lodash":"^4.17.0"}}`)
+	writeContractFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{
+		"":{"dependencies":{"lodash":"^4.17.0"}},"node_modules/lodash":{"version":"4.17.21"}}}`)
+	for _, args := range [][]string{{"ci"}, {"cit"}} {
+		plan, err := planNpm(npm, args, nil)
 		if err != nil || plan == nil || plan.lockfile == "" {
 			t.Fatalf("%v: plan %+v, %v: want the lockfile", args, plan, err)
 		}
@@ -128,18 +125,117 @@ func TestWrapNpmLockfileFastPath(t *testing.T) {
 			t.Fatalf("%v: exit %d, stderr %s", args, code, stderr.String())
 		}
 	}
-	// A package.json newer than the lockfile: npm would relock.
-	future := time.Now().Add(time.Minute)
-	if err := os.Chtimes("package.json", future, future); err != nil {
-		t.Fatal(err)
-	}
-	if plan, _ := planNpm(npm, []string{"install"}); plan == nil || plan.resolve == nil {
-		t.Fatalf("plan %+v: want a resolution", plan)
+	for _, args := range [][]string{{"install"}, {"--loglevel", "warn", "i"}, {"update"}} {
+		plan, err := planNpm(npm, args, nil)
+		if err != nil || plan == nil || plan.resolve == nil || plan.lockfile != "" {
+			t.Fatalf("%v: plan %+v, error %v: want a preview even with a matching lock", args, plan, err)
+		}
+		if plan.npm == nil || plan.npm.args[len(args)-1] != "ci" {
+			t.Fatalf("%v: want frozen replay, got %+v", args, plan.npm)
+		}
 	}
 	for _, args := range [][]string{{"run", "build"}, {"--version"}, {"view", "install"}} {
-		if plan, _ := planNpm(npm, args); plan != nil {
+		if plan, _ := planNpm(npm, args, nil); plan != nil {
 			t.Fatalf("%v: installs nothing, got plan %+v", args, plan)
 		}
+	}
+}
+
+func TestWrapNpmSeparatesRunnerAndInstallOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"-p", "exec", "--yes", "--", "fixture"},
+		{"--yes", "exe", "--", "fixture"},
+		{"create", "fixture"},
+		{"ini", "fixture"},
+	} {
+		plan, err := planNpm("npm", args, nil)
+		if err != nil || plan == nil || plan.runner == nil || plan.resolve == nil {
+			t.Errorf("%v: want a checked runner plan, got %+v, %v", args, plan, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"-p", "install", "fixture"},
+		{"--depth", "1", "install", "fixture"},
+		{"--depth", "1", "exec", "fixture"},
+	} {
+		if plan, err := planNpm("npm", args, nil); err == nil || plan != nil {
+			t.Errorf("%v: want refusal, got %+v, %v", args, plan, err)
+		}
+	}
+}
+
+func TestWrapNpmPreviewsUnsatisfiedNewerLock(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeContractFile(t, "package.json", `{"dependencies":{"fixture":"^1.0.0"}}`)
+	writeContractFile(t, "package-lock.json", `{"lockfileVersion":3,"packages":{
+		"":{"dependencies":{"fixture":"^1.0.0"}},"node_modules/fixture":{"version":"2.0.0"}}}`)
+	if err := os.Chtimes("package.json", time.Unix(1, 0), time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	for _, sub := range []string{"install", "install-test"} {
+		plan, err := planNpm("npm", []string{sub}, nil)
+		if err != nil || plan == nil || plan.resolve == nil || plan.lockfile != "" {
+			t.Fatalf("%s: plan %+v, error %v: want a preview of the unsatisfied lock", sub, plan, err)
+		}
+	}
+}
+
+func TestWrapNpmInstallTestPreview(t *testing.T) {
+	for _, sub := range []string{"install-test", "it", "installTest", "install-t"} {
+		t.Run(sub, func(t *testing.T) {
+			npm := fakeNpm(t, lockJSON(map[string]string{"fixture": "1.0.0"}))
+			t.Chdir(t.TempDir())
+			if err := os.WriteFile("package.json", []byte("{}"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--loglevel", "warn", sub, "--tag", "next", "--", "fixture"}
+			plan, err := planNpm(npm, args, nil)
+			if err != nil || plan == nil || plan.resolve == nil {
+				t.Fatalf("plan %+v, %v: want a preview", plan, err)
+			}
+			if _, err := plan.resolve(t.Context(), nil); err != nil {
+				t.Fatal(err)
+			}
+			want := "--loglevel warn install --tag next --package-lock-only --ignore-scripts --no-audit --no-fund --loglevel=error -- fixture"
+			if log, err := os.ReadFile(os.Getenv("FAKE_LOG")); err != nil || strings.TrimSpace(string(log)) != want {
+				t.Fatalf("preview %q, %v, want %q", log, err, want)
+			}
+			if args[2] != sub {
+				t.Fatalf("caller's argv changed: %v", args)
+			}
+			if plan.npm == nil || plan.npm.args[2] != "install-ci-test" {
+				t.Fatalf("want frozen replay and test phase, got %+v", plan.npm)
+			}
+		})
+	}
+}
+
+func TestWrapNpmGlobalLocation(t *testing.T) {
+	for _, args := range [][]string{
+		{"-g", "install", "fixture"},
+		{"-g", "true", "install", "fixture"},
+		{"--location", "global", "install", "fixture"},
+		{"--location=global", "install", "fixture"},
+		{"install", "--location", "global", "fixture"},
+		{"install", "--location=global", "fixture"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			npm := fakeNpm(t, lockJSON(map[string]string{"fixture": "1.0.0"}))
+			t.Chdir(t.TempDir()) // No project: the plan must use its global scratch directory.
+			plan, err := planNpm(npm, args, nil)
+			if err != nil || plan == nil || plan.resolve == nil || len(plan.backup) != 0 {
+				t.Fatalf("plan %+v, %v: want global resolution", plan, err)
+			}
+			qs, err := plan.resolve(t.Context(), nil)
+			if err != nil || len(qs) != 1 || qs[0].Name != "fixture" {
+				t.Fatalf("queries %+v, %v", qs, err)
+			}
+			log, _ := os.ReadFile(os.Getenv("FAKE_LOG"))
+			if !strings.Contains(string(log), "install fixture --global=false --location=project --package-lock-only --ignore-scripts") ||
+				strings.Contains(string(log), "location=global") || strings.Contains(string(log), "global=true") || exists("package-lock.json") {
+				t.Fatalf("global preview %q or lockfile left in caller", log)
+			}
+		})
 	}
 }
 
@@ -496,7 +592,7 @@ func TestPythonWrapperBuildFlags(t *testing.T) {
 		t.Run(strings.Join(tc.args, " "), func(t *testing.T) {
 			for _, optIn := range []string{"0", "1"} {
 				t.Setenv(allowSourceBuild, optIn)
-				plan, err := planInstall(tc.tool, bin, tc.args)
+				plan, err := planInstall(tc.tool, bin, tc.args, nil)
 				if err != nil || plan == nil || plan.resolve == nil {
 					t.Fatalf("plan %+v, %v", plan, err)
 				}
@@ -849,7 +945,7 @@ func TestPythonRefusalRemedies(t *testing.T) {
 		{"uv", []string{"sync", "--script", "task.py"}, "FASTVULN_HOOK=0"},
 		{"uv", []string{"run", "-qw", "demo", "pytest"}, "FASTVULN_HOOK=0"},
 	} {
-		if _, err := planInstall(tc.tool, tc.tool, tc.args); err == nil ||
+		if _, err := planInstall(tc.tool, tc.tool, tc.args, nil); err == nil ||
 			strings.Contains(err.Error(), "\n") || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s %v: error %v, want one line with %q", tc.tool, tc.args, err, tc.want)
 		}

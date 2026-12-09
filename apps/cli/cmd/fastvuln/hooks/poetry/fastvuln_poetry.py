@@ -1,13 +1,12 @@
 """fastvuln Poetry plugin, installed by `fastvuln hook install poetry`.
 
-Every package Poetry is about to install or update is checked against the
-local fastvuln database before anything is downloaded: the plugin wraps the
-installer's Executor.execute, which every command that installs goes
-through (install, add, update, sync, lock --install...). One
-`fastvuln check --stdin --sync` call checks the whole batch; it syncs the
-database first when it is due.
+The plugin wraps the installer's Executor.execute. One
+`fastvuln check --stdin --sync` call checks eligible registry operations
+before the executor installs that batch. It syncs the database if due.
+Resolution, earlier plugin loading, and the root project build are
+outside this check.
 
-Blocks (the command fails, nothing installed): malware; a vulnerability at
+Blocks the executor batch: malware; a vulnerability at
 or above FASTVULN_FATAL_SEVERITY (default high; "none" only warns); no
 database, or one without PyPI; a stale database (FASTVULN_ALLOW_STALE=1
 only warns); and fastvuln itself failing. Lower vulnerabilities warn.

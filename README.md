@@ -1,9 +1,9 @@
 # fastvuln
 
-fastvuln checks packages before bun, pnpm, npm, uv, Poetry or pip installs
-them, and gates CI on a lockfile. It refuses known malware and high or
-critical vulnerabilities. Which install commands each hook covers, and which
-pass unchecked, is in [install hooks](apps/docs-web/content/install-hooks.md).
+fastvuln checks exact package versions at supported install boundaries and
+gates CI on selected lockfiles. The
+[protection contract](apps/docs-web/content/protection-contract.md) explains
+what each command checks and what can run before the check.
 
 ## What it does
 
@@ -61,10 +61,10 @@ fastvuln sync
 
 ## Protect installs
 
-A malicious package does its damage when it installs. Each hook below checks
-the packages before they are installed in the project. Every hook refuses
-malware, high and critical vulnerabilities, and a missing or stale database.
-It syncs first when the database is due.
+Package code can run during resolution as well as installation. Each
+integration checks the versions it receives at its own boundary. With the
+default install policy, covered checks refuse known malware, high and
+critical vulnerabilities, and a missing or stale required database.
 
 | Manager | Hook | Set up with |
 |---|---|---|
@@ -107,17 +107,21 @@ fastvuln scan --strict --sync .
 range in requirements.txt. `--json` writes a report that follows
 [`docs/schema/check-output.v1.json`](docs/schema/check-output.v1.json).
 
-Run the gate before the install. The scan reads the lockfile and needs
-nothing installed, so the job can refuse a dependency before `bun install`,
-`npm ci`, `pnpm install`, `uv sync` or `pip install` runs a single install
-script. In GitHub Actions, the action is the step right after checkout:
+Run the gate before the install and stop the job if the gate fails.
+The scan reads the selected lockfile without installing dependencies.
+The subsequent install must use the scanned dependency selection.
+For a gate that scans only `bun.lock`, keep the legacy-lock guard:
 
 ```yaml
 - uses: actions/checkout@<commit>
 - uses: NSXBet/fastvuln@<commit of the v1.2.3 tag>
   with:
     version: v1.2.3
-- run: bun install --frozen-lockfile
+    lockfiles: bun.lock
+- run: |
+    test ! -e bun.lockb
+    test ! -L bun.lockb
+    bun install --frozen-lockfile
 ```
 
 The [CI guide](apps/docs-web/content/ci.md) has the inputs, the shims for

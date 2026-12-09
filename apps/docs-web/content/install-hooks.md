@@ -8,7 +8,10 @@ icon: package-check
 
 # Install hooks
 
-A CI gate catches a bad dependency at merge time; an install hook catches it before it lands on a laptop or a build machine, which is when a malicious package runs its install scripts. fastvuln hooks into each package manager the way that manager allows, and applies one policy everywhere.
+A CI gate checks the selected lockfile before a later install step. An
+install integration checks the versions it sees at a package manager's
+install boundary. The [protection contract](protection-contract.md)
+explains what each layer checks and what can run before it.
 
 | Manager | Hook | Set up with |
 |---|---|---|
@@ -19,7 +22,10 @@ A CI gate catches a bad dependency at merge time; an install hook catches it bef
 | Poetry | a Poetry plugin around the installer | `fastvuln hook install poetry` |
 | pip | the same wrapper | `fastvuln pip …`, or the shims |
 
-Every hook checks the packages about to be installed before they are installed in the project, syncs the database first when it is due, and records the check in the [metrics log](freshness.md#metrics). Bun downloads and extracts packages into its cache before it asks the scanner; a refused package is in the cache, not in `node_modules`.
+When an integration checks package versions, it syncs the database first
+if due and records the check in the [metrics log](freshness.md#metrics).
+Bun may download and extract a refused package into its cache before it
+asks the scanner.
 
 <Diagram name="install-check" title="What happens on an install" />
 
@@ -42,7 +48,12 @@ export FASTVULN_FATAL_SEVERITY=low   # or medium, high, critical, none
 
 `low` refuses every unsuppressed vulnerability that has a severity. `none` refuses only unsuppressed malware. A vulnerability without a severity score is printed at every setting unless it is suppressed. The [CI gate](ci.md) is stricter: `fastvuln scan` exits 1 on any unsuppressed finding, whatever its severity.
 
-Git, URL, `file:` and directory dependencies have no registry version to look up, so they are not checked. An unknown verdict passes by default. The wrappers and Bun scanner warn, including when a suppression leaves an unknown result. Set `FASTVULN_STRICT=1` to refuse unknowns in those integrations. The [CI gate](ci.md) uses `--strict` by default.
+Git, URL, `file:` and directory dependencies may be skipped without a
+warning. With the proxy off, wrappers and the Bun scanner warn on
+unknown verdicts, including those left after suppression. Setting
+`FASTVULN_STRICT=1` refuses surfaced unknowns, not silent skips. pnpm and
+Poetry do not implement that switch. The [CI gate](ci.md) is strict by
+default and also refuses reported skipped lockfile entries.
 
 ### Exceptions
 
@@ -110,7 +121,11 @@ fastvuln hook install pnpm
 
 This writes `pnpmfile.cjs` to `~/.config/fastvuln/` (your user config directory) and points pnpm's `global-pnpmfile` setting at it, so every project on the machine is covered. It works with pnpm 10, 11 and 12. If pnpm already loads another global pnpmfile, the command refuses: merge the hooks by hand (`fastvuln hook print pnpm` prints the file) or replace it with `--force`.
 
-The hook starts one `fastvuln check --serve` process for the whole install and asks it package by package: about 14 µs a package once the process is up. It checks the lockfile in `preResolution`, so `pnpm install --frozen-lockfile` is covered, and every manifest pnpm resolves from the registry in `readPackage`, before anything is written to `node_modules`.
+The hook uses one `fastvuln check --serve` process per install. It checks
+eligible versions in the wanted lockfile at `preResolution`, including
+`pnpm install --frozen-lockfile`, and eligible registry manifests at
+`readPackage`. In the refusal probes the package was not linked into
+`node_modules`. The hook does not guard all fetches or local entries.
 
 `pnpm install --ignore-pnpmfile` skips it. Remove it with `fastvuln hook uninstall pnpm`.
 
@@ -124,7 +139,8 @@ fastvuln pip install -r requirements.txt
 fastvuln uv sync
 ```
 
-The wrapper checks what the real tool is about to install, then runs it.
+The wrapper checks the registry versions it finds in a selected lockfile
+or plan before the final install. See the [command-specific limits](protection-contract.md#command-specific-limits).
 Checked Python installs keep the same build restriction during both steps.
 To use the wrappers without thinking about it, alias the tools in your shell:
 
@@ -146,11 +162,13 @@ export PATH="$HOME/.config/fastvuln/shims:$PATH"
 
 If the directory already has an `npx`, `uvx`, `pnpm`, `yarn`, `bun` or `poetry` entry that fastvuln does not own, installation skips that entry and updates the other shims. Move the existing entry aside and rerun the install command to replace it.
 
-It is built to cost almost nothing:
+A wrapper does not resolve for every command.
 
-- A command that installs nothing (`npm run`, `uv lock`, `pip list`) is handed to the real tool at once, replacing the fastvuln process: about 2 ms.
-- A current lockfile can be checked in process for npm and for project
-  commands run through `uv run`.
+- A command outside the pre-check allowlist, such as `npm run` or
+  `pip list`, does not get an advisory pre-check. Some uv commands still
+  receive the build restriction.
+- Frozen npm commands check the selected lockfile directly. Project
+  commands run through `uv run` can also check a current lockfile.
 - Otherwise the tool resolves first without installing. npm resolves with
   scripts disabled. pip and uv pip provide install plans. `uv sync` checks
   the selected dry-run plan and installs from the checked lockfile.
@@ -167,9 +185,52 @@ fastvuln does not check them for vulnerabilities.
 
 | Tool | Pre-checked | Not pre-checked |
 |---|---|---|
-| npm | `install` and its aliases (`i`, `add`, ...), `ci`, `update`, `install-test`, `install-ci-test`, with or without `-g`. Also `npx`, `npm exec`, and `npm init` or `npm create` with a registry initializer | Bare `npm init`, `npm audit fix`, `npm dedupe`, `npm link`, `npm rebuild` |
+| npm | `install`, `i`, `add`, `ci`, `update`, `install-test` and `it`, `install-ci-test` and `cit`. For global installs, pass the package explicitly. Also `npx`, `npm exec`, and `npm init` or `npm create` with a registry initializer. | Bare `npm init`, `npm audit fix`, `npm dedupe`, `npm link`, `npm rebuild` |
 | pip | `pip install` | `pip download`, `pip wheel`, and `python -m pip`, which never starts the wrapper |
 | uv | `uv sync`, project `uv run`, `uv run --with` for registry requirements, `uv add` and `uv remove` when they sync, `uv pip install`, `uv pip sync`, `uvx` and `uv tool run` | Other `uv tool` commands, `uv build`, commands that only resolve or edit the lock |
+
+Every checked, non-frozen local npm install previews, even if the
+lockfile matches the root manifest. After the check, npm installs from
+the judged lock with `npm ci`. This replaces the contents of
+`node_modules` and can run root lifecycle scripts. For `npm install-test` and
+`npm it`, fastvuln previews with `npm install` and runs the final install
+and test with `npm install-ci-test`. An explicit frozen command, such
+as `npm ci` or `npm install-ci-test`, does not need a preview. A checked
+non-frozen `--package-lock-only` request stops after the preview.
+
+With the pre-check enabled, an unresolved install returns exit 2.
+Local installs need a `package.json` at the root npm selects, even
+if a parent has one. Global installs need an explicit package the
+scratch preview can check. Bare `npm install -g` is refused. npm
+does not support a frozen global install, so that preview cannot
+bind the final global tree.
+
+The wrapper refuses unrecognized options before the npm subcommand
+with exit 2. For example, put `--depth` after `install`. Modeled
+leading options such as `-g` and `--location global` are allowed.
+The wrapper uses npm 11's command names, aliases and unique
+abbreviations to select the check. Use the full command name
+if it refuses an ambiguous spelling.
+
+When a global install names a package, an effective `location=global`
+works like `-g`. Set it in npm configuration or pass it on either side
+of the subcommand.
+The npm wrapper refuses `--prefix`, `-C`, their other spellings, and
+prefix overrides from the environment. Remove the override and run from
+the target project directory. For checked local installs, the wrapper
+asks npm for the effective root. If npm selects a workspace root above
+the current member, fastvuln exits 2. Start at that root with
+`--workspace` to select a member.
+
+A preview must write a fresh lockfile, even when the final command uses
+`--no-save`. Disabling the lockfile, through a flag such as
+`--no-package-lock` or npm configuration, returns exit 2 before the
+install. On refusal, or after a local `--no-save` replay exits, the
+wrapper attempts to restore the original root and member manifests and
+lock. The replay uses the judged files and keeps the installed
+`node_modules`. The wrapper names any path it leaves alone because
+the path changed identity or type, or its bytes differ from the
+post-preview snapshot. It does not write through replacement symlinks.
 
 With the [install proxy](#the-install-proxy) on, the wrapped commands in the last column can be checked when they request a recognized file from a listed registry through it.
 
@@ -379,7 +440,7 @@ When the wrapper has a pre-install check, it still runs before the install. `FAS
 - **Pip upstreams.** The proxy uses `PIP_PROXY`, then the wrapped command's section (such as `[install]` or `[download]`), then `[global]`. A checked install uses its install settings for staging too. Pip ignores `NO_PROXY` when an explicit upstream is configured in `PIP_PROXY` or `pip.conf`. The wrapper refuses pip's `--proxy` flag whenever the install proxy is enabled, even if the pre-check is off. Use `PIP_PROXY` or `pip.conf` instead.
 - **Your TLS trust.** The proxy respects explicit CA bundles. For npm, npx, pnpm, Yarn, Bun and Poetry, it reads the selected runtime's default roots when no bundle is configured. It refuses to start if it cannot identify those roots. For Node and Bun, `NODE_EXTRA_CA_CERTS` adds roots instead of replacing them. The [reference](reference.md#behind-the-install-proxy) lists the variables changed for the child.
 - **Idle connections.** Uploads, response bodies, tunnels and upgraded connections close after 30 seconds without progress. An idle tunnel alone does not make the install fail.
-- **Startup.** npm, npx and pip need one local configuration query before the proxy starts. The query does not contact a registry.
+- **Startup.** npm, npx and pip need a local configuration query before the proxy starts. If the npm launcher hides its Node executable, the wrapper also queries npm for the runtime path. These queries do not contact a registry.
 
 The proxy also runs `fastvuln pnpm`, `fastvuln yarn`, `fastvuln bun` and `fastvuln poetry`, or their PATH shims. With the proxy off, these commands run unchanged. The pnpm and Poetry hooks and the Bun scanner remain separate. Installing their shims does not install their hooks or scanner.
 
@@ -531,7 +592,14 @@ or registry configurations.
 fastvuln hook install poetry
 ```
 
-This adds a small plugin to Poetry (`poetry self add`). It wraps Poetry's installer, which every command that installs goes through (`install`, `add`, `update`, `sync`), and checks the whole batch of packages to install or update in one call, before any of them is downloaded. Checked with Poetry 2.5. Remove it with `fastvuln hook uninstall poetry`.
+This adds a plugin to Poetry (`poetry self add`). It checks eligible
+registry dependency operations passed to Poetry's executor by commands
+such as `install`, `add`, `update` and `sync`. A refusal stops that
+batch before the executor installs it. The check does not cover plugin
+activation, solver metadata work or the root build. If no eligible
+operations exist, Poetry can build and install the current project
+without a dependency verdict. `poetry install --no-root` skips that root
+step. Remove the plugin with `fastvuln hook uninstall poetry`.
 
 ## Settings
 
@@ -551,4 +619,5 @@ The hooks, the wrappers and the Bun scanner read the same variables.
 | `FASTVULN_BIN` | the binary that installed the hook | the `fastvuln` the hook runs |
 | `FASTVULN_CACHE_DIR`, `FASTVULN_OCI_REPO` | | where the database lives, and the stream it syncs from |
 
-Every hook was checked end to end against a local registry and index: `mise run e2e` installs a clean, a low, a high and a malicious package with each manager, against a fresh, a stale and a missing database, with a working and a failing sync.
+See the [generated observations](protection-contract.md#e2e-command-observations)
+for exact invocations, fixture conditions and unproven cases.

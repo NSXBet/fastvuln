@@ -100,13 +100,16 @@ They exist only in an interactive Bash, Zsh or Fish shell where `mise activate` 
 
 | Covered | Not covered |
 |---|---|
-| `npm install`, `npm ci`, `npm update` | `npm exec` and `npx` |
+| `npm install`, `npm ci`, `npm update`, `npm exec`, `npx`, `npm init` and `npm create` with a registry initializer | Bare `npm init`, `npm audit fix` |
 | `pip install` (also as `pip3`) | `pip download` |
-| `uv sync`, `uv add`, `uv pip install` | `uv tool install` and `uvx` |
+| `uv sync`, `uv add`, `uv pip install`, `uvx`, `uv tool run` | `uv tool install` |
 | Bun, with the scanner in `bunfig.toml` | Bun, in a project without it |
 | pnpm and Poetry, once their hook is installed | `pnpm install --ignore-pnpmfile` |
 
-The checked commands are the ones [Install hooks](install-hooks.md#npm-uv-and-pip) lists. Commands that install nothing go straight to the real tool. `FASTVULN_HOOK=0` skips the check for one command.
+Check the [protection contract](protection-contract.md) for exact command
+boundaries and gaps. `FASTVULN_HOOK=0` skips the wrapper's pre-check for one
+command. It does not disable an enabled download proxy or the configured
+Bun scanner.
 
 A shim can only wrap what it is named after. A tool that runs `npm` by its absolute path skips it.
 

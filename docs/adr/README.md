@@ -26,6 +26,7 @@ with a new one rather than rewriting it.
 | [0019](0019-data-sources.md) | One local database per advisory source | Proposed |
 | [0020](0020-exceptions.md) | Scoped advisory exceptions with expiry | Proposed |
 | [0021](0021-wrapper-source-builds.md) | Restrict source builds in checked Python installs | Proposed |
+| [0022](0022-protection-contract.md) | State the install protection boundary per command | Proposed |
 
 ## Template
 

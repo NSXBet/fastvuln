@@ -12,6 +12,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { childEnvironment } from "./child-env";
+import { checkBlock, checkDefaults, primaryLayers, primaryScenarios, proxyScenarios, recordRows, render, replaceBlock, requiredRows, unproven, type Row } from "./contract";
+import { contractProbes } from "./contract-probes";
 import { installGitNetworkGuard } from "./git-network";
 import { POETRY_VERSION, startWheelIndex } from "./poetry";
 import { proxyCoverage } from "./proxy-coverage";
@@ -27,6 +29,16 @@ const show = process.env.E2E_SHOW === "1";
 const childBase = childEnvironment(process.env);
 const pythonGuard = join(import.meta.dir, "poetry-network");
 const networkViolation = join(WORK, "network-violation");
+const contractMode = process.env.E2E_CONTRACT;
+if (contractMode && contractMode !== "check" && contractMode !== "update") throw new Error("E2E_CONTRACT must be check or update");
+if (contractMode && (process.env.E2E_ONLY || !process.env.E2E_REQUIRE)) {
+  throw new Error("the protection contract requires the full E2E run (E2E_REQUIRE=1, no E2E_ONLY)");
+}
+if (contractMode === "update" && process.env.CI === "true") throw new Error("CI cannot update the protection contract");
+const contractRows: Row[] = [];
+const available = new Set<string>();
+const observe = (id: string, argv: string[], layer: string, scenario: string, observed: string, ok: boolean) =>
+  contractRows.push({ id, argv, layer, scenario, observed, failed: !ok });
 
 type Run = { code: number; out: string; stdout: string; ms: number };
 
@@ -269,7 +281,9 @@ const managers: Manager[] = [
       // installed: install it first, then configure it.
       const bunfig = join(BUN_TEMPLATE, "bunfig.toml");
       writeFileSync(bunfig, `[install]\nregistry = "${server.url}/npm/"\n`);
-      await must("bun: install the scanner", run([process.execPath, "install"], { cwd: BUN_TEMPLATE, env: { ...env, FASTVULN_CACHE_DIR: FRESH } }));
+      const argv = [process.execPath, "install"];
+      await must("bun: install the scanner", run(argv, { cwd: BUN_TEMPLATE, env: { ...env, FASTVULN_CACHE_DIR: FRESH } }));
+      observe("bun-bootstrap", argv, "Scanner not configured", "Install the packed scanner", "Scanner installed before activation", existsSync(join(BUN_TEMPLATE, "node_modules/@nsxbet/fastvuln-bun-scanner")));
       writeFileSync(bunfig, `[install]\nregistry = "${server.url}/npm/"\n\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n`);
     },
     project: (dir) => cpSync(BUN_TEMPLATE, dir, { recursive: true }),
@@ -334,7 +348,7 @@ const managers: Manager[] = [
       await must("pip: venv", run(["python3", "-m", "venv", venv], { env }));
       const pipBin = join(WORK, "pip-bin");
       mkdirSync(pipBin);
-      symlinkSync(join(venv, "bin", "pip"), join(pipBin, "pip"));
+      for (const name of ["pip", "pip3"]) symlinkSync(join(venv, "bin", name), join(pipBin, name));
       env.PATH = `${pipBin}:${env.PATH}`;
     },
     project: () => {},
@@ -398,6 +412,7 @@ for (const m of managers) {
     continue;
   }
   await m.setup?.();
+  available.add(m.name);
   for (const c of cases) {
     const dir = join(WORK, "cases", `${m.name}-${cases.indexOf(c)}`);
     mkdirSync(dir, { recursive: true });
@@ -432,13 +447,18 @@ for (const m of managers) {
     const pkg = PACKAGES[c.pkg];
     const before = server.feedRequests();
     server.feedDown(c.feed === "down");
-    const r = await run(m.install(pkg), { cwd: dir, env: caseEnv }).finally(() => server.feedDown(false));
+    const argv = m.install(pkg);
+    const r = await run(argv, { cwd: dir, env: caseEnv }).finally(() => server.feedDown(false));
     const installed = m.installed(dir, pkg);
     const got = r.code === 0 && installed ? "installed" : r.code !== 0 && !installed ? "refused" : `exit ${r.code}, ${installed ? "" : "not "}installed`;
     const contacted = server.feedRequests() > before;
     const feedOK = c.feed === "off" ? !contacted && !/aikido/i.test(r.out) : c.feed !== "down" || contacted;
     const ok = got === c.want && (c.why?.every((why) => why.test(r.out)) ?? true) && feedOK && !r.out.includes("osv.dev/vulnerability/AIKIDO-MALWARE");
     if (!ok) failed = true;
+    const scenario = primaryScenarios[c.name as keyof typeof primaryScenarios];
+    const layer = primaryLayers[m.name as keyof typeof primaryLayers];
+    if (scenario) observe(`install-${m.name}-${scenario}`, argv, layer, c.name,
+      got === "refused" ? "Fastvuln refused" : c.feed === "down" ? "Feed warning, package installed" : "Package installed", ok);
     results.push({ manager: m.name, case: c.name, ok, detail: ok ? got : `want ${c.want}, got ${got}; feed requests: ${server.feedRequests() - before}\n${indent(r.out)}`, ms: r.ms, code: r.code, out: r.out });
   }
   if (m.name === "pip" || m.name === "uv") {
@@ -493,7 +513,8 @@ for (const m of managers) {
         (installer.project ?? m.project)(dir, BUILD_MARKER);
         const marker = join(WORK, "markers", `${installer.name.replace(" ", "-")}-${optIn}`);
         mkdirSync(join(WORK, "markers"), { recursive: true });
-        const r = await run(installer.install(BUILD_MARKER), { cwd: dir, env: {
+        const argv = installer.install(BUILD_MARKER);
+        const r = await run(argv, { cwd: dir, env: {
           ...env,
           FASTVULN_CACHE_DIR: FRESH,
           FASTVULN_ALLOW_SOURCE_BUILD: optIn ? "1" : undefined,
@@ -507,6 +528,10 @@ for (const m of managers) {
           ? r.code === 0 && installed && hooks.includes("build_wheel")
           : r.code === 2 && !installed && !existsSync(marker) && /FASTVULN_ALLOW_SOURCE_BUILD=1/.test(r.out);
         if (!ok) failed = true;
+        if (!optIn && (installer.name === "uv sync" || installer.name === "uv pip")) {
+          observe(installer.name === "uv sync" ? "uv-sync" : "uv-pip-install", argv, "CLI wrapper",
+            "Source-only dependency", "Refused. No build backend marker", ok);
+        }
         results.push({
           manager: m.name, case: `${installer.name}: build backend ${optIn ? "runs with source opt-in" : "never runs"}`, ok, ms: r.ms, out: r.out,
           detail: `exit ${r.code}, ${installed ? "installed" : "not installed"}, hooks run: ${hooks.join(" ") || "none"}${ok ? "" : `\n${indent(r.out)}`}`,
@@ -563,9 +588,11 @@ for (const m of managers) {
         writeFileSync(join(dir, "requirements.txt"), "-r inputs.txt\n");
         writeFileSync(join(dir, "inputs.txt"), inputs);
         const native = await run(["pip", "install", "--dry-run", "-r", "requirements.txt"], { cwd: dir, env: pipEnv });
-        const wrapped = await run(["fastvuln", "pip", "install", "--target", "site", "-r", "requirements.txt"], { cwd: dir, env: pipEnv });
+        const argv = ["fastvuln", "pip", "install", "--target", "site", "-r", "requirements.txt"];
+        const wrapped = await run(argv, { cwd: dir, env: pipEnv });
         const ok = native.code === 0 && wrapped.code === 0 && m.installed(dir, name);
         if (!ok) failed = true;
+        if (name === HASH_PIN) observe("pip-requirements", argv, "CLI wrapper", "Requirements with a user hash", "Pinned wheel installed", ok);
         results.push({ manager: m.name, case: `pip: ${label}`, ok, ms: native.ms + wrapped.ms, out: wrapped.out,
           detail: `preview exit ${native.code}, wrapper exit ${wrapped.code}${ok ? "" : `\n${indent(native.out + wrapped.out)}`}` });
       }
@@ -628,13 +655,15 @@ for (const m of managers) {
         mkdirSync(resolveDir, { recursive: true });
         pyproject(resolveDir);
         const markerPath = join(resolveDir, "build-hooks");
-        const resolve = await run(["fastvuln", "uv", ...args], {
+        const argv = ["fastvuln", "uv", ...args];
+        const resolve = await run(argv, {
           cwd: resolveDir, env: { ...env, UV_CACHE_DIR: join(resolveDir, "cache"), UV_NO_BUILD: "0",
             [MARKER_ENV]: markerPath, FASTVULN_CACHE_DIR: FRESH },
         });
         const hooksRan = existsSync(markerPath);
         const safe = resolve.code !== 0 && !hooksRan;
         if (!safe) failed = true;
+        if (args[0] === "add") observe("uv-edit-only", argv, "Build restriction only", "Source metadata would build", "Failed with no build backend marker", safe);
         results.push({ manager: m.name, case: `uv ${name}: no source metadata build`, ok: safe, ms: resolve.ms, out: resolve.out,
           detail: `exit ${resolve.code}, hooks ran: ${hooksRan}${safe ? "" : `\n${indent(resolve.out)}`}` });
       }
@@ -644,9 +673,11 @@ for (const m of managers) {
       pyproject(syncDir, "", [`${PACKAGES.vuln}==${VERSION}`]);
       const uvEnv = { ...env, FASTVULN_CACHE_DIR: FRESH };
       await must("uv: seed an installed vulnerable dependency", run(["uv", "sync"], { cwd: syncDir, env: uvEnv }));
-      const unchanged = await run(["fastvuln", "uv", "sync", "--locked"], { cwd: syncDir, env: uvEnv });
+      const lockedArgv = ["fastvuln", "uv", "sync", "--locked"];
+      const unchanged = await run(lockedArgv, { cwd: syncDir, env: uvEnv });
       const blocked = unchanged.code === 1 && unchanged.out.includes(`high vulnerability in ${PACKAGES.vuln}@${VERSION}`);
       if (!blocked) failed = true;
+      observe("uv-sync-locked", lockedArgv, "CLI wrapper", "Blocked version already installed", "Fastvuln refused", blocked);
       results.push({
         manager: m.name, case: "uv sync: already-installed vulnerable dependency", ok: blocked,
         ms: unchanged.ms, out: unchanged.out, detail: `exit ${unchanged.code}${blocked ? "" : `\n${indent(unchanged.out)}`}`,
@@ -666,7 +697,8 @@ for (const m of managers) {
         const snapshot = (file: string) => readFileSync(join(dir, file), "utf8");
         const manifest = snapshot("pyproject.toml"), lock = snapshot("uv.lock");
         const before = server.served().length;
-        const r = await run(["fastvuln", "uv", "remove", "--offline", remove], {
+        const argv = ["fastvuln", "uv", "remove", "--offline", remove];
+        const r = await run(argv, {
           cwd: dir, env: { ...removeEnv, FASTVULN_PROXY: proxy ? "1" : "0",
             FASTVULN_PROXY_HOSTS: `pypi=${new URL(server.url).host}` },
         });
@@ -676,6 +708,8 @@ for (const m of managers) {
           : r.code === 0 && m.installed(dir, remaining) && !m.installed(dir, remove) &&
             !snapshot("pyproject.toml").includes(remove) && !snapshot("uv.lock").includes(remove));
         if (!ok) failed = true;
+        if (!proxy && remaining === PACKAGES.vuln) observe("uv-remove-offline", argv, "CLI wrapper",
+          "Offline, blocked dependency remains", "Refused with no package transfer. Files restored", ok);
         results.push({ manager: m.name, case: `uv remove: ${label}`, ok, ms: r.ms, out: r.out,
           detail: `exit ${r.code}${ok ? "" : `\n${indent(r.out)}`}` });
       }
@@ -747,6 +781,7 @@ for (const m of managers) {
         stale.code === 2 && !stale.out.includes("ran-user-command") && stale.out.includes("fastvuln uv sync") &&
         readFileSync(join(runDir, "uv.lock"), "utf8") === originalLock && !m.installed(runDir, PACKAGES.clean);
       if (!refused) failed = true;
+      observe("uv-run", runArgs, "CLI wrapper", "Stale project lock", "Refused. User command did not run", refused);
       results.push({
         manager: m.name, case: "uv run: stale lock after editing dependencies", ok: refused,
         ms: current.ms + stale.ms, out: stale.out,
@@ -802,13 +837,15 @@ version = "${VERSION}"
 source = { registry = "${index}" }
 sdist = { url = "${source}" }
 `);
-        const r = await run(["fastvuln", "uv", "sync", "--frozen", ...(extra ? ["--extra", "source"] : [])], {
+        const argv = ["fastvuln", "uv", "sync", "--frozen", ...(extra ? ["--extra", "source"] : [])];
+        const r = await run(argv, {
           cwd: dir,
           env: { ...env, FASTVULN_CACHE_DIR: FRESH },
         });
         const clean = m.installed(dir, PACKAGES.clean);
         const ok = extra ? r.code === 2 && !clean && /source build/.test(r.out) : r.code === 0 && clean;
         if (!ok) failed = true;
+        if (!extra) observe("uv-sync-frozen", argv, "CLI wrapper", "Unselected source-only extra", "Selected wheel installed", ok);
         results.push({
           manager: m.name, case: `uv sync: source extra ${extra ? "selected" : "not selected"}`, ok, ms: r.ms, out: r.out,
           detail: `exit ${r.code}${ok ? "" : `\n${indent(r.out)}`}`,
@@ -889,7 +926,7 @@ const proxyCases: ProxyCase[] = [
     warm: (pkg) => ["npm", "install", "--prefix", "warm", `${pkg}@${VERSION}`],
     cmd: (pkg) => ["fastvuln", "npm", "install", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: proxyRefused, served: false },
 
-  { tool: "npx", name: "proxy, cold cache: malware refused at the download", pkg: "evil",
+  { tool: "npx", name: "proxy, cold cache: malware refused before the command", pkg: "evil",
     cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
   { tool: "npx", name: "proxy, cold cache: a high vulnerability refused at the download", pkg: "vuln",
     cmd: (pkg) => ["fastvuln", "npx", "--yes", `${pkg}@${VERSION}`], want: "refused", says: blockedBy("GHSA-e2e-vuln"), silent: /^ran /m, served: false },
@@ -965,7 +1002,7 @@ const proxyCases: ProxyCase[] = [
     warm: (pkg) => ["uv", "run", "--no-project", "--with", `${pkg}==${VERSION}`, "python", "-c", "pass"],
     cmd: (pkg) => ["fastvuln", "uv", "add", `${pkg}==${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: proxyRefused, served: false },
 
-  { tool: "uvx", name: "proxy, cold cache: malware refused at the download", pkg: "evil",
+  { tool: "uvx", name: "proxy, cold cache: malware refused before the command", pkg: "evil",
     cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: /^ran /m, served: false },
   { tool: "uvx", name: "proxy, cold cache: a clean package runs", pkg: "clean",
     cmd: (pkg) => ["fastvuln", "uvx", "--from", `${pkg}==${VERSION}`, pkg], want: "ok", says: itRan, served: true },
@@ -1009,7 +1046,8 @@ for (const tool of ["npm", "npx", "pip", "uv", "uvx"] as const) {
     if (c.warm) await must(`${tool}: warm the cache with ${pkg}`, run(c.warm(pkg), { cwd: dir, env: toolEnv }));
     const before = server.served().length;
     const beforeVia = userProxySeen.length;
-    const r = await run(c.cmd(pkg), {
+    const argv = c.cmd(pkg);
+    const r = await run(argv, {
       cwd: dir,
       env: { ...toolEnv, FASTVULN_PROXY: "1", FASTVULN_PROXY_HOSTS: `${proxyGroup[tool] === "npm" ? "npm" : "pypi"}=${new URL(server.url).host}`, FASTVULN_PROXY_DEBUG: "1" },
     });
@@ -1024,13 +1062,22 @@ for (const tool of ["npm", "npx", "pip", "uv", "uvx"] as const) {
     ].filter(Boolean);
     const ok = problems.length === 0;
     if (!ok) failed = true;
+    const scenario = proxyScenarios[c.name];
+    if (scenario) {
+      const runnerCombined = (tool === "npx" || tool === "uvx") && (scenario === "cold" || scenario === "warm-check");
+      const layer = runnerCombined || scenario === "warm-check" ? "CLI wrapper, proxy enabled" : "Opt-in proxy";
+      const observed = runnerCombined ? "Refused before the command ran or the fixture delivered the package" :
+        scenario === "warm-check" ? "Wrapper refused without an artifact transfer" :
+          scenario === "pip-stage" ? "Preview and staging transfers seen by proxy" : "Refusal before artifact transfer";
+      observe(`proxy-${tool}-${scenario}`, argv, layer, c.name, observed, ok);
+    }
     results.push({ manager: tool, case: c.name, ok, detail: ok ? (c.want === "ok" ? "ran" : "refused") : `${problems.join("; ")}\n${indent(r.out)}`, ms: r.ms, code: r.code, out: r.out });
   }
 }
 
 try {
   const runnerOptions = { server, work: WORK, db: FRESH, env, only, run };
-  const runs = await runcheck(runnerOptions);
+  const runs = await runcheck({ ...runnerOptions, observe: (row) => contractRows.push(row) });
   results.push(...runs);
   failed ||= runs.some((r) => !r.ok);
   if (process.env.E2E_RUNCHECK_BENCH === "1") await runcheckBenchmark(runnerOptions);
@@ -1040,15 +1087,37 @@ try {
 }
 
 try {
-  await proxyCoverage({ root: ROOT, work: WORK, env, db: FRESH, bunTemplate: BUN_TEMPLATE,
-    only, poetryPythonPath: existsSync(POETRY_PLUGIN) ? poetryPythonPath : undefined, extraNpm, run });
+  await contractProbes({
+    root: ROOT, work: WORK, env: { ...env, FASTVULN_CACHE_DIR: FRESH, FASTVULN_SYNC: "0" }, run, rows: contractRows,
+    available, bunTemplate: BUN_TEMPLATE, poetryPath: [pythonGuard, POETRY_PLUGIN].join(delimiter),
+    index: `${server.url}/simple/`, installedPython: sitePackages,
+  });
+  await proxyCoverage({
+    root: ROOT, work: WORK, env, db: FRESH, bunTemplate: BUN_TEMPLATE,
+    only, poetryPythonPath: existsSync(POETRY_PLUGIN) ? poetryPythonPath : undefined, extraNpm, run,
+    observeProxyCommand: (id, argv, scenario, observed) =>
+      observe(id, argv, "PATH shim and opt-in proxy", scenario, observed, true),
+  });
+  if (contractMode && !failed) {
+    const rendered = render(recordRows(requiredRows, contractRows), unproven);
+    const path = join(ROOT, "apps/docs-web/content/protection-contract.md");
+    const previous = readFileSync(path, "utf8");
+    const adrDir = join(ROOT, "docs/adr");
+    checkDefaults(previous, (number) => {
+      const files = readdirSync(adrDir).filter((f) => f.startsWith(number + "-") && f.endsWith(".md"));
+      return files.length === 1 ? readFileSync(join(adrDir, files[0]!), "utf8") : undefined;
+    });
+    if (contractMode === "update") writeFileSync(path, replaceBlock(previous, rendered));
+    else checkBlock(previous, rendered);
+    console.log(`ok   protection contract: ${contractRows.length} verified checkout observations`);
+  }
 } catch (err) {
   failed = true;
   console.error(err);
+} finally {
+  server.stop();
+  userProxy.close();
 }
-
-server.stop();
-userProxy.close();
 console.log(`      ${"Manager".padEnd(7)} ${"Case".padEnd(66)} ${"Time".padStart(8)} Exit Result`);
 for (const r of results) {
   console.log(`${r.ok ? "ok  " : "FAIL"} ${r.manager.padEnd(7)} ${r.case.padEnd(66)} ${r.ms ? `${Math.round(r.ms)} ms`.padStart(8) : "".padStart(8)} ${String(r.code ?? "-").padStart(4)} ${r.ok ? r.detail : ""}`);

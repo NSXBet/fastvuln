@@ -226,10 +226,7 @@ func TestOneLinePerProcess(t *testing.T) {
 		}, want{0, "check", "", 0}, true},
 		{"wrapper resolution fails", func(t *testing.T, root string) proc {
 			p := npmProject(t, root, "4.17.21", "i", "missing")
-			bin := filepath.Dir(os.Getenv("FAKE_LOG"))
-			if err := os.WriteFile(filepath.Join(bin, "npm"), []byte("#!/bin/sh\nexit 7\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
+			p.env = append(p.env, "FAKE_NPM_EXIT=7")
 			return p
 		}, want{2, "check", events.ErrOther, 2}, true},
 		{"wrapper tool missing", func(t *testing.T, _ string) proc {
@@ -270,7 +267,8 @@ func TestOneLinePerProcess(t *testing.T) {
 			if log := os.Getenv("FAKE_LOG"); c.want.code == 0 && c.script {
 				// The caller's generic context is left alone, not replaced by ours.
 				data, err := os.ReadFile(log)
-				if err != nil || !strings.HasSuffix(string(data), "TRACEPARENT="+testParentTrace+" FASTVULN_TRACEPARENT=\n") {
+				if err != nil || strings.Count(string(data), "config list ") != 1 ||
+					!strings.HasSuffix(string(data), "TRACEPARENT="+testParentTrace+" FASTVULN_TRACEPARENT=\n") {
 					t.Fatalf("the tool saw %q: %v", data, err)
 				}
 			}
@@ -315,7 +313,18 @@ func npmProject(t *testing.T, root, version string, args ...string) proc {
 	bin := t.TempDir()
 	log := filepath.Join(bin, "log")
 	t.Setenv("FAKE_LOG", log)
-	script := "#!/bin/sh\necho \"$@ TRACEPARENT=$TRACEPARENT FASTVULN_TRACEPARENT=$FASTVULN_TRACEPARENT\" >> \"$FAKE_LOG\"\n"
+	script := `#!/bin/sh
+echo "$@ TRACEPARENT=$TRACEPARENT FASTVULN_TRACEPARENT=$FASTVULN_TRACEPARENT" >> "$FAKE_LOG"
+if [ "$1" = config ] && [ "$2" = list ]; then
+  printf '%s\n' 'location = "user"' 'global = false' 'package-lock = true' 'save = true'
+  exit 0
+fi
+if [ "$1" = prefix ]; then
+  pwd -P
+  exit 0
+fi
+exit "${FAKE_NPM_EXIT:-0}"
+`
 	if err := os.WriteFile(filepath.Join(bin, "npm"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

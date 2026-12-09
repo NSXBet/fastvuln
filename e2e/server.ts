@@ -30,6 +30,12 @@ export const PRIVATE_WHEEL = "fv-private-wheel";
 export const SUBPROJECT = "fv-subproject";
 export const EDITABLE = "fv-editable";
 export const DEFERRED_BUILD = "fv-deferred-build";
+export const ACTION_PARENT = "fv-action-parent";
+export const PREVIEW_CLEAN = "fv-preview-clean";
+export const PREVIEW_PARENT = "fv-preview-parent";
+export const PREVIEW_BLOCKED = "fv-preview-blocked";
+export const PREVIEW_SAFE_VERSION = "2.0.0";
+export const NPM_DEP_MARKER = "FV_E2E_NPM_DEP_MARKER";
 // BUILD_MARKER's only distribution is an sdist whose in-tree PEP 517 backend
 // appends the hook's name to the file named by MARKER_ENV before doing
 // anything else, so any build of it, even one only for metadata, leaves
@@ -60,6 +66,7 @@ function osvRecords(ecosystem: "npm" | "PyPI") {
     rec(`GHSA-e2e-vuln-${tag}`, PACKAGES.vuln, "HIGH"),
     rec(`MAL-2026-e2e-${tag}`, PACKAGES.evil),
     ...(ecosystem === "npm" ? [
+      rec("GHSA-e2e-preview", PREVIEW_BLOCKED, "HIGH"),
       rec("MAL-2026-e2e-create", `create-${PACKAGES.evil}`),
       rec("MAL-2026-e2e-transitive", RUNNER_TRANSITIVE_DEP),
     ] : []),
@@ -91,6 +98,8 @@ if (process.argv.length > 2) console.log(JSON.stringify(process.argv.slice(2)));
     { name: "package/lifecycle.js", data: String.raw`
 const marker = process.env.${RUNNER_LIFECYCLE};
 if (marker) require("node:fs").appendFileSync(marker, "install\n");
+const previewMarker = process.env.${NPM_DEP_MARKER};
+if (previewMarker) require("node:fs").appendFileSync(previewMarker, "dependency postinstall\n");
 ` },
   ]);
 }
@@ -263,9 +272,14 @@ export function startPipTLS(cert: Uint8Array, key: Uint8Array): { index: string;
 export function startServer(extraNpm: Record<string, { version: string; tarball: Uint8Array; dependencies?: Record<string, string> }> = {}, tls?: { cert: string; key: string; git?: string }): Server {
   const osv = { npm: zip(osvRecords("npm").map((r) => ({ name: `${r.id}.json`, data: JSON.stringify(r) }))), PyPI: zip(osvRecords("PyPI").map((r) => ({ name: `${r.id}.json`, data: JSON.stringify(r) }))) };
   const npm = new Map<string, Map<string, NpmVersion>>();
-  for (const name of [...Object.values(PACKAGES), `create-${PACKAGES.clean}`, `create-${PACKAGES.evil}`]) {
-    npm.set(name, new Map([[VERSION, { tarball: npmTarball(name), manifest: npmManifest(name) }]]));
+  for (const name of [...Object.values(PACKAGES), PREVIEW_CLEAN, PREVIEW_PARENT, PREVIEW_BLOCKED,
+    `create-${PACKAGES.clean}`, `create-${PACKAGES.evil}`]) {
+    const deps = name === PREVIEW_PARENT ? { [PREVIEW_BLOCKED]: VERSION } : undefined;
+    npm.set(name, new Map([[VERSION, { tarball: npmTarball(name, deps), manifest: npmManifest(name, deps) }]]));
   }
+  npm.get(PREVIEW_BLOCKED)!.set(PREVIEW_SAFE_VERSION, {
+    tarball: npmTarball(PREVIEW_BLOCKED, undefined, PREVIEW_SAFE_VERSION), manifest: npmManifest(PREVIEW_BLOCKED, undefined, PREVIEW_SAFE_VERSION),
+  });
   for (const [name, { version, tarball, dependencies }] of Object.entries(extraNpm)) {
     npm.set(name, new Map([[version, { tarball, manifest: { name, version, dependencies } }]]));
   }
@@ -286,6 +300,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     const deps = v === VERSION ? undefined : { [PACKAGES.evil]: VERSION };
     return [v, { tarball: npmTarball(RUNNER_NPM_ROLLOVER, deps, v), manifest: npmManifest(RUNNER_NPM_ROLLOVER, deps, v) }];
   })));
+  distributions.set(ACTION_PARENT, wheel(ACTION_PARENT, VERSION, [`${PACKAGES.evil}==${VERSION}`]));
   const sourceDir = `${SOURCE_ONLY.replaceAll("-", "_")}-${VERSION}`;
   const sourceFile = `${sourceDir}.tar.gz`;
   const sourceRequests = { index: 0, archive: 0 };
@@ -315,6 +330,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   const rollover = [wheel(ROLLOVER, VERSION, [`${PACKAGES.clean}==${VERSION}`]), wheel(ROLLOVER, "2.0.0")];
   for (const w of rollover) files.set(w.file, w.data);
   let rolloverLookups = 0;
+  let npmRolloverLookups = 0;
   // OCI: blobs and manifests by digest, tags by repo:tag.
   const blobs = new Map<string, Uint8Array>();
   const manifests = new Map<string, Uint8Array>();
@@ -429,7 +445,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
         }
         return v ? new Response(v.tarball) : new Response("not found", { status: 404 });
       }
-      if ((m = match(/^\/npm\/((?:@[^/]+\/)?[^/]+)\/?$/))) {
+      if ((m = match(/^\/npm(?:-rollover)?\/((?:@[^/]+\/)?[^/]+)\/?$/))) {
         const versions = npm.get(m[1]);
         if (!versions) return Response.json({ error: "not found" }, { status: 404 });
         const out: Record<string, unknown> = {};
@@ -446,6 +462,9 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
           };
         }
         if (m[1] === RUNNER_NPM_ROLLOVER) latest = runnerLookups++ === 0 ? VERSION : "2.0.0";
+        if (path.startsWith("/npm-rollover/") && m[1] === PREVIEW_BLOCKED) {
+          latest = npmRolloverLookups++ === 0 ? PREVIEW_SAFE_VERSION : VERSION;
+        }
         return Response.json({ name: m[1], "dist-tags": { latest }, versions: out });
       }
       if (path === "/simple/" || path === "/simple") {

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/NSXBet/fastvuln/apps/cli/internal/installproxy"
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
@@ -52,10 +53,19 @@ type installPlan struct {
 	resolve       func(ctx context.Context, env []string) ([]fastvuln.Query, error)
 	backup        []string // files resolve may rewrite, restored when refused
 	rollbackFinal *fileRollback
+	npmAfter      savedFiles // post-preview identities and hashes
+	npm           *npmReplay
 	policyFile    string
 	python        *pythonInstall
 	pip           *pipReplay
 	runner        *checkedRunner
+}
+
+type npmReplay struct {
+	args     []string
+	lockOnly bool
+	noSave   bool
+	original savedFiles
 }
 
 func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -97,6 +107,20 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 			return l.fail(err)
 		}
 	}
+	var npmInstallRequested bool
+	if tool == "npm" {
+		// Refuse before proxy configuration queries or an unchecked handoff.
+		if err := npmPrefixRefusal(args); err != nil {
+			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+			return l.fail(err)
+		}
+		sub, _, err := npmWrapCommand(args)
+		if err != nil {
+			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+			return l.fail(err)
+		}
+		npmInstallRequested = slices.Contains(npmInstall, sub)
+	}
 	bin, err := realTool(name)
 	if err != nil {
 		l.ev.ErrorCode = errorCode(err)
@@ -105,6 +129,30 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	}
 	handoff := func() { l.finish(&code) }
 	precheck, useProxy := !off(os.Getenv("FASTVULN_HOOK")), proxyWanted(tool)
+	var npm *installproxy.NpmInstallSettings
+	if npmInstallRequested {
+		if err := npmLockRefusal(args); err != nil {
+			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+			return l.fail(err)
+		}
+		settings, err := installproxy.ReadNpmInstallSettings(context.Background(), packageManagerEnv(), "", bin, args)
+		if err != nil {
+			// npm config refuses an implicit workspace selection on
+			// some versions. Prefix can still report the actual root.
+			if precheck {
+				if _, rootErr := npmLocalProjectRoot(bin, args); errors.Is(rootErr, errNpmWorkspaceMember) {
+					err = rootErr
+				}
+			}
+			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+			return l.fail(err)
+		}
+		if err := requireNpmInstallSettings(&settings); err != nil {
+			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+			return l.fail(err)
+		}
+		npm = &settings
+	}
 	// An explicit pip proxy beats the proxy in the child environment. This
 	// also applies to commands with no precheck and to nested wrappers.
 	if tool == "pip" && on(os.Getenv("FASTVULN_PROXY")) && pipHasProxyFlag(args) {
@@ -130,7 +178,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 		db.ctx = ctx
 		stderr = sharedWriter(stderr)
 		db.stderr = stderr
-		if session, err = startProxySession(tool, bin, args, db, stderr); err != nil {
+		if session, err = startProxySession(tool, bin, args, db, stderr, npm); err != nil {
 			fmt.Fprintf(stderr, "fastvuln: install proxy: %v\n", err)
 			l.ev.Proxy = events.ProxyNoAnswer
 			return l.fail(err)
@@ -148,8 +196,12 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 		ctx = db.ctx
 	}
 	var rollback *fileRollback
+	var restoreNpm bool
 	if precheck {
-		plan, err := planInstall(tool, bin, args)
+		plan, err := planInstall(tool, bin, args, npm)
+		if err == nil && npm != nil && (plan == nil || plan.lockfile == "" && plan.resolve == nil) {
+			err = errors.New("cannot build a pre-install check plan for this npm command")
+		}
 		if err != nil {
 			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 			return session.finish(l, l.fail(err), false, stderr)
@@ -172,6 +224,23 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 					}
 				}
 				return session.finish(l, toolCode, childExit != nil, stderr)
+			}
+			if replay := plan.npm; replay != nil {
+				args = replay.args
+				restoreNpm = replay.noSave
+				if restoreNpm {
+					defer func() {
+						if err := replay.original.restore(plan.npmAfter, false); err != nil {
+							fmt.Fprintf(stderr, "fastvuln: cannot restore npm preview inputs: %v\n", err)
+							if code == 0 {
+								code = l.fail(err)
+							}
+						}
+					}()
+				}
+				if replay.lockOnly {
+					return session.finish(l, 0, false, stderr)
+				}
 			}
 			if plan.pip != nil {
 				toolCode, childExit := plan.pip.run(ctx, bin, name, env, session, stdin, stdout, stderr)
@@ -196,7 +265,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	if env == nil {
 		env = packageManagerEnv()
 	}
-	if session == nil && rollback == nil {
+	if session == nil && rollback == nil && !restoreNpm {
 		return execTool(bin, name, args, env, stdin, stdout, stderr, handoff)
 	}
 	toolCode, childExit := runTool(ctx, bin, name, args, env, stdin, stdout, stderr)
@@ -207,7 +276,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	if code != 0 && rollback != nil {
 		// A final proxy refusal may fail a command even if its child
 		// returned zero. Only keep the edits after the final verdict.
-		rollback.before.restoreReporting(stderr, rollback.after)
+		rollback.before.restoreReporting(stderr, rollback.after, true)
 	}
 	return code
 }
@@ -237,11 +306,11 @@ func checkInstallWithProxy(l *cmdLog, plan *installPlan, db *installDB, env []st
 		return l.fail(err)
 	}
 	refuse := func(code int) int {
-		var expected savedFiles
+		expected := plan.npmAfter
 		if plan.rollbackFinal != nil {
 			expected = plan.rollbackFinal.after
 		}
-		saved.restoreReporting(stderr, expected)
+		saved.restoreReporting(stderr, expected, plan.ecosystem == "PyPI")
 		return code
 	}
 	var queries []fastvuln.Query
@@ -314,6 +383,13 @@ func checkInstallWithProxy(l *cmdLog, plan *installPlan, db *installDB, env []st
 	if rep.Strict && rep.Summary.Unknown > 0 {
 		fmt.Fprintln(stderr, "fastvuln: refusing unknown verdicts under FASTVULN_STRICT")
 		return refuse(fastvuln.ExitNoAnswer)
+	}
+	if plan.npm != nil {
+		if err := plan.npmAfter.verifyCurrent(); err != nil {
+			fmt.Fprintf(stderr, "fastvuln: npm preview inputs changed before install: %v\n", err)
+			return refuse(l.fail(err))
+		}
+		plan.npm.original = saved
 	}
 	if plan.rollbackFinal != nil {
 		plan.rollbackFinal.before = saved
@@ -563,10 +639,10 @@ func fatalSeverity() (int, error) {
 	}
 }
 
-func planInstall(tool, bin string, args []string) (*installPlan, error) {
+func planInstall(tool, bin string, args []string, npm *installproxy.NpmInstallSettings) (*installPlan, error) {
 	switch tool {
 	case "npm":
-		return planNpm(bin, args)
+		return planNpm(bin, args, npm)
 	case "npx":
 		return planNpmRunner(pairedNpm(bin), "npx", args)
 	case "pip":
@@ -582,29 +658,214 @@ func planInstall(tool, bin string, args []string) (*installPlan, error) {
 
 // --- npm ---
 
-var npmInstall = []string{"install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add",
-	"ci", "clean-install", "ic", "install-clean", "isntall-clean", "update", "up", "upgrade", "udpate",
-	"install-test", "it", "install-ci-test", "cit"}
+var npmInstall = []string{"install", "ci", "update", "install-test", "install-ci-test"}
 
 // npmValueFlags take the next argument as their value.
-var npmValueFlags = []string{"--registry", "--prefix", "-C", "--cache", "--userconfig", "--tag", "--workspace", "-w",
-	"--omit", "--include", "--install-strategy", "--loglevel", "--before", "--save-prefix"}
+var npmValueFlags = []string{"--registry", "--prefix", "-C", "--cache", "--userconfig", "--globalconfig", "--tag", "--workspace", "-w",
+	"--omit", "--include", "--install-strategy", "--loglevel", "--before", "--save-prefix", "--location"}
 
-func planNpm(bin string, args []string) (*installPlan, error) {
-	if sub := npmRunnerCommand(args); sub != "" {
+var npmBoolFlags = []string{
+	"-g", "--global", "--no-global", "--local", "-local",
+	"--save", "--no-save", "--package-lock", "--no-package-lock",
+	"--workspaces", "--no-workspaces", "--ws", "-ws", "--no-ws",
+	"--include-workspace-root", "--no-include-workspace-root", "--iwr", "-iwr",
+	"--version", "-v", "--help", "--usage", "-h", "-H", "-?",
+}
+
+// Only skip leading options with known operand rules. Treating an
+// unmodeled option as a switch can misread its value as the command.
+// Stop at the real subcommand and leave its arguments to the planner.
+func npmSubcommand(args []string) (string, []string, error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if !strings.HasPrefix(arg, "-") {
+			command, err := canonicalNpmCommand(arg)
+			return command, args[i+1:], err
+		}
+		flag, value, inline := strings.Cut(arg, "=")
+		switch {
+		case slices.Contains(npmValueFlags, flag):
+			if !inline && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			if value == "" || strings.HasPrefix(value, "-") {
+				return "", nil, fmt.Errorf("npm option %q needs a value before the npm subcommand", flag)
+			}
+		case slices.Contains(npmBoolFlags, flag):
+			if !inline && i+1 < len(args) {
+				// npm accepts a separated explicit boolean. Do not
+				// guess how a nullable flag will interpret "null".
+				switch args[i+1] {
+				case "true", "false":
+					i++
+				case "null":
+					return "", nil, fmt.Errorf("unsupported null value for %q before the npm subcommand", flag)
+				}
+			}
+			if inline && value != "true" && value != "false" {
+				return "", nil, fmt.Errorf("unsupported value for %q before the npm subcommand; use true or false", flag)
+			}
+		default:
+			return "", nil, fmt.Errorf("unsupported option %q before the npm subcommand", flag)
+		}
+	}
+	return "", nil, nil
+}
+
+// npm runners model some leading flags the install parser does not, such
+// as npm -p exec. Keep that routing only so the strict runner parser can
+// validate the entire invocation. Never use it to allow an install.
+func npmWrapCommand(args []string) (string, []string, error) {
+	sub, rest, err := npmSubcommand(args)
+	if err != nil {
+		if runner := npmRunnerCommand(args); runner != "" {
+			return runner, nil, nil
+		}
+	}
+	return sub, rest, err
+}
+
+// npmPreviewOptions reads explicit routing flags on either side of the
+// subcommand. A global preview runs locally in a scratch directory, so its
+// argv must not keep flags that would redirect npm out of that directory.
+func npmPreviewOptions(args []string) (global bool, localArgs []string) {
+	var location string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			localArgs = append(localArgs, args[i:]...)
+			break
+		}
+		start := i
+		flag, value, inline := strings.Cut(args[i], "=")
+		if !inline && slices.Contains(npmValueFlags, flag) && i+1 < len(args) && args[i+1] != "--" {
+			i++
+			value = args[i]
+		}
+		switch flag {
+		case "-g", "--global", "--no-global", "--local", "-local":
+			if !inline && i+1 < len(args) && (args[i+1] == "true" || args[i+1] == "false") {
+				i++
+				value = args[i]
+			}
+			global = (flag == "-g" || flag == "--global") != (value == "false")
+		case "--location":
+			location = value
+		default:
+			localArgs = append(localArgs, args[start:i+1]...)
+		}
+	}
+	return global || location == "global", localArgs
+}
+
+// npm accepts prefix abbreviations and the short flag without a space.
+// A prefix selects another project or global configuration before our check.
+var errNpmPrefix = errors.New("npm prefix routing is not covered; remove the prefix override and run from the target directory")
+
+func npmPrefixRefusal(args []string) error {
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		if value != "" && (strings.EqualFold(name, "npm_config_prefix") || name == "PREFIX") {
+			return errNpmPrefix
+		}
+	}
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		flag, _, _ := strings.Cut(arg, "=")
+		if !strings.HasPrefix(flag, "-") {
+			continue
+		}
+		long := strings.TrimLeft(flag, "-")
+		for strings.HasPrefix(long, "no-") {
+			long = strings.TrimPrefix(long, "no-")
+		}
+		// nopt also expands clusters of its one-letter aliases.
+		short := strings.TrimLeft(flag, "-")
+		const npmSingleLetterFlags = "?BCDEHLOPSacdfghlmnpqsvwy"
+		cluster := strings.ContainsRune(short, 'C') && !strings.ContainsFunc(short, func(r rune) bool {
+			return !strings.ContainsRune(npmSingleLetterFlags, r)
+		})
+		_, prefixAbbrev := strings.CutPrefix("prefix", long)
+		if len(long) >= len("pre") && prefixAbbrev ||
+			strings.HasPrefix(short, "C") || cluster {
+			return errNpmPrefix
+		}
+	}
+	return nil
+}
+
+var errNpmLockDisabled = errors.New("npm package-lock=false is not covered; enable package-lock and retry")
+
+func npmLockRefusal(args []string) error {
+	for i, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--no-package-lock" || arg == "--no-package-lock=true" || arg == "--package-lock=false" ||
+			arg == "--package-lock" && i+1 < len(args) && args[i+1] == "false" {
+			return errNpmLockDisabled
+		}
+	}
+	return nil
+}
+
+func requireNpmInstallSettings(cfg *installproxy.NpmInstallSettings) error {
+	if cfg != nil && cfg.LockDisabled {
+		return errNpmLockDisabled
+	}
+	return nil
+}
+
+// A no-save request applies to the real install. The preview must write a
+// lock so we can judge the resolved versions.
+func npmLockPreview(args []string, noSave bool) []string {
+	var preview []string
+	end := slices.Index(args, "--")
+	if end == -1 {
+		end = len(args)
+	}
+	preview = append(preview, args[:end]...)
+	preview = append(preview, "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error")
+	if noSave {
+		preview = append(preview, "--save=true")
+	}
+	return append(preview, args[end:]...)
+}
+
+func planNpm(bin string, args []string, cfg *installproxy.NpmInstallSettings) (*installPlan, error) {
+	if err := npmPrefixRefusal(args); err != nil {
+		return nil, err
+	}
+	sub, rest, err := npmWrapCommand(args)
+	if err != nil {
+		return nil, err
+	}
+	if sub == "exec" || sub == "init" {
 		return planNpmRunner(bin, sub, args)
 	}
-	sub, rest := subcommand(args, npmValueFlags)
 	if !slices.Contains(npmInstall, sub) {
 		return nil, nil
 	}
+	if err := npmLockRefusal(args); err != nil {
+		return nil, err
+	}
+	if err := requireNpmInstallSettings(cfg); err != nil {
+		return nil, err
+	}
 	pkgs := positional(rest, npmValueFlags)
-	global := slices.ContainsFunc(args, func(a string) bool { return a == "-g" || a == "--global" || a == "--location=global" })
-	frozen := slices.Contains([]string{"ci", "clean-install", "ic", "install-clean", "isntall-clean", "install-ci-test", "cit"}, sub)
+	subIndex := len(args) - len(rest) - 1
+	global, localArgs := npmPreviewOptions(slices.Delete(slices.Clone(args), subIndex, subIndex+1))
+	noSave := false
+	if cfg != nil {
+		global, noSave = cfg.Global, cfg.SaveDisabled
+	}
+	frozen := sub == "ci" || sub == "install-ci-test"
 	plan := &installPlan{ecosystem: "npm"}
 	if global {
 		if len(pkgs) == 0 {
-			return nil, nil // npm install -g alone installs nothing new
+			return nil, errors.New("npm global install requires an explicit package to pre-check")
 		}
 		plan.resolve = func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
 			dir, err := os.MkdirTemp("", "fastvuln-npm-")
@@ -615,41 +876,127 @@ func planNpm(bin string, args []string) (*installPlan, error) {
 			if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte("{}\n"), 0o600); err != nil {
 				return nil, err
 			}
-			flags := slices.DeleteFunc(slices.Clone(rest), func(a string) bool { return a == "-g" || a == "--global" || a == "--location=global" })
-			cmd := resolutionCommand(ctx, bin, append([]string{"install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"}, flags...)...)
+			// The scratch project can replay a user or project npmrc
+			// that made the real command global. Regain local preview
+			// mode with CLI overrides, not by editing those files.
+			flags := []string{"--global=false", "--location=project"}
+			if cfg != nil {
+				if err := copyNpmPreviewConfig(cfg, dir); err != nil {
+					return nil, err
+				}
+				if cfg.UserConfig != "" {
+					flags = append(flags, "--userconfig="+cfg.UserConfig)
+				}
+				if cfg.GlobalConfig != "" {
+					flags = append(flags, "--globalconfig="+cfg.GlobalConfig)
+				}
+			}
+			end := slices.Index(localArgs, "--")
+			if end == -1 {
+				end = len(localArgs)
+			}
+			preview := npmLockPreview(append([]string{"install"}, slices.Insert(slices.Clone(localArgs), end, flags...)...), noSave)
+			cmd := resolutionCommand(ctx, bin, preview...)
 			cmd.Dir = dir
 			if err := runQuiet(cmd, env); err != nil {
 				return nil, err
 			}
-			return lockQueries(ctx, filepath.Join(dir, "package-lock.json"))
+			queries, err := lockQueries(ctx, filepath.Join(dir, "package-lock.json"))
+			if err == nil && len(queries) == 0 {
+				err = errors.New("npm global preview resolved no checkable package; specify the package to install")
+			}
+			return queries, err
 		}
 		return plan, nil
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		return nil, err
+	var root string
+	if cfg != nil {
+		var err error
+		root, err = npmLocalProjectRoot(bin, args)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// Planner tests can supply a directory and lock without running npm.
+		cwd, err := os.Getwd()
+		if err != nil {
+			return nil, err
+		}
+		root = findUp(cwd, "package.json")
 	}
-	root := findUp(cwd, "package.json")
 	if root == "" {
-		return nil, nil // npm fails on its own
+		return nil, errors.New("npm project has no package.json; run from a project with a package.json")
+	}
+	manifest := filepath.Join(root, "package.json")
+	info, err := os.Stat(manifest)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return nil, fmt.Errorf("npm project root %q has no package.json; run from a project with a package.json", root)
+	case err != nil:
+		return nil, fmt.Errorf("cannot read npm project manifest %q: %w", manifest, err)
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("npm project manifest %q is not a regular file", manifest)
 	}
 	lock := filepath.Join(root, "npm-shrinkwrap.json")
 	if !exists(lock) {
 		lock = filepath.Join(root, "package-lock.json")
 	}
-	if frozen || len(pkgs) == 0 && sub != "update" && sub != "up" && sub != "upgrade" && sub != "udpate" && newer(lock, filepath.Join(root, "package.json")) {
+	if frozen {
 		plan.lockfile = lock
 		return plan, nil
 	}
-	plan.backup = []string{filepath.Join(root, "package.json"), lock}
+	argv, replayArgs := slices.Clone(args), slices.Clone(args)
+	// npm install can repair a lock or select a new version. After the
+	// verdict, npm ci verifies the lock and won't install a different tree.
+	replayArgs[subIndex] = "ci"
+	if sub == "install-test" {
+		// npm's explicit test phase still runs with --ignore-scripts.
+		argv[subIndex] = "install"
+		replayArgs[subIndex] = "install-ci-test"
+	}
+	// npm update already writes a lockfile with save=false, without
+	// changing the manifest. Other commands need a preview-only save.
+	preview := npmLockPreview(argv, noSave && sub != "update")
+	members, err := npmWorkspaceManifests(root)
+	if err != nil {
+		return nil, err
+	}
+	plan.backup = append([]string{manifest, lock}, members...)
+	plan.npm = &npmReplay{args: replayArgs, lockOnly: cfg != nil && cfg.LockOnly, noSave: noSave}
 	plan.resolve = func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
-		cmd := resolutionCommand(ctx, bin, append(append([]string{sub}, rest...), "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error")...)
-		if err := runQuiet(cmd, env); err != nil {
+		before, err := os.Lstat(lock)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, err
+		}
+		cmd := resolutionCommand(ctx, bin, preview...)
+		runErr := runQuiet(cmd, env)
+		var snapshotErr error
+		plan.npmAfter, snapshotErr = savePreviewFiles(plan.backup)
+		if err := errors.Join(runErr, snapshotErr); err != nil {
+			return nil, err
+		}
+		after, err := os.Lstat(lock)
+		if err != nil || !after.Mode().IsRegular() ||
+			before != nil && (!os.SameFile(before, after) || before.ModTime().Equal(after.ModTime())) {
+			return nil, fmt.Errorf("npm preview did not write a fresh lockfile at %s", lock)
 		}
 		return lockQueries(ctx, lock)
 	}
 	return plan, nil
+}
+
+func copyNpmPreviewConfig(cfg *installproxy.NpmInstallSettings, dir string) error {
+	if cfg.ProjectConfig == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(cfg.ProjectConfig)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(dir, ".npmrc"), raw, 0o600)
+	}
+	if err != nil {
+		return errors.New("cannot copy the project npm configuration for the preview")
+	}
+	return nil
 }
 
 // --- uv ---
@@ -974,16 +1321,6 @@ func exists(path string) bool {
 	return err == nil
 }
 
-// newer reports a written after b (both must exist).
-func newer(a, b string) bool {
-	ai, err := os.Stat(a)
-	if err != nil {
-		return false
-	}
-	bi, err := os.Stat(b)
-	return err == nil && !ai.ModTime().Before(bi.ModTime())
-}
-
 func envDuration(name string, def time.Duration) (time.Duration, error) {
 	v := os.Getenv(name)
 	if v == "" {
@@ -998,79 +1335,3 @@ func envDuration(name string, def time.Duration) (time.Duration, error) {
 
 func off(v string) bool { return v == "0" || v == "false" || v == "no" }
 func on(v string) bool  { return v == "1" || v == "true" || v == "yes" }
-
-// savedFiles are files as they were before a resolution step.
-type savedFiles map[string][]byte // nil content: the file did not exist
-
-type fileRollback struct {
-	before, after savedFiles
-}
-
-func (s savedFiles) restoreReporting(stderr io.Writer, expected savedFiles) {
-	if err := s.restore(expected); err != nil {
-		fmt.Fprintf(stderr, "fastvuln: restore: %v\n", err)
-	}
-}
-
-func saveFiles(paths []string) (savedFiles, error) {
-	s := savedFiles{}
-	for _, p := range paths {
-		data, err := os.ReadFile(p)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			s[p] = nil
-		case err != nil:
-			return nil, err
-		default:
-			s[p] = data
-		}
-	}
-	return s, nil
-}
-
-// A non-nil expected snapshot guards the restore against edits made after
-// resolution. Missing paths and empty files represent different states.
-func (s savedFiles) restore(expected savedFiles) error {
-	var errs []error
-	for p, data := range s {
-		var cur []byte
-		var readErr error
-		if expected != nil || data != nil {
-			cur, readErr = os.ReadFile(p)
-		}
-		if expected != nil {
-			after, ok := expected[p]
-			if !ok {
-				errs = append(errs, fmt.Errorf("%q not rolled back: post-removal state unavailable", p))
-				continue
-			}
-			if errors.Is(readErr, os.ErrNotExist) {
-				cur, readErr = nil, nil
-			}
-			if readErr != nil {
-				errs = append(errs, fmt.Errorf("%q not rolled back: %w", p, readErr))
-				continue
-			}
-			if (cur == nil) != (after == nil) || !bytes.Equal(cur, after) {
-				errs = append(errs, fmt.Errorf("%q not rolled back: changed after uv remove", p))
-				continue
-			}
-			if cur == nil && data == nil {
-				continue // Nothing to remove, even if a file appears now.
-			}
-		}
-		if data == nil {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				errs = append(errs, err)
-			}
-			continue
-		}
-		if readErr == nil && cur != nil && bytes.Equal(cur, data) {
-			continue
-		}
-		if err := os.WriteFile(p, data, 0o644); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}

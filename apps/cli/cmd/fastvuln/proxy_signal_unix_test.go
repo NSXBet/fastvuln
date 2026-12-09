@@ -32,8 +32,23 @@ func TestProxyInterruptDuringPreflight(t *testing.T) {
 	t.Setenv(child, "1")
 	script := `#!/bin/sh
 case "$*" in
-  "config list --json "*) printf '%s\n' '{"cafile":null,"ca":null,"strict-ssl":true,"proxy":null,"https-proxy":null}'; exit 0 ;;
-  "config list "*) printf '; node bin location = %s/node\n' "$PATH"; exit 0 ;;
+  "config list install "*) /bin/cat <<'CONF'
+; "default" config from default values
+prefix = "/usr"
+location = "user"
+global = false
+package-lock = true
+save = true
+cafile = null
+ca = null
+strict-ssl = true
+proxy = null
+https-proxy = null
+CONF
+  exit 0 ;;
+  "config list --logs-max=0 --update-notifier=false") printf '; node bin location = %s/node\n' "$PATH"; exit 0 ;;
+  "config list "*) echo 'unexpected npm configuration query' >&2; exit 7 ;;
+  "prefix "*) pwd -P; exit 0 ;;
   *--package-lock-only*) ;;
   *) printf 'install started' > installed; exit 0 ;;
 esac

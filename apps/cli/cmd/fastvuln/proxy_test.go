@@ -352,7 +352,7 @@ func TestPreflightStopsAfterARefusalTheResolverTolerated(t *testing.T) {
 	l := &cmdLog{}
 	db := newInstallDB(l, &stderr)
 	defer db.close()
-	session, err := startProxySession("npm", filepath.Join(os.Getenv("PATH"), "npm"), nil, db, &stderr)
+	session, err := startProxySession("npm", filepath.Join(os.Getenv("PATH"), "npm"), nil, db, &stderr, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -536,7 +536,7 @@ func TestResolutionRunsWithTheGivenEnvironment(t *testing.T) {
 	if err := os.WriteFile("package.json", []byte(`{"name":"t"}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := planNpm(npm, []string{"install", "lodash"})
+	plan, err := planNpm(npm, []string{"install", "lodash"}, nil)
 	if err != nil || plan == nil {
 		t.Fatalf("plan %+v, %v", plan, err)
 	}

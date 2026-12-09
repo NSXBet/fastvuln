@@ -67,6 +67,7 @@ jobs:
       - run: mise run e2e
         env:
           E2E_REQUIRE: "1"
+          E2E_CONTRACT: check
           E2E_POETRY_WHEELHOUSE: ${{ runner.temp }}/poetry-wheels
           E2E_RUNCHECK_PYTHON_313: ${{ steps.python313.outputs.python-path }}
           E2E_RUNCHECK_PYTHON_314: ${{ steps.python314.outputs.python-path }}

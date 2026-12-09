@@ -1,10 +1,11 @@
 // fastvuln pnpm hook, written by `fastvuln hook install pnpm` and loaded by
 // pnpm as its global pnpmfile (pnpm config get global-pnpmfile).
 //
-// Every package pnpm is about to install is checked against the local
-// fastvuln database before anything is fetched or linked:
-//   preResolution  the whole wanted lockfile (frozen and up-to-date installs)
-//   readPackage    each package as it is resolved (add, update, a changed lock)
+// Check eligible registry versions at pnpm's install callbacks. A
+// refusal prevents linking that dependency. This is not a fetch boundary.
+//   preResolution  eligible entries in the wanted lockfile
+//   readPackage    eligible manifests as pnpm resolves them
+// Local and other non-registry entries can be skipped.
 // One `fastvuln check --serve` process answers the whole install (~15 us a
 // package); it syncs the database first when it is due.
 //

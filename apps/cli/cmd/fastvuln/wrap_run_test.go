@@ -33,7 +33,7 @@ func TestPackageRunnerDispatch(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			plan, err := planInstall(tt.tool, tt.tool, tt.args)
+			plan, err := planInstall(tt.tool, tt.tool, tt.args, nil)
 			if err != nil || plan == nil || plan.resolve == nil || plan.ecosystem != tt.ecosystem {
 				t.Fatalf("want a %s package runner plan, got %+v, %v", tt.ecosystem, plan, err)
 			}
@@ -75,7 +75,7 @@ func TestNpmRunnerArgv(t *testing.T) {
 		})
 	}
 	for _, args := range [][]string{{"exec", "-c", "command"}, {"exec", "--prefix=/tmp", "a"}, {"exec", "git+https://127.0.0.1/repo"}, {"exec", "./pkg"}, {"exec", "a.tgz"}} {
-		if _, err := planNpm("npm", args); err == nil {
+		if _, err := planNpm("npm", args, nil); err == nil {
 			t.Errorf("unsafe runner form accepted: %v", args)
 		}
 	}

@@ -82,6 +82,10 @@ func ReadNpmSettings(ctx context.Context, env Env, dir, npm string, global bool)
 		// The tool may have printed configuration values or credentials.
 		return ToolConfig{}, errors.New("cannot read the effective npm configuration")
 	}
+	return parseNpmNetworkSettings(out, dir)
+}
+
+func parseNpmNetworkSettings(out []byte, dir string) (ToolConfig, error) {
 	var cfg struct {
 		CA        json.RawMessage `json:"ca"`
 		CAFile    json.RawMessage `json:"cafile"`
@@ -134,7 +138,7 @@ func npmProxyValue(raw json.RawMessage) (string, error) {
 	}
 	var value string
 	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil ||
-		value == "(protected)" || value == "[redacted]" {
+		value == "(protected)" || value == "[redacted]" || strings.Contains(value, "***") {
 		return "", errors.New("cannot read the effective npm proxy settings (a value may be protected)")
 	}
 	return value, nil

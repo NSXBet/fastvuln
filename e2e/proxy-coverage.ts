@@ -76,6 +76,14 @@ export function coverageNote(tool: Tool, scenario: Case): string | undefined {
   }
 }
 
+function proxyCaseID(tool: Tool, scenario: Case): string {
+  return `proxy-matrix-${tool}-${scenario.toLowerCase().replaceAll(/[^a-z]+/g, "-")}`;
+}
+
+// Not-applicable cells have no command and must not become observations.
+export const proxyCommandIDs = tools.flatMap((tool) =>
+  cases.filter((scenario) => !coverageNote(tool, scenario)).map((scenario) => proxyCaseID(tool, scenario)));
+
 export async function verifyInstalledYarn(bin: string, cwd: string, env: Env, run: Runner): Promise<void> {
   // Reject the Corepack shims themselves, including ones from releases
   // that may predate COREPACK_ENABLE_NETWORK. Also disable downloads as
@@ -117,6 +125,7 @@ export async function proxyCoverage(opts: {
   poetryPythonPath?: string;
   extraNpm: Parameters<typeof startServer>[0];
   run: Runner;
+  observeProxyCommand?: (id: string, argv: string[], scenario: string, observed: string) => void;
 }): Promise<void> {
   const { work, env, run } = opts;
   const stage = join(work, "coverage");
@@ -382,6 +391,13 @@ ${hook ? '\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n' : ""
 
           }
           console.log(`ok   coverage ${label}: exit ${r.code}, ${checked ? "checked" : "not checked"}`);
+          if (mode === "proxy") {
+            const observed = checked ? "Proxy refused before the fixture delivered the package file" :
+              scenario === "Warm cache" ? "Command succeeded without a target transfer or proxy verdict" :
+                scenario === "Git dependency" ? "Command succeeded without a proxy finding. Package code not measured" :
+                  "Fixture delivered the package file without a proxy refusal";
+            opts.observeProxyCommand?.(proxyCaseID(tool, scenario), [tool, ...args], scenario, observed);
+          }
           return checked ? "checked" : "not checked";
         };
         try {

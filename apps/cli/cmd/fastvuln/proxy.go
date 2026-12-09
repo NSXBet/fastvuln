@@ -83,7 +83,7 @@ type proxySession struct {
 	merged *fastvuln.Report // every decision as one report, for the metrics log
 }
 
-func startProxySession(tool, bin string, args []string, db *installDB, stderr io.Writer) (*proxySession, error) {
+func startProxySession(tool, bin string, args []string, db *installDB, stderr io.Writer, npmConfig *installproxy.NpmInstallSettings) (*proxySession, error) {
 	env := installproxy.Env(packageManagerEnv())
 	extra, err := installproxy.ParseHosts(os.Getenv("FASTVULN_PROXY_HOSTS"))
 	if err != nil {
@@ -103,6 +103,9 @@ func startProxySession(tool, bin string, args []string, db *installDB, stderr io
 	npmGlobal := location == "global" || slices.ContainsFunc(args, func(arg string) bool {
 		return arg == "-g" || arg == "--global" || arg == "--global=true"
 	})
+	if npmConfig != nil {
+		npmGlobal = npmConfig.Global
+	}
 	user := installproxy.ReadSettings(env, dir, npmGlobal)
 	if nativeCheckTool(tool) {
 		user.Manager, err = installproxy.ReadManagerSettings(db.ctx, env, dir, bin, tool, args)
@@ -110,7 +113,12 @@ func startProxySession(tool, bin string, args []string, db *installDB, stderr io
 			return nil, err
 		}
 	}
-	if tool == "npm" || tool == "npx" {
+	if npmConfig != nil {
+		user.Npm, err = npmConfig.Network(dir)
+		if err != nil {
+			return nil, err
+		}
+	} else if tool == "npm" || tool == "npx" {
 		npm := bin
 		if tool == "npx" {
 			npm = pairedNpm(bin)

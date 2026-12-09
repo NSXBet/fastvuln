@@ -10,7 +10,7 @@ icon: shield-check
 
 fastvuln answers one question: does this exact package version match a known vulnerability or a reported malicious package in the database you synced? A gate built on it is as strong as three things: the exit codes you act on, how fresh the database is, and who you trust to publish it. This guide is the adoption checklist, in the order the risks bite.
 
-> **What a green check means.** With `--strict`, every package was looked up in a database confirmed current within `--max-age`, and none matched a known advisory. Without `--strict`, some unknowns still pass (section 2). It does not mean the package is safe: malware nobody has reported yet, and vulnerabilities without an advisory, are invisible to any advisory database.
+> **What a green check means.** With `--strict`, the check found no active advisory, unknown verdict or reported skip in the inputs it read. It used OSV data confirmed current within `--max-age`. This does not prove the install will use only those inputs. Without `--strict`, some unknowns still pass (section 2). It does not mean the package is safe: malware nobody has reported yet, and vulnerabilities without an advisory, are invisible to any advisory database.
 
 ## 1. Fail on every non-zero exit
 
@@ -56,13 +56,20 @@ The public stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`
 
 ## 5. Put a hook in front of every install
 
-A malicious package does its damage when it is installed, before any CI gate sees it. Put an [install hook](install-hooks.md) in front of each package manager you use: the Bun scanner, `fastvuln hook install pnpm`, `fastvuln hook install poetry`, and the `fastvuln npm|pip|uv` wrappers. They share one policy, strict by default:
+Package code can run during resolution as well as installation. Put a
+[local integration](install-hooks.md) in front of supported commands and
+keep a lockfile gate before CI installs. The
+[protection contract](protection-contract.md) distinguishes those checks.
+Local install decisions use these rules when a check runs:
 
 - malware is refused unless an [exact, active exception](install-hooks.md#exceptions) applies;
 - vulnerabilities at or above `FASTVULN_FATAL_SEVERITY` (default `high`) are refused, lower ones printed;
 - a missing database, one without the ecosystem, a stale one, a missing `fastvuln` or one that fails or hangs refuse the install: the hooks fail closed. `FASTVULN_ALLOW_STALE=1` is the break-glass for a publisher outage.
 
-They sync first when the database is due, so a laptop that was off for a week catches up on its first install. They are not `--strict`: a version whose range cannot be evaluated passes. Git, tarball, URL and directory dependencies have no registry version and are skipped. Keep the CI gate alongside them: the hooks protect installs, the gate protects merges.
+They sync first when the database is due. Without a proxy, wrappers and
+Bun warn on unknown verdicts unless strict is enabled. Other local inputs
+may be skipped, even under strict mode. pnpm and Poetry do not enforce
+that switch. The strict CI scan is a separate check on its selected inputs.
 
 The npm, pip and uv wrappers check what a command says it will install. With `FASTVULN_PROXY=1` they, and the `npx` and `uvx` wrappers, also run the tool behind the [install proxy](install-hooks.md#the-install-proxy). The proxy checks recognized URL paths it receives for listed registries, and refuses blocked requests before forwarding them. Treat it as one more layer for the cases the pre-install check cannot reach. A clean install behind it does not mean every download was judged.
 
@@ -126,7 +133,7 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 - **Only lockfiles.** `scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock` and pinned `requirements.txt`. It skips `node_modules`, `vendor`, virtualenvs, VCS metadata and lockfiles that are symlinks. No container images, no source, no Git dependencies, and OSV ranges given as Git commits are not evaluated.
 - **Ten ecosystems.** Versions are compared for npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagist, Pub and Hex. Anything else, Linux distributions included, is `unknown` (exit `0` without `--strict`), even when the database holds a shard for it.
 - **Not the Go standard library.** `scan` reads `go.mod` dependencies; the `go` directive is the language version, not the toolchain you build with. Pair it with `govulncheck` for the standard library and for reachability in Go.
-- **The npm, uv and pip wrappers check a list of commands.** `npx`, `uvx` and `npm audit fix` have no pre-install check, but when wrapped they can use the opt-in proxy. `python -m pip` bypasses the wrapper. Checked Python installs [restrict source builds](install-hooks.md#python-source-builds) by default. See [what a wrapper checks](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through).
+- **The npm, uv and pip wrappers check a list of commands.** The [runner wrappers](install-hooks.md#package-runners) check supported `npx`, `npm exec`, registry initializer and `uvx` invocations before execution. `npm audit fix` has no pre-check, but its wrapped downloads can use the opt-in proxy. `python -m pip` bypasses the wrapper. Checked Python installs [restrict source builds](install-hooks.md#python-source-builds) by default. See [what a wrapper checks](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through).
 - **The install proxy sees only what goes through it.** When it is on, it judges package files downloaded from the registries on its list, by the name in the URL. Not a cached version, not a registry off the list (the same one by IP address included), not a path that is not a package file name, not the bytes of the file, not a program that goes around the proxy. See [what the proxy does not see](install-hooks.md#what-the-proxy-does-not-see).
 - **Scoped exceptions, not VEX.** An advisory exception needs a reason and expiry. It only suppresses matches in its scope and cannot override a missing database or an unknown verdict under strict mode. See [advisory exceptions](install-hooks.md#exceptions).
 - **No reachability.** A vulnerable version is reported whether or not your code calls the affected function.

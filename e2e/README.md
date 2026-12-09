@@ -123,6 +123,32 @@ to refuse a certificate for a host outside the name constraints of the
 proxy's authority. The same required-client gate checks actual default
 roots for Node, Bun and Poetry.
 
+## Protection contract
+
+The contract compares named observations from real commands against the
+generated table in `apps/docs-web/content/protection-contract.md`.
+For the normal full run and the byte-for-byte drift check:
+
+```sh
+E2E_REQUIRE=1 E2E_CONTRACT=check mise run e2e
+```
+
+Set `E2E_POETRY_WHEELHOUSE` to an already prepared wheelhouse as below.
+For an intentional fixture or coverage update, use `E2E_CONTRACT=update`
+with the same full run and review the diff. CI checks but never rewrites.
+Filtered runs cannot check or regenerate the table. A missing, duplicate
+or failed observation fails the complete run.
+
+The new timing probes use separate harmless markers for npm dependency
+and project lifecycle scripts, npm's project test, and Poetry's root
+build. The Poetry and pnpm fixtures also check what happens to local
+dependencies when strict is requested. The Action shell-step probes run
+the real database preparation and strict scan before deciding whether
+to invoke real pip. They include a negative control with an unlisted
+transitive dependency. Applicable proxy-only matrix cases supply the
+shim command and observed effect to the contract table. These checkout
+observations do not qualify a release tuple.
+
 ## Isolation
 
 Each run gets its own `HOME`, caches and tool configuration under a

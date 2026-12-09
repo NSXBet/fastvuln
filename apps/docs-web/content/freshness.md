@@ -57,7 +57,10 @@ Status omits custom origins, which may contain private paths or tokens.
 
 ## Sync at install
 
-The install hooks, the wrappers and the Bun scanner sync in front of their check when the database is due; `check` and `scan` do the same with `--sync` (or `FASTVULN_SYNC=1`).
+When a local install integration runs a check, it syncs first if due.
+`check` and `scan` do the same with `--sync` (or `FASTVULN_SYNC=1`).
+The Action requires origin revalidation even with a fresh cache. See
+the [protection contract](protection-contract.md#when-a-check-cannot-answer).
 
 | Database | The sync asks the stream |
 |---|---|

@@ -12,11 +12,9 @@ var npmRunnerForwardValues = strings.Fields("--registry --cache --userconfig --g
 var npmRunnerForwardSwitches = strings.Fields("--offline --prefer-offline --prefer-online --legacy-peer-deps --strict-peer-deps --engine-strict --no-audit --no-fund --ignore-scripts --no-ignore-scripts --quiet -q --silent -s --verbose -d")
 
 func npmRunnerAlias(s string) string {
-	switch s {
-	case "x", "exe", "exec":
-		return "exec"
-	case "ini", "init", "inn", "inni", "innit", "cr", "cre", "crea", "creat", "create":
-		return "init"
+	sub, err := canonicalNpmCommand(s)
+	if err == nil && (sub == "exec" || sub == "init") {
+		return sub
 	}
 	return ""
 }

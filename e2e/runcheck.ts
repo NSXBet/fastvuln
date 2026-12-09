@@ -4,6 +4,8 @@ import type { AddressInfo } from "node:net";
 import { isAbsolute, join } from "node:path";
 import { BUILD_MARKER, MARKER_ENV, PACKAGES, RUNNER_GIT, RUNNER_LIFECYCLE, RUNNER_MARKER, RUNNER_NPM_ROLLOVER, RUNNER_PROJECT_TOOL, RUNNER_TRANSITIVE, RUNNER_UPGRADE, startServer, VERSION, type Server } from "./server";
 
+import type { Row } from "./contract";
+
 type Env = Record<string, string | undefined>;
 type Run = { code: number; out: string; stdout: string; ms: number };
 type Runner = (args: string[], opts: { cwd: string; env: Env }) => Promise<Run>;
@@ -26,29 +28,36 @@ export async function probeRunnerPython(run: Runner, options: Parameters<Runner>
   console.warn(`skip: ${message}`);
 }
 
-export async function runcheck(opts: { server: Server; work: string; db: string; env: Env; only?: string[]; run: Runner }): Promise<Result[]> {
+const npm = (pkg: string) => `${pkg}@${VERSION}`;
+const uv = (pkg: string) => `${pkg}==${VERSION}`;
+const runnerCases = [
+  { tool: "npx", label: "cold positional", args: (p: string) => ["npx", "--yes", npm(p), "--package", "child"] },
+  { tool: "npx", label: "warm positional", args: (p: string) => ["npx", "--yes", npm(p)], warm: true },
+  { tool: "npx", label: "warm bare name", args: (p: string) => ["npx", "--yes", p], warm: true },
+  { tool: "npx", label: "explicit package and different binary", args: (p: string) => ["npx", "--yes", "-p", npm(p), `${p}-alternate`] },
+  { tool: "npm", label: "exec positional", args: (p: string) => ["npm", "exec", "--yes", "--", npm(p), "child"] },
+  { tool: "npm", label: "exec after parseable shorthand", args: (p: string) => ["npm", "-p", "exec", "--yes", "--", npm(p)] },
+  { tool: "npm", label: "exec with different binary", args: (p: string) => ["npm", "exec", "--yes", `--package=${npm(p)}`, "--", `${p}-alternate`] },
+  { tool: "npm", label: "create initializer", args: (p: string) => ["npm", "create", "--yes", npm(p)], init: true },
+  { tool: "npm", label: "init initializer", args: (p: string) => ["npm", "init", "--yes", npm(p)], init: true },
+  { tool: "uvx", label: "cold", args: (p: string) => ["uvx", "--from", uv(p), p] },
+  { tool: "uvx", label: "warm", args: (p: string) => ["uvx", "--from", uv(p), p], warm: true },
+  { tool: "uvx", label: "harmless project config", args: (p: string) => ["uvx", "--from", uv(p), p], harmlessConfig: true },
+  { tool: "uvx", label: "ignores project sources", args: (p: string) => ["uvx", "--from", uv(p), p], projectSources: true },
+  { tool: "uv", label: "tool run", args: (p: string) => ["uv", "tool", "run", `${p}@${VERSION}`] },
+  { tool: "uv", label: "tool run ignores project sources", args: (p: string) => ["uv", "tool", "run", `${p}@${VERSION}`], projectSources: true },
+  { tool: "uv", label: "run with overlay", args: (p: string) => ["uv", "run", "--no-project", "--with", uv(p), "python", "-c", `import ${p.replaceAll("-", "_")}; print("ran ${p}")`] },
+];
+
+const runnerCaseID = (tool: string, label: string, blocked: boolean) =>
+  `runner-${tool}-${label.replaceAll(" ", "-")}-${blocked ? "blocked" : "clean"}`;
+
+export const runnerContractIDs = runnerCases.flatMap((c) =>
+  [runnerCaseID(c.tool, c.label, false), runnerCaseID(c.tool, c.label, true)]);
+
+export async function runcheck(opts: { server: Server; work: string; db: string; env: Env; only?: string[]; run: Runner; observe?: (row: Row) => void }): Promise<Result[]> {
   const { server, work, db, env, only, run } = opts;
   const results: Result[] = [];
-  const npm = (pkg: string) => `${pkg}@${VERSION}`;
-  const uv = (pkg: string) => `${pkg}==${VERSION}`;
-  const cases = [
-    { tool: "npx", label: "cold positional", args: (p: string) => ["npx", "--yes", npm(p), "--package", "child"] },
-    { tool: "npx", label: "warm positional", args: (p: string) => ["npx", "--yes", npm(p)], warm: true },
-    { tool: "npx", label: "warm bare name", args: (p: string) => ["npx", "--yes", p], warm: true },
-    { tool: "npx", label: "explicit package and different binary", args: (p: string) => ["npx", "--yes", "-p", npm(p), `${p}-alternate`] },
-    { tool: "npm", label: "exec positional", args: (p: string) => ["npm", "exec", "--yes", "--", npm(p), "child"] },
-    { tool: "npm", label: "exec after parseable shorthand", args: (p: string) => ["npm", "-p", "exec", "--yes", "--", npm(p)] },
-    { tool: "npm", label: "exec with different binary", args: (p: string) => ["npm", "exec", "--yes", `--package=${npm(p)}`, "--", `${p}-alternate`] },
-    { tool: "npm", label: "create initializer", args: (p: string) => ["npm", "create", "--yes", npm(p)], init: true },
-    { tool: "npm", label: "init initializer", args: (p: string) => ["npm", "init", "--yes", npm(p)], init: true },
-    { tool: "uvx", label: "cold", args: (p: string) => ["uvx", "--from", uv(p), p] },
-    { tool: "uvx", label: "warm", args: (p: string) => ["uvx", "--from", uv(p), p], warm: true },
-    { tool: "uvx", label: "harmless project config", args: (p: string) => ["uvx", "--from", uv(p), p], harmlessConfig: true },
-    { tool: "uvx", label: "ignores project sources", args: (p: string) => ["uvx", "--from", uv(p), p], projectSources: true },
-    { tool: "uv", label: "tool run", args: (p: string) => ["uv", "tool", "run", `${p}@${VERSION}`] },
-    { tool: "uv", label: "tool run ignores project sources", args: (p: string) => ["uv", "tool", "run", `${p}@${VERSION}`], projectSources: true },
-    { tool: "uv", label: "run with overlay", args: (p: string) => ["uv", "run", "--no-project", "--with", uv(p), "python", "-c", `import ${p.replaceAll("-", "_")}; print("ran ${p}")`] },
-  ];
   const use = (tool: string) => (!only || only.includes(tool) || only.includes(tool === "npx" ? "npm" : "uv") && ["npx", "uvx"].includes(tool)) && Bun.which(tool);
   const state = (dir: string): Env => ({
     ...env, FASTVULN_CACHE_DIR: db, FASTVULN_SYNC: "0", FASTVULN_PROXY: "0", FASTVULN_HOOK: undefined,
@@ -57,7 +66,7 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
   });
   const append = (tool: string, verb: string, r: Run, ok: boolean, detail: string) =>
     results.push({ manager: tool, case: `runner: ${verb}`, ok, detail: ok ? detail : `${detail}\n${r.out}`, code: r.code, ms: r.ms, out: r.out });
-  for (const [i, c] of cases.entries()) {
+  for (const [i, c] of runnerCases.entries()) {
     if (!use(c.tool)) continue;
     for (const blocked of [false, true]) {
       const pkg = PACKAGES[blocked ? "evil" : "clean"];
@@ -80,15 +89,27 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
         const w = await run(args, { cwd: dir, env: pkgEnv });
         if (w.code !== 0 || !w.stdout.includes(`ran ${name}`)) throw new Error(`seed ${c.tool} ${c.label} exit ${w.code}:\n${w.out}`);
       }
-      const r = await run(["fastvuln", ...args], { cwd: dir, env: { ...pkgEnv, [RUNNER_LIFECYCLE]: marker } });
+      const argv = ["fastvuln", ...args];
+      const r = await run(argv, { cwd: dir, env: { ...pkgEnv, [RUNNER_LIFECYCLE]: marker } });
       const stages = existsSync(marker) ? readFileSync(marker, "utf8") : "";
       const ran = r.stdout.includes(`ran ${name}\n`);
       const checked = r.code === 1 && /fastvuln blocked the install:[\s\S]*MAL-2026-e2e/.test(r.out) && !ran && stages === "";
       const forwarded = c.label !== "cold positional" || r.out.includes('["--package","child"]');
       const didNotWriteProject = !existsSync(join(dir, "package.json")) && !existsSync(join(dir, "package-lock.json")) && !existsSync(join(dir, "node_modules"));
       const allowed = r.code === 0 && ran && forwarded && (!npmTool || stages === (c.warm ? "command\n" : "install\ncommand\n"));
-      append(c.tool, `${c.label} ${blocked ? "blocked" : "clean"}`, r,
-        didNotWriteProject && (blocked ? checked : allowed), `exit ${r.code}, lifecycle ${JSON.stringify(stages)}`);
+      const ok = didNotWriteProject && (blocked ? checked : allowed);
+      append(c.tool, `${c.label} ${blocked ? "blocked" : "clean"}`, r, ok,
+        `exit ${r.code}, lifecycle ${JSON.stringify(stages)}`);
+      opts.observe?.({
+        id: runnerCaseID(c.tool, c.label, blocked), argv,
+        layer: "CLI wrapper, proxy off", failed: !ok,
+        scenario: `${c.label}, ${blocked ? "blocked package" : "clean package"}`,
+        observed: blocked ? npmTool
+          ? "Refused before lifecycle or executable markers"
+          : "Refused before the command ran"
+          : npmTool && !c.warm ? "Install lifecycle and executable ran after the check"
+            : "Executable ran after the check",
+      });
     }
   }
 
