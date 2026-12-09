@@ -10,7 +10,7 @@ icon: workflow
 
 Put the gate before the install. `fastvuln scan` reads the lockfiles in the repository (`bun.lock`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, `requirements.txt` and the others the [security guide](security.md#10-know-what-is-not-checked) lists) and needs nothing installed: no `node_modules`, no virtualenv, no `bun install`. So the job can refuse a dependency before any package code runs on the runner. An install script, a `postinstall` hook or a `setup.py` has not run when the job fails, because the install step never started.
 
-That order is the point of the gate. A scan after `bun install`, `npm ci`, `pnpm install`, `uv sync` or `pip install` still fails the job, but the malicious package has already run, with the runner's network and whatever secrets the job holds.
+That order is the point of the gate. A scan after `bun install`, `npm ci`, `pnpm install`, `uv sync` or `pip install` may still fail the job, but a malicious package could already have run with the runner's network and any secrets the job holds.
 
 ```sh
 fastvuln scan --strict --sync .
@@ -80,9 +80,11 @@ Pin the action by commit, as you do the others: a tag can be moved, a commit can
           npm ci
 ```
 
-With `shims: true` the gate still runs first. The action also installs the [shims](install-hooks.md#shims-instead-of-aliases) and puts their directory first on `PATH`, so every `npm`, `pip`, `pip3` and `uv` command in the later steps of the job is checked before it installs: the lockfile gate protects the merge, the shims protect installs the lockfile does not describe, such as a `pip install` in a script. Malware is always refused, and so is a vulnerability at or above `fatal-severity` (default `high`). The shims check an [allowlist of commands](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through) and not Bun or pnpm, which have their own [hooks](install-hooks.md); the gate before the install covers those.
+With `shims: true` the action also puts the [shims](install-hooks.md#shims-instead-of-aliases) first on `PATH`. They check an [allowlist of npm, pip, pip3 and uv commands](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through). For those checks, a malware finding or vulnerability at or above `fatal-severity` (default `high`) refuses the install.
 
-Put the action after `setup-node` and `setup-python`: each of them adds its own tool directory to `PATH` when it runs, and the last one added comes first, ahead of the shims. The gate still comes before the install step.
+Commands like `python -m pip` and tools invoked by absolute paths bypass the shims. Runtime setup after the action, such as `setup-node` or `setup-python`, can put the real tools ahead of the shims on `PATH`. Set up runtimes before the action and keep the frozen install after it.
+
+Python resolution can build a source distribution before the verdict. This is a [known limitation](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through), so do not use the shims to run untrusted Python installs. The lockfile gate itself does not run package resolution.
 
 ### Inputs
 
@@ -172,18 +174,16 @@ A pull request that changes a lockfile can fail a gate the author's machine neve
 
 | Who pushed | Finding | What it means | What to do |
 |---|---|---|---|
-| one of your developers | malware | the package may be installed, and may have run, on their machine | treat the machine as possibly compromised; check it; rotate credentials |
+| one of your developers | malware | the lockfile alone does not show whether the package ran | investigate exposure and contain affected machines |
 | someone you do not know | anything, malware above all | it may be deliberate | do not merge, do not run the branch with secrets, report the package |
-| one of your developers | a vulnerability, or malware reported after they installed | the advisory is newer than their install, or they had no guard or a stale database | upgrade, and check the guard |
+| one of your developers | vulnerability | the pinned version is affected | upgrade it and check that local guards are working |
 
-**A developer's pull request with malware.** The lockfile names a version that fastvuln knows as a malicious package. The developer got it from an install, most likely on their own machine, and an install runs the package's scripts. Until shown otherwise, treat that machine as possibly compromised. Check:
+**A developer's pull request with malware.** Find out whether an install ran on each developer or CI machine while generating the lockfile or after the package entered the lockfile. Check shell history, CI logs and `git log` for the lockfile. The advisory publication date does not rule out exposure, even if it came after the lockfile commit.
 
-- whether the lockfile change came from an install that ran there (`git log` on the lockfile, the shell history, the CI logs of earlier branches);
-- whether fastvuln was guarding installs on that machine. `fastvuln stats --since 168h` lists the local checks by trigger (`install:npm`, `install:bun`, `install:pnpm`, `cli`, `timer`), with their exit codes and the advisory ids they found; no `install:` check around the time of the install means nothing was checking. `fastvuln status` shows the age of the data and the last sync. `which npm` prints the shim directory when the [shims](install-hooks.md#shims-instead-of-aliases) are on `PATH`, and `fastvuln hook install` sets up the pnpm and Poetry hooks;
-- and, if the package ran, rotate the credentials that machine can reach: registry tokens, cloud keys, SSH keys, and the CI secrets the developer can read.
+Check whether the install reached the package or was blocked. `fastvuln stats --since 168h` lists recent checks, including their trigger, exit code and advisory IDs. `fastvuln status` shows the current database age and the last sync. Missing check records do not prove that nothing ran.
+
+If an install could have run the package and you cannot rule out execution, isolate the affected machine and rotate credentials it could access, including registry tokens, cloud keys, SSH keys and CI secrets. If the evidence shows no install reached the package on a machine, the lockfile finding alone is not evidence that machine was exposed.
 
 **A pull request from someone you do not know.** A fork, a new contributor, or a dependency bump nobody asked for: assume it may be deliberate. Do not merge it. Do not run its code with secrets: the gate itself needs none, so run it on `pull_request`, never `pull_request_target`, and keep the install and the tests of a fork out of any job that holds secrets. Report the package to the registry it came from.
 
-**The benign case.** The advisory or the malware report may have been published after the developer installed, or the developer may have no local guard, or one with a stale database. A vulnerability finding, as opposed to malware, is usually this. To tell: the report carries the advisory id, and `https://osv.dev/vulnerability/<id>` shows when it was published. Compare that date with the commit that changed the lockfile. A report published after the commit is the benign case: upgrade the package. One published before it means the developer's machine was not guarding the install.
-
-This is why both guards are needed. The [install hooks and shims](install-hooks.md) check a package before it is installed on a laptop, which is when it runs; the CI gate checks the lockfile before it is merged, which is the check nobody can skip. Without the first, a malicious package runs on a developer's machine before CI sees it. Without the second, an install that bypassed the first reaches `main`.
+The [install hooks and shims](install-hooks.md) help catch packages during supported local installs. The CI gate checks the frozen install's lockfile independently of what happened on the developer's machine.

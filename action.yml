@@ -1,8 +1,8 @@
 name: fastvuln
 description: >-
   Check the lockfiles of a repository against the fastvuln database before
-  anything is installed, and optionally check every npm, pip and uv install
-  that follows.
+  anything is installed, and optionally add PATH shims for supported npm,
+  pip and uv commands.
 author: NSXBet
 branding:
   icon: shield
@@ -34,8 +34,7 @@ inputs:
     default: ""
   shims:
     description: >-
-      Install the npm, pip and uv shims and put them first on PATH, so the
-      installs in the steps that follow are checked too.
+      Put the npm, pip and uv shims first on PATH for supported commands.
     default: "false"
   fatal-severity:
     description: >-

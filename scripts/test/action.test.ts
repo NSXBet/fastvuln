@@ -355,6 +355,8 @@ describe("gate.sh", () => {
     expect(s).toContain("py/requirements.txt` `flask>=2.0`: not_pinned");
     expect(s).toContain("A malware report: do not treat this as a routine upgrade");
     expect(s).toContain("fastvuln stats");
+    expect(s).toContain("publication date does not rule out exposure");
+    expect(s).not.toContain("benign case");
   });
 
   test("no malware in the report: no malware advice", () => {
@@ -404,6 +406,25 @@ describe("shims.sh", () => {
     expect(r.code).toBe(1);
     expect(r.files.log).toBe("");
     expect(r.files.path).toBe("");
+  });
+});
+
+describe("CI guide", () => {
+  const guide = readFileSync(join(root, "apps", "docs-web", "content", "ci.md"), "utf8");
+
+  test("tells readers where the PATH shims are bypassed", () => {
+    const shims = guide.split("### The shims")[1]?.split("### Inputs")[0];
+    expect(shims).toContain("python -m pip");
+    expect(shims).toContain("absolute paths");
+    expect(shims).toContain("after the action");
+    expect(shims).toContain("source distribution before the verdict");
+  });
+
+  test("bases malware containment on exposure, not publication", () => {
+    const triage = guide.split("## When CI catches")[1];
+    expect(triage).toContain("publication date does not rule out exposure");
+    expect(triage).toContain("after the package entered the lockfile");
+    expect(triage).not.toContain("benign case");
   });
 });
 

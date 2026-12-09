@@ -103,9 +103,9 @@ esac
 
 ### A malware report: do not treat this as a routine upgrade
 
-- If a teammate pushed this, the package may already have run on their machine: treat it as possibly compromised until shown otherwise. Check whether the lockfile change came from an install that ran there, whether fastvuln guarded installs on that machine (`fastvuln stats`, `fastvuln status`, the hooks or shims), and rotate the credentials that machine can reach if the package ran.
+- If a teammate pushed this, check whether a developer or CI machine installed dependencies when the lockfile changed or after the package entered it. Check build logs, shell history, `fastvuln stats` and `fastvuln status`. Isolate any machine that may have run the package and rotate credentials it could access.
 - If the author is someone you do not know, assume it is deliberate: do not merge, do not run the branch with secrets, and report the package to its registry.
-- An advisory published after the developer installed is the benign case: `https://osv.dev/vulnerability/<id>` shows the date.
+- The advisory publication date does not rule out exposure.
 EOF
     fi
   else
