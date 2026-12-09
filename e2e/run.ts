@@ -56,8 +56,10 @@ function which(tool: string): string | null {
 
 mkdirSync(BIN, { recursive: true });
 // Module preparation is separate (mise run bootstrap). Fixture builds
-// must never use the module or toolchain proxy, even with a cold cache.
-const buildEnv = { ...childBase, GOPROXY: "off", GOSUMDB: "off", GOTOOLCHAIN: "local" };
+// must never fetch modules or toolchains, even with private module settings.
+const buildEnv = {
+  ...childBase, GOPROXY: "off", GONOPROXY: "none", GOPRIVATE: "", GOSUMDB: "off", GOTOOLCHAIN: "local",
+};
 await must("build fastvuln (prepare modules with mise run bootstrap)", run(
   ["go", "build", "-mod=readonly", "-tags", "fastvuln_e2e", "-o", join(BIN, "fastvuln" + exe), "./cmd/fastvuln"],
   { cwd: join(ROOT, "apps/cli"), env: buildEnv },
