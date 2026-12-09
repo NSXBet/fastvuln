@@ -44,7 +44,7 @@ Nobody has to remember to sync. The [install hooks](install-hooks.md) sync in fr
 fastvuln scan --strict --sync .
 ```
 
-A failed sync keeps the previous database answering and records the failure in the database state (`failed_at` and `last_error`, reported by `fastvuln status` and by `check --json` and `scan --json`); for five minutes after a failure, `sync` returns the error without contacting the origin again. Do not raise `--max-age` to get past a stale database: find out why the sync or the publisher stopped. `fastvuln stats` shows failed syncs and the data age of past checks.
+A failed sync keeps the previous database answering and records the failure in the database state (`failed_at` and `last_error`, reported by `fastvuln status` and by `check --json` and `scan --json`); for five minutes after a failure, `sync` returns the error without contacting the origin again. Do not raise `--max-age` to get past a stale database: find out why the sync or the publisher stopped. `fastvuln stats` shows failed syncs, by error code, and the data age of past checks; the [metrics log](freshness.md#metrics) stays on the machine.
 
 ## 4. Sync every ecosystem you install
 

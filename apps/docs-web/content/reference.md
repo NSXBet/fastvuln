@@ -20,7 +20,8 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln check --serve` | answer one JSON array of queries per input line with one report per output line, until end of input (what the pnpm hook runs) |
 | `fastvuln scan [dir or lockfile]` | check every lockfile under a directory, or one lockfile |
 | `fastvuln status` | the local database: status, data age by the publisher's clock, last sync by this machine's ([two clocks](freshness.md#two-clocks)) |
-| `fastvuln stats` | a summary of past syncs and checks from the [metrics log](freshness.md#metrics) |
+| `fastvuln stats` | a summary of past syncs and checks from the [metrics log](freshness.md#metrics), with the time per phase |
+| `fastvuln trace` | the phases of the last commands in the [metrics log](freshness.md#reading-it) |
 | `fastvuln service install\|uninstall\|print` | the [background sync](freshness.md#sync-in-the-background): a systemd user timer or a launchd agent |
 | `fastvuln hook install\|uninstall\|print pnpm\|poetry` | a package manager's [install hook](install-hooks.md) |
 | `fastvuln shims install\|uninstall\|print [--dir DIR]` | a directory of `npm`, `pip`, `pip3` and `uv` [shims](install-hooks.md#shims-instead-of-aliases) to put on `PATH`, or in [mise.toml](mise.md) |
@@ -35,7 +36,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--name` | all | `osv` | local database name; one name holds one stream |
 | `--max-age` | check, scan, status | `2h` | a database not confirmed current within this is stale: no finding exits `2` |
 | `--strict` | check, scan | off | any unknown verdict or skipped entry exits `2` |
-| `--json` | every command but the npm, uv and pip wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), or what the command did (`service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
+| `--json` | every command but the npm, uv and pip wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), the log's lines (`trace`), or what the command did (`service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
 | `--sync` | check, scan | `$FASTVULN_SYNC` | sync first when due: no database, a stale one (at most once a minute), or a last poll older than `--sync-after` |
 | `--sync-after` | check, scan | `10m` | with `--sync`: poll the stream when the last poll is older than this |
 | `--sync-timeout` | check, scan | `20s` | with `--sync`: give up the sync and answer from the installed database |
@@ -47,7 +48,9 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--from` | sync | none | build the database on this machine from these sources instead of downloading a bundle; a comma-separated list, and `osv` (the public OSV dumps) is the only source today |
 | `--ecosystems` | sync | `npm,PyPI,Go` | with `--from`: the ecosystems to build |
 | `--since` | stats | `24h` | the window to summarise |
-| `--events` | stats | off | print the raw events (JSON lines) |
+| `--events` | stats | off | print the log's lines (JSON lines), without error messages |
+| `--last` | trace | `1` | how many of the most recent commands to print |
+| `--kind` | trace | all | only `check` (checks and scans) or `sync` |
 | `--interval` | service | `10m` | how often the background sync runs |
 | `--force` | hook | off | pnpm: replace a global pnpmfile pnpm already loads |
 
@@ -67,7 +70,11 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_BIN` | Bun scanner, pnpm and Poetry hooks | the `fastvuln` binary to run (the client takes `new Client({ bin })`) |
 | `FASTVULN_TIMEOUT_MS` | Bun scanner | stop a check after this many milliseconds (30000) |
 | `FASTVULN_TRIGGER` | sync, check, scan | default for `--trigger` |
-| `FASTVULN_NO_EVENTS` | everything | `1`: write no metrics event |
+| `FASTVULN_NO_EVENTS` | everything | `1`: write nothing to the metrics log |
+| `FASTVULN_LOG_DIR` | everything | the [metrics log](freshness.md#where-it-is)'s directory, in place of the user state directory |
+| `FASTVULN_LOG_DAYS` | sync | how many days of the metrics log to keep (30) |
+| `FASTVULN_TIMINGS` | check, scan, sync | `1`: print the phases of the command to stderr |
+| `TRACEPARENT` | everything | a W3C trace context the log's line joins; fastvuln sets it for what it starts |
 
 "Hooks" are the Bun scanner, the pnpm and Poetry hooks and the npm, uv and pip wrappers.
 

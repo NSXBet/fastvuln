@@ -131,7 +131,8 @@ is no answer (`--max-age`). The publisher confirms it every 10 minutes.
 | `fastvuln sync` | download the database, at most once an hour |
 | `fastvuln service install` | sync in the background every 10 minutes |
 | `fastvuln status` | how old the data is, and the last sync |
-| `fastvuln stats` | syncs and checks: durations, blocks, data age |
+| `fastvuln stats` | syncs and checks: durations, phases, blocks, data age |
+| `fastvuln trace` | where the time of the last commands went |
 
 Installs and `--sync` scans also sync first when the database is due. If a
 sync fails, the previous database keeps answering. More in
