@@ -491,6 +491,13 @@ describe("shims.sh", () => {
 describe("CI guide", () => {
   const guide = readFileSync(join(root, "apps", "docs-web", "content", "ci.md"), "utf8");
 
+  test("documents the cache token without granting repository write access", () => {
+    expect(guide).toContain("permissions:\n  contents: read");
+    expect(guide).not.toMatch(/^  actions: write$/m);
+    expect(guide).toContain("separate Actions runtime token");
+    expect(guide).toContain("does not grant `contents: write`");
+  });
+
   test("tells readers where the PATH shims are bypassed", () => {
     const shims = guide.split("### The shims")[1]?.split("### Inputs")[0];
     expect(shims).toContain("python -m pip");
