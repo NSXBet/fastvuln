@@ -104,3 +104,53 @@ jobs:
         with:
           name: bench-latest
           path: packages/fastvuln/bench/latest.txt
+
+  # The action from this checkout, against a release built in this job: the
+  # snapshot archives and their checksums.txt are laid out as a GitHub
+  # release, and FASTVULN_RELEASES points install.sh at them. The gate cannot
+  # reach a database from here (the origin is an address nothing listens on),
+  # so it must refuse with exit 2; the clean and the finding paths are covered
+  # by scripts/test/action.test.ts.
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    env:
+      FASTVULN_RELEASES: file://${{ github.workspace }}/dist/release
+      FASTVULN_OCI_REPO: 127.0.0.1:1/none
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      - run: mise run bootstrap
+      - run: mise run release-snapshot
+      - id: release
+        run: |
+          version=$(jq -r .version dist/metadata.json)
+          dir="dist/release/download/v$version"
+          mkdir -p "$dir"
+          cp dist/fastvuln_*.tar.gz dist/checksums.txt "$dir/"
+          echo "version=v$version" >> "$GITHUB_OUTPUT"
+      - id: fastvuln
+        uses: ./
+        continue-on-error: true
+        with:
+          version: ${{ steps.release.outputs.version }}
+          path: bun.lock
+          shims: true
+          cache: false
+      - name: The action did what it says
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          OUTCOME: ${{ steps.fastvuln.outcome }}
+          EXIT_CODE: ${{ steps.fastvuln.outputs.exit-code }}
+          REPORT: ${{ steps.fastvuln.outputs.report }}
+        run: |
+          fastvuln version | grep -F "${VERSION#v}"
+          test "$OUTCOME" = failure
+          test "$EXIT_CODE" = 2
+          test "$(jq -r .database.status "$REPORT")" = missing
+          case $(command -v npm) in *fastvuln-shims/npm) ;; *) echo "npm is $(command -v npm)"; exit 1 ;; esac

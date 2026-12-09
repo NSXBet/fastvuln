@@ -25,7 +25,9 @@ describe("the workflows", () => {
   });
 
   test("pin every action to a commit", () => {
-    expect(offenders((t) => /\buses:\s/.test(t) && !/@[0-9a-f]{40}(\s|$)/.test(t))).toEqual([]);
+    // `uses: ./` is the action of this checkout, not a third party's.
+    const local = /\buses:\s+\.\/\s*$/;
+    expect(offenders((t) => /\buses:\s/.test(t) && !local.test(t) && !/@[0-9a-f]{40}(\s|$)/.test(t))).toEqual([]);
   });
 
   test("the action uses only actions GitHub owns", () => {
