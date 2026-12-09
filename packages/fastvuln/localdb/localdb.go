@@ -1,8 +1,8 @@
-// Package localdb keeps a bundle stream on the local disk for the CLI and its
-// integrations: one directory per stream, holding the unpacked bundle that
+// Package localdb keeps advisory databases on disk for the CLI and its
+// integrations: one directory per source, holding the unpacked bundle that
 // lookups memory-map and the state a freshness check needs.
 //
-// Layout of a stream directory:
+// Layout of a source directory:
 //
 //	CURRENT                 name of the live data directory
 //	db-<sha>-<n>-<r>/       a bundle directory (fst.WriteDir)
@@ -50,11 +50,11 @@ const (
 // ErrMissing means the stream has no local database yet.
 var ErrMissing = errors.New("localdb: no local database (run fastvuln sync)")
 
-// State describes the live database of a stream.
+// State describes the live database of a source.
 type State struct {
 	FormatVersion int `json:"format_version"`
 	// Origin is where the database came from: a stream reference
-	// (ghcr.io/…:current, s3://…) or "osv-dumps" for a local build.
+	// (ghcr.io/…:current, s3://…), "osv-dumps", or "feed:<name>".
 	Origin string `json:"origin"`
 	// Source is the advisory database (the manifest's source, e.g. "osv").
 	Source       string   `json:"source"`
@@ -64,14 +64,17 @@ type State struct {
 	// a conditional read next time.
 	PointerVersion string    `json:"pointer_version,omitempty"`
 	BuiltAt        time.Time `json:"built_at"`
-	// VerifiedAt is when the publisher last confirmed this bundle current:
-	// the freshness of every answer.
+	// Validator, FetchedAt and RecordCount describe the last accepted feed.
+	Validator   string    `json:"validator,omitempty"`
+	FetchedAt   time.Time `json:"fetched_at,omitzero"`
+	RecordCount int       `json:"record_count,omitempty"`
+	// VerifiedAt is when the origin last confirmed the data current:
+	// the publisher for a stream, or the last successful local feed sync.
 	VerifiedAt time.Time `json:"verified_at"`
 	// CheckedAt is when a sync last reached the origin and confirmed it.
 	CheckedAt time.Time `json:"checked_at"`
-	// FailedAt and LastError record the last sync that could not reach the
-	// origin or download from it, so the next one backs off instead of
-	// polling a failing registry; a successful sync clears them.
+	// FailedAt and LastError record the last sync failure. Stream syncs
+	// use them to back off; a successful sync clears them.
 	FailedAt  time.Time `json:"failed_at,omitzero"`
 	LastError string    `json:"last_error,omitempty"`
 }
@@ -104,7 +107,7 @@ func (s *State) Freshness(now time.Time, maxAge time.Duration) (Freshness, time.
 	return Fresh, age
 }
 
-// DB is one stream's local database.
+// DB is one source's local database.
 type DB struct {
 	Dir string
 	// Now is the clock (tests); nil means time.Now.
