@@ -28,7 +28,14 @@ const enabled = !off(process.env.FASTVULN_HOOK);
 const REQUEST_TIMEOUT_MS = 10_000;
 const START_TIMEOUT_MS = 30_000; // the sync in front of the first answer takes at most 20 s
 
-class FastvulnError extends Error {}
+// pnpm prints the error's stack: keep it to the message, the frames of this
+// file only bury the advisory.
+class FastvulnError extends Error {
+  constructor(message) {
+    super(message);
+    this.stack = message;
+  }
+}
 
 let server; // { ask(queries) -> Promise<report>, ready: Promise<report> }
 const warned = new Set();
