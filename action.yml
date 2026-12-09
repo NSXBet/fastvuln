@@ -99,6 +99,7 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         VERSION: ${{ steps.resolve.outputs.version }}
+        GH_TOKEN: ${{ github.token }}
 
     # The key is scoped to this workflow, runner and release, and changes
     # daily. Only a cache written under the same scope is restored.

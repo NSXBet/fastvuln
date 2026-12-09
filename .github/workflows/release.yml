@@ -11,7 +11,8 @@ concurrency:
 
 permissions:
   contents: write # GoReleaser creates the GitHub release
-  id-token: write # npm provenance
+  id-token: write # GitHub and npm provenance
+  attestations: write
 
 env:
   GORELEASER_VERSION: v2.20.5
@@ -51,6 +52,13 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Attest the CLI archives
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: |
+            dist/fastvuln_*.tar.gz
+            dist/fastvuln_*.zip
 
       - name: Build the npm packages
         id: npm

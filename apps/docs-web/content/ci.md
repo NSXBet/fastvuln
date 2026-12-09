@@ -53,7 +53,7 @@ jobs:
 
 When the gate exits non-zero the step fails, the job stops, and the install step is skipped.
 
-Pin the action by commit, as you do the others: a tag can be moved, a commit cannot. Set `version` explicitly, even when using a tag in `uses`: a branch can have the same name. The action never installs "the latest release". It runs the `install.sh` of its own checkout, which checks the archive against the `checksums.txt` of the release, and puts the binary on `PATH` for the steps that follow.
+Pin the action by commit, as you do the others: a tag can be moved, a commit cannot. Set `version` explicitly, even when using a tag in `uses`: a branch can have the same name. The action never installs "the latest release". Before extracting or running the archive, the action verifies its GitHub build attestation against the fastvuln release workflow, the release tag and the commit that tag points to. It does not trust a checksum from the release download. It uses the job's GitHub token with `gh` (preinstalled on GitHub-hosted runners) and puts the verified binary on `PATH`.
 
 ### The shims
 

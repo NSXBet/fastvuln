@@ -8,8 +8,9 @@
 #   FASTVULN_INSTALL_DIR  where the binary goes (default: ~/.local/bin)
 #   FASTVULN_RELEASES     the releases URL, for a mirror
 #                         (default: https://github.com/NSXBet/fastvuln/releases)
+#   FASTVULN_INSTALL_VERIFY  trusted local verifier script (archive path, tag)
 #
-# The archive is checked against the release's checksums.txt. That catches a
+# By default, the archive is checked against the release's checksums.txt. That catches a
 # corrupt or cut-off download; it does not protect against a release that was
 # itself tampered with, because both files come from the same place.
 set -eu
@@ -33,13 +34,6 @@ main() {
 
   need curl
   need tar
-  if has sha256sum; then
-    sum="sha256sum"
-  elif has shasum; then
-    sum="shasum -a 256"
-  else
-    fail "sha256sum or shasum is required to check the download"
-  fi
 
   tag=${FASTVULN_VERSION:-}
   if [ -z "$tag" ]; then
@@ -61,13 +55,24 @@ main() {
   say "downloading fastvuln $tag ($os/$arch)"
   curl -fsSL -o "$tmp/$asset" "$releases/download/$tag/$asset" ||
     fail "could not download $releases/download/$tag/$asset"
-  curl -fsSL -o "$tmp/checksums.txt" "$releases/download/$tag/checksums.txt" ||
-    fail "could not download the checksums of $tag"
+  if [ -n "${FASTVULN_INSTALL_VERIFY:-}" ]; then
+    sh "$FASTVULN_INSTALL_VERIFY" "$tmp/$asset" "$tag"
+  else
+    if has sha256sum; then
+      sum="sha256sum"
+    elif has shasum; then
+      sum="shasum -a 256"
+    else
+      fail "sha256sum or shasum is required to check the download"
+    fi
+    curl -fsSL -o "$tmp/checksums.txt" "$releases/download/$tag/checksums.txt" ||
+      fail "could not download the checksums of $tag"
 
-  want=$(awk -v f="$asset" '$2 == f { print $1 }' "$tmp/checksums.txt")
-  got=$($sum "$tmp/$asset" | awk '{ print $1 }')
-  [ -n "$want" ] || fail "checksums.txt of $tag does not list $asset"
-  [ "$want" = "$got" ] || fail "checksum mismatch for $asset: expected $want, got $got"
+    want=$(awk -v f="$asset" '$2 == f { print $1 }' "$tmp/checksums.txt")
+    got=$($sum "$tmp/$asset" | awk '{ print $1 }')
+    [ -n "$want" ] || fail "checksums.txt of $tag does not list $asset"
+    [ "$want" = "$got" ] || fail "checksum mismatch for $asset: expected $want, got $got"
+  fi
 
   tar -xzf "$tmp/$asset" -C "$tmp" fastvuln
   mkdir -p "$dir"

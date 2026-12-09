@@ -1,8 +1,7 @@
 #!/bin/sh
 # Installs the fastvuln release with install.sh from this checkout of the
-# action (nothing is fetched to get the script), which checks the archive
-# against the checksums.txt of the release, and puts it on the PATH of the
-# steps that follow.
+# action. It verifies provenance before extraction or execution and puts
+# the binary on the PATH of the steps that follow.
 #
 # Environment:
 #   VERSION       the release tag, from resolve.sh
@@ -13,6 +12,8 @@
 set -eu
 
 dir=${RUNNER_TEMP:?}/fastvuln/bin
-FASTVULN_VERSION=${VERSION:?} FASTVULN_INSTALL_DIR=$dir sh "${ACTION_PATH:?}/install.sh"
+FASTVULN_VERSION=${VERSION:?} FASTVULN_INSTALL_DIR=$dir \
+  FASTVULN_INSTALL_VERIFY=${ACTION_PATH:?}/action/verify-archive.sh \
+  sh "$ACTION_PATH/install.sh"
 printf '%s\n' "$dir" >>"${GITHUB_PATH:?}"
 "$dir/fastvuln" version

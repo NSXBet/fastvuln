@@ -105,12 +105,9 @@ jobs:
           name: bench-latest
           path: packages/fastvuln/bench/latest.txt
 
-  # The action from this checkout, against a release built in this job: the
-  # snapshot archives and their checksums.txt are laid out as a GitHub
-  # release, and FASTVULN_RELEASES points install.sh at them. The gate cannot
-  # reach a database from here (the origin is an address nothing listens on),
-  # so the action must fail before the scan or shim installation.
-  # scripts/test/action.test.ts covers the scan and shims separately.
+  # The action from this checkout installs a snapshot from a local mirror.
+  # The gh test double checks the installer contract and the build's digest.
+  # The unreachable database must stop both the scan and shim installation.
   action:
     strategy:
       fail-fast: false
@@ -132,7 +129,10 @@ jobs:
           version=$(jq -r .version dist/metadata.json)
           dir="dist/release/download/v$version"
           mkdir -p "$dir"
-          cp dist/fastvuln_*.tar.gz dist/checksums.txt "$dir/"
+          cp dist/fastvuln_*.tar.gz "$dir/"
+          echo "FAKE_ATTESTATIONS=$PWD/dist/checksums.txt" >> "$GITHUB_ENV"
+          echo "FAKE_TAG=v$version" >> "$GITHUB_ENV"
+          echo "$PWD/scripts/test/fixtures/action" >> "$GITHUB_PATH"
           echo "version=v$version" >> "$GITHUB_OUTPUT"
       - id: fastvuln
         uses: ./

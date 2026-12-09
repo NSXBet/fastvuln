@@ -5,7 +5,8 @@
 //
 // The release is local, the way the install script is pointed at a mirror:
 // FASTVULN_RELEASES=file://<dir>, with the layout of a GitHub release
-// (download/<tag>/<archive> and checksums.txt).
+// (download/<tag>/<archive> and checksums.txt). The gh test double checks
+// the Action's provenance policy against a digest outside the mirror.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -93,7 +94,7 @@ const sh = (cmd: string, args: string[], cwd: string) => {
 };
 
 /** A local release of v1.2.3 whose fastvuln is the given script. */
-function release(name: string, binary: string | Uint8Array, opts: { badSum?: boolean } = {}): string {
+function release(name: string, binary: string | Uint8Array, opts: { replaced?: boolean } = {}): Record<string, string> {
   const os = process.platform === "darwin" ? "darwin" : "linux";
   const arch = process.arch === "arm64" ? "arm64" : "amd64";
   const asset = `fastvuln_1.2.3_${os}_${arch}.tar.gz`;
@@ -106,8 +107,15 @@ function release(name: string, binary: string | Uint8Array, opts: { badSum?: boo
   chmodSync(join(stage, "fastvuln"), 0o755);
   sh("tar", ["-czf", join(dl, asset), "fastvuln"], stage);
   const sum = createHash("sha256").update(readFileSync(join(dl, asset))).digest("hex");
-  writeFileSync(join(dl, "checksums.txt"), `${opts.badSum ? "0".repeat(64) : sum}  ${asset}\n`);
-  return `file://${root}`;
+  writeFileSync(join(dl, "checksums.txt"), `${sum}  ${asset}\n`);
+  const attested = join(root, "attested.txt");
+  writeFileSync(attested, `${opts.replaced ? "0".repeat(64) : sum}  ${asset}\n`);
+  return { FASTVULN_RELEASES: `file://${root}`, FAKE_ATTESTATIONS: attested };
+}
+
+function installRelease(releases: Record<string, string>, version = "v1.2.3"): Run {
+  return run("install-cli.sh", { ...releases, VERSION: version, ACTION_PATH: root },
+    join(import.meta.dir, "fixtures", "action"));
 }
 
 describe("resolve.sh", () => {
@@ -176,7 +184,7 @@ describe("resolve.sh", () => {
 describe("install-cli.sh", () => {
   test("installs the local release through install.sh and puts it on the PATH", () => {
     const releases = release("rel-ok", FAKE);
-    const r = run("install-cli.sh", { VERSION: "v1.2.3", ACTION_PATH: root, FASTVULN_RELEASES: releases });
+    const r = installRelease(releases);
     expect(r.code, r.stderr).toBe(0);
     const bin = join(r.files.dir!, "fastvuln", "bin");
     expect(r.files.path).toBe(`${bin}\n`);
@@ -184,17 +192,17 @@ describe("install-cli.sh", () => {
     expect(r.stdout).toContain("installed fastvuln 1.2.3");
   });
 
-  test("refuses an archive that does not match checksums.txt", () => {
-    const releases = release("rel-bad", FAKE, { badSum: true });
-    const r = run("install-cli.sh", { VERSION: "v1.2.3", ACTION_PATH: root, FASTVULN_RELEASES: releases });
+  test("refuses a replaced archive even when the release checksum matches", () => {
+    const releases = release("rel-bad", FAKE, { replaced: true });
+    const r = installRelease(releases);
     expect(r.code).not.toBe(0);
-    expect(r.stderr).toContain("checksum mismatch");
+    expect(r.stderr).toContain("provenance verification failed");
     expect(r.files.path).toBe("");
   });
 
   test("fails when the release does not exist", () => {
     const releases = release("rel-other", FAKE);
-    const r = run("install-cli.sh", { VERSION: "v9.9.9", ACTION_PATH: root, FASTVULN_RELEASES: releases });
+    const r = installRelease(releases, "v9.9.9");
     expect(r.code).not.toBe(0);
     expect(r.files.path).toBe("");
   });
@@ -403,7 +411,7 @@ describe("action.yml", () => {
 // no network (the origin is an address nothing listens on).
 const hasGo = Bun.spawnSync(["go", "version"]).exitCode === 0;
 describe.skipIf(!hasGo)("with the real CLI", () => {
-  let releases = "";
+  let releases: Record<string, string>;
   let binDir = "";
   beforeAll(() => {
     const out = join(work, "real-cli");
@@ -413,7 +421,7 @@ describe.skipIf(!hasGo)("with the real CLI", () => {
   }, 120_000);
 
   test("install, sync, scan and shims, in the order of the action", () => {
-    const install = run("install-cli.sh", { VERSION: "v1.2.3", ACTION_PATH: root, FASTVULN_RELEASES: releases });
+    const install = installRelease(releases);
     expect(install.code, install.stderr).toBe(0);
     binDir = install.files.path!.trim();
     const env = { FASTVULN_CACHE_DIR: join(work, "real-db"), FASTVULN_OCI_REPO: "127.0.0.1:1/none", FASTVULN_NO_EVENTS: "1" };
