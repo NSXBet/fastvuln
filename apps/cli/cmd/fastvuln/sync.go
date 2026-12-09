@@ -20,6 +20,7 @@ func runSync(args []string) {
 	minInterval := fs.Duration("min-interval", fastvuln.DefaultMinInterval, "do not contact the origin if the last sync did less than this ago")
 	revalidate := fs.Bool("revalidate", false, "always fetch the pointer and manifest and verify reused files without allowing rollback")
 	force := fs.Bool("force", false, "ignore --min-interval and download the bundle even if unchanged")
+	replaceSource := fs.Bool("replace-source", false, "allow replacing a database built from a different source")
 	from := fs.String("from", "", "build the database on this machine from these sources instead of downloading a bundle (comma-separated; known: osv)")
 	ecosystems := fs.String("ecosystems", "npm,PyPI,Go", "with --from: ecosystems to build")
 	baseURL := fs.String("base-url", "", "with --from osv: OSV base URL (empty = public)")
@@ -51,9 +52,9 @@ func runSync(args []string) {
 	var res *fastvuln.SyncResult
 	start := time.Now()
 	if len(sources) > 0 { // only osv today
-		res, err = db.SyncFromOSV(ctx, fastvuln.OSVOptions{Ecosystems: strings.Split(*ecosystems, ","), BaseURL: *baseURL})
+		res, err = db.SyncFromOSV(ctx, fastvuln.OSVOptions{Ecosystems: strings.Split(*ecosystems, ","), BaseURL: *baseURL, ReplaceSource: *replaceSource})
 	} else {
-		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force, Revalidate: *revalidate}
+		opts := fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force, Revalidate: *revalidate, ReplaceSource: *replaceSource}
 		if opts.Store, err = of.store(); err != nil {
 			fail("%v", err)
 		}

@@ -32,6 +32,9 @@ func OSV() Source {
 // Feed is a source that can be fetched and built locally.
 type Feed interface {
 	Source() Source
+	// ResourceURL is the exact URL Fetch requests. Validators belong to that
+	// resource, not to the source name or origin as a whole.
+	ResourceURL() string
 	// Fetch passes the last installed validator (empty for a first fetch).
 	// On change, return a readable Body and the new validator. Return the
 	// body without buffering the whole download so sync can bound its size.

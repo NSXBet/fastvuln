@@ -35,29 +35,11 @@ func (*fakeFeed) Source() datasource.Source {
 	return datasource.Source{Name: "fake-feed", Terms: "Test-only data; no redistribution"}
 }
 
+func (f *fakeFeed) ResourceURL() string { return f.url }
+
 func (f *fakeFeed) Fetch(ctx context.Context, previousValidator string) (datasource.FetchResult, error) {
 	f.validators = append(f.validators, previousValidator)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.url, nil)
-	if err != nil {
-		return datasource.FetchResult{}, err
-	}
-	if previousValidator != "" {
-		req.Header.Set("If-None-Match", previousValidator)
-	}
-	resp, err := f.client.Do(req)
-	if err != nil {
-		return datasource.FetchResult{}, err
-	}
-	switch resp.StatusCode {
-	case http.StatusOK:
-		return datasource.FetchResult{Body: resp.Body, Validator: resp.Header.Get("ETag")}, nil
-	case http.StatusNotModified:
-		resp.Body.Close()
-		return datasource.FetchResult{NotModified: true}, nil
-	default:
-		resp.Body.Close()
-		return datasource.FetchResult{}, fmt.Errorf("feed HTTP %d", resp.StatusCode)
-	}
+	return (datasource.HTTPResource{URL: f.url, Client: f.client}).Fetch(ctx, previousValidator)
 }
 
 func (f *fakeFeed) Records(body io.Reader, yield func(datasource.Record) error) error {
@@ -103,8 +85,10 @@ func serveFakeFeed(t *testing.T) (*fakeFeed, *atomic.Pointer[fakeResponse]) {
 	live.Store(&fakeResponse{body: b, etag: `"original"`})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		resp := live.Load()
-		w.Header().Set("ETag", resp.etag)
-		if req.Header.Get("If-None-Match") == resp.etag {
+		if resp.etag != "" {
+			w.Header().Set("ETag", resp.etag)
+		}
+		if resp.etag != "" && req.Header.Get("If-None-Match") == resp.etag {
 			w.WriteHeader(http.StatusNotModified)
 			return
 		}
@@ -212,9 +196,21 @@ func TestSyncSource(t *testing.T) {
 	}
 }
 
-func repeatedFeed(count int) []byte {
-	const record = `{"ecosystem":"npm","name":"fixture","id":"FIX","allVersions":true}`
-	return []byte("[" + strings.Repeat(record+",", count-1) + record + "]")
+func countedFeed(npm, pypi int) []byte {
+	var body strings.Builder
+	body.WriteByte('[')
+	for i := range npm + pypi {
+		eco := "npm"
+		if i >= npm {
+			eco = "PyPI"
+		}
+		if i > 0 {
+			body.WriteByte(',')
+		}
+		fmt.Fprintf(&body, `{"ecosystem":%q,"name":"fixture-%d","id":"FIX","allVersions":true}`, eco, i)
+	}
+	body.WriteByte(']')
+	return []byte(body.String())
 }
 
 func TestSyncSourceKeepsLastGoodFeed(t *testing.T) {
@@ -233,10 +229,10 @@ func TestSyncSourceKeepsLastGoodFeed(t *testing.T) {
 		factor     int
 	}{
 		{"oversize", "download exceeds", bytes.Repeat([]byte(" "), fastvuln.MaxSourceDownloadBytes+1), 0},
-		{"too many records", "record count exceeds", repeatedFeed(fastvuln.MaxSourceRecords + 1), 0},
-		{"shrink", "record count changed from 3 to 1", repeatedFeed(1), 0},
-		{"growth", "record count changed from 3 to 7", repeatedFeed(7), 0},
-		{"configured factor", "record count changed from 3 to 4", repeatedFeed(4), 1},
+		{"too many records", "record count exceeds", countedFeed(fastvuln.MaxSourceRecords+1, 0), 0},
+		{"shrink", "npm: record count changed from 2 to 0", countedFeed(0, 1), 0},
+		{"growth", "npm: record count changed from 2 to 5", countedFeed(5, 1), 0},
+		{"configured factor", "npm: record count changed from 2 to 3", countedFeed(3, 1), 1},
 		{"empty", "feed contains no records", []byte("[]"), 0},
 		{"invalid", "invalid exact version", []byte(`[{"ecosystem":"npm","name":"fixture","id":"FIX","version":"bad"}]`), 0},
 	} {
@@ -262,7 +258,7 @@ func TestSyncSourceKeepsLastGoodFeed(t *testing.T) {
 			}
 		})
 	}
-	live.Store(&fakeResponse{body: repeatedFeed(6), etag: `"next"`})
+	live.Store(&fakeResponse{body: countedFeed(4, 2), etag: `"next"`})
 	next, err := db.SyncSource(t.Context(), feed, fastvuln.SourceSyncOptions{})
 	if err != nil {
 		t.Fatal(err)

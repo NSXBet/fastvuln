@@ -262,6 +262,29 @@ func ReadDirManifest(dir string) (*Manifest, error) {
 	return &m, nil
 }
 
+// ReadDirRanges recovers the effective ranges of one installed shard.
+func ReadDirRanges(dir string, manifest *Manifest, shard string) ([]ExtractedRange, error) {
+	if _, ok := manifest.ShardMeta[shard]; !ok || !validShardName(shard) {
+		return nil, fmt.Errorf("bundle dir: unknown shard %q", shard)
+	}
+	files := make(map[string][]byte, len(shardFiles))
+	for _, name := range shardFiles {
+		b, err := os.ReadFile(filepath.Join(dir, shard, name))
+		if errors.Is(err, os.ErrNotExist) && name == "secondary.bin" {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		files[name] = b
+	}
+	data, err := decodeShard(manifest, shard, func(name string) []byte { return files[name] }, true)
+	if err != nil {
+		return nil, err
+	}
+	return EffectiveRanges(&BuildShardResult{Shard: shard, Data: data})
+}
+
 // VerifyDir checks every file of a bundle directory against its manifest's
 // sha256: what OpenDir skips to keep a cold start cheap.
 func VerifyDir(dir string) error {

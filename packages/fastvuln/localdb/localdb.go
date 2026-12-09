@@ -64,10 +64,14 @@ type State struct {
 	// a conditional read next time.
 	PointerVersion string    `json:"pointer_version,omitempty"`
 	BuiltAt        time.Time `json:"built_at"`
-	// Validator, FetchedAt and RecordCount describe the last accepted feed.
-	Validator   string    `json:"validator,omitempty"`
-	FetchedAt   time.Time `json:"fetched_at,omitzero"`
-	RecordCount int       `json:"record_count,omitempty"`
+	// Feed fields describe the last accepted body and scope its validator
+	// without persisting the resource URL, which can include credentials.
+	Validator         string         `json:"validator,omitempty"`
+	ResourceURLSha256 string         `json:"resource_url_sha256,omitempty"`
+	BodySha256        string         `json:"body_sha256,omitempty"`
+	FetchedAt         time.Time      `json:"fetched_at,omitzero"`
+	RecordCount       int            `json:"record_count,omitempty"`
+	ShardRecordCounts map[string]int `json:"shard_record_counts,omitempty"`
 	// VerifiedAt is when the origin last confirmed the data current:
 	// the publisher for a stream, or the last successful local feed sync.
 	VerifiedAt time.Time `json:"verified_at"`
@@ -346,6 +350,9 @@ type Snapshot struct {
 	State *State
 	dir   string
 }
+
+// Directory is the data directory of this snapshot, not the cache root.
+func (s *Snapshot) Directory() string { return s.dir }
 
 // Snapshot resolves the live database once, or returns ErrMissing.
 func (d *DB) Snapshot() (*Snapshot, error) {

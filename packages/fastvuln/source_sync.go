@@ -32,6 +32,22 @@ type SourceSyncOptions struct {
 	// the smaller one, compared to the last installed feed. Zero uses
 	// DefaultSourceRecordChangeFactor. One allows no change in count.
 	MaxRecordChangeFactor int
+	// ReplaceSource permits overwriting a database built from another source.
+	ReplaceSource bool
+}
+
+func checkSyncSource(cur *localdb.State, source string, replace bool) error {
+	// Older stream bundles omitted the OSV source name.
+	if cur != nil && !replace {
+		have := cur.Source
+		if have == "" {
+			have = DefaultName
+		}
+		if have != source {
+			return fmt.Errorf("database holds source %q, not %q (use --replace-source to replace it)", have, source)
+		}
+	}
+	return nil
 }
 
 // SyncSource conditionally fetches a feed and installs it in the same
@@ -57,12 +73,29 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 	defer unlock()
 
 	origin := "feed:" + name
-	cur, _ := db.local.State()
+	snap, _ := db.local.Snapshot()
+	var cur *localdb.State
+	if snap != nil {
+		cur = snap.State
+	}
+	if err := checkSyncSource(cur, name, opts.ReplaceSource); err != nil {
+		return nil, err
+	}
+	resource := feed.ResourceURL()
+	if resource == "" {
+		return nil, fmt.Errorf("sync source %q: missing resource URL", name)
+	}
+	resourceSHA := sourceSHA([]byte(resource))
 	var validator string
-	var previousCount int
-	same := cur != nil && cur.Origin == origin
+	var previousCounts map[string]int
+	if cur != nil {
+		previousCounts = cur.ShardRecordCounts
+	}
+	same := cur != nil && cur.Source == name && cur.Origin == origin
 	if same {
-		validator, previousCount = cur.Validator, cur.RecordCount
+		if cur.ResourceURLSha256 == resourceSHA {
+			validator = cur.Validator
+		}
 	}
 	fail := func(err error) (*SyncResult, error) {
 		err = fmt.Errorf("sync source %q: %w", name, err)
@@ -78,6 +111,12 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 		return nil, err
 	}
 	fetched, err := feed.Fetch(ctx, validator)
+	var snapshotBroken bool
+	if err == nil && fetched.NotModified && fetched.Body == nil && validator != "" && !db.feedSnapshotOpens() {
+		snapshotBroken = true
+		validator = ""
+		fetched, err = feed.Fetch(ctx, "")
+	}
 	if fetched.Body != nil {
 		defer fetched.Body.Close()
 	}
@@ -109,7 +148,25 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 		return fail(fmt.Errorf("download exceeds %d bytes", MaxSourceDownloadBytes))
 	}
 	fetchedAt := db.now().UTC()
-	bundle, count, err := buildSourceBundle(ctx, feed, body, name, fetchedAt, previousCount, factor)
+	bodySHA := sourceSHA(body)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if same && bodySHA == cur.BodySha256 && !snapshotBroken && db.feedSnapshotOpens() {
+		st, err := db.local.Update(func(s *localdb.State) {
+			s.ResourceURLSha256, s.Validator = resourceSHA, fetched.Validator
+			s.FetchedAt, s.VerifiedAt, s.CheckedAt = fetchedAt, fetchedAt, fetchedAt
+			s.FailedAt, s.LastError = time.Time{}, ""
+		})
+		return &SyncResult{Outcome: SyncUnchanged, State: st, Bytes: int64(len(body))}, err
+	}
+	if cur != nil && len(previousCounts) == 0 && cur.RecordCount > 0 {
+		previousCounts, err = legacyFeedCounts(ctx, snap)
+		if err != nil {
+			return fail(fmt.Errorf("read installed feed baseline: %w", err))
+		}
+	}
+	bundle, counts, err := buildSourceBundle(ctx, feed, body, name, fetchedAt, previousCounts, factor)
 	if err != nil {
 		return fail(err)
 	}
@@ -117,33 +174,57 @@ func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceS
 		return nil, err
 	}
 	now := db.now().UTC()
+	var count int
+	for _, n := range counts {
+		count += n
+	}
 	st := localdb.State{
 		Origin: origin, Validator: fetched.Validator, FetchedAt: fetchedAt,
-		RecordCount: count, VerifiedAt: now, CheckedAt: now,
+		RecordCount: count, ShardRecordCounts: counts, VerifiedAt: now, CheckedAt: now,
+		ResourceURLSha256: resourceSHA, BodySha256: bodySHA,
 	}
-	sum := sha256.Sum256(bundle)
-	if err := db.local.Install(bundle, st, hex.EncodeToString(sum[:])); err != nil {
+	if err := db.local.Install(bundle, st, sourceSHA(bundle)); err != nil {
 		return fail(err)
 	}
 	installed, err := db.local.State()
 	return &SyncResult{Outcome: SyncInstalled, State: installed, Bytes: int64(len(body))}, err
 }
 
-func buildSourceBundle(ctx context.Context, feed datasource.Feed, body []byte, name string, builtAt time.Time, previousCount, factor int) ([]byte, int, error) {
+func sourceSHA(body []byte) string {
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+
+func (db *DB) feedSnapshotOpens() bool {
+	engine, err := db.Engine()
+	return err == nil && engine.Close() == nil
+}
+
+func buildSourceBundle(ctx context.Context, feed datasource.Feed, body []byte, name string, builtAt time.Time, previousCounts map[string]int, factor int) ([]byte, map[string]int, error) {
 	byShard := map[string][]fst.ExtractedRange{}
 	metadata := map[string]*fst.AdvisoryMeta{}
+	packages := map[sourcePackage]*feedPackageStats{}
 	count := 0
 	err := feed.Records(bytes.NewReader(body), func(r datasource.Record) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		entry, err := sourceRange(r)
+		if err != nil {
+			return fmt.Errorf("record %d: %w", count+1, err)
+		}
 		count++
 		if count > MaxSourceRecords {
 			return fmt.Errorf("record count exceeds %d", MaxSourceRecords)
 		}
-		entry, err := sourceRange(r)
-		if err != nil {
-			return fmt.Errorf("record %d: %w", count, err)
+		pkg := sourcePackage{r.Ecosystem, entry.Pkg}
+		stats := packages[pkg]
+		if stats == nil {
+			stats = &feedPackageStats{ids: map[string]struct{}{}}
+			packages[pkg] = stats
+		}
+		if err := stats.add(entry); err != nil {
+			return fmt.Errorf("record %d: %s %q: %w", count, r.Ecosystem, entry.Pkg, err)
 		}
 		// All ranges of one advisory share one kind in the bundle.
 		meta, ok := metadata[r.ID]
@@ -158,40 +239,46 @@ func buildSourceBundle(ctx context.Context, feed datasource.Feed, body []byte, n
 		return nil
 	})
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	if count == 0 {
-		return nil, 0, fmt.Errorf("feed contains no records")
+		return nil, nil, fmt.Errorf("feed contains no records")
 	}
-	// Compare the ratio without multiplying by an arbitrary caller limit.
-	if previousCount > 0 && (max(count, previousCount)-1)/min(count, previousCount) >= factor {
-		return nil, 0, fmt.Errorf("record count changed from %d to %d (limit factor %d)", previousCount, count, factor)
+	counts := map[string]int{}
+	for pkg, stats := range packages {
+		counts[pkg.ecosystem] += stats.distinctTargets(pkg.ecosystem)
+	}
+	if err := checkFeedDrift(previousCounts, counts, factor); err != nil {
+		return nil, nil, err
 	}
 
 	manifest := &fst.Manifest{Source: name, BuiltAt: builtAt}
 	results := make([]*fst.BuildShardResult, 0, len(byShard))
 	for ecosystem, records := range byShard {
 		if err := ctx.Err(); err != nil {
-			return nil, 0, err
+			return nil, nil, err
 		}
 		data, err := fst.BuildShardFromRanges(ecosystem, records)
 		if err != nil {
-			return nil, 0, fmt.Errorf("build %s: %w", ecosystem, err)
+			return nil, nil, fmt.Errorf("build %s: %w", ecosystem, err)
 		}
 		manifest.Shards = append(manifest.Shards, ecosystem)
 		results = append(results, &fst.BuildShardResult{Shard: ecosystem, Data: data})
 	}
 	var bundle bytes.Buffer
 	if err := fst.PackBundleFromResults(&bundle, manifest, results); err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
-	return bundle.Bytes(), count, nil
+	return bundle.Bytes(), counts, nil
 }
 
 func sourceRange(r datasource.Record) (fst.ExtractedRange, error) {
 	var entry fst.ExtractedRange
 	if !fst.SupportedShard(r.Ecosystem) {
 		return entry, fmt.Errorf("unsupported ecosystem %q", r.Ecosystem)
+	}
+	if err := validateFeedName(r.Ecosystem, r.Name); err != nil {
+		return entry, err
 	}
 	entry.Pkg, entry.Adv = fst.NormalizePkg(r.Ecosystem, r.Name), r.ID
 	if strings.TrimSpace(entry.Pkg) == "" || strings.TrimSpace(entry.Adv) == "" {
@@ -202,8 +289,11 @@ func sourceRange(r datasource.Record) (fst.ExtractedRange, error) {
 	}
 	switch {
 	case r.Version != "" && !r.AllVersions && r.Range == nil:
+		if len(r.Version) > maxFeedVersion {
+			return entry, fmt.Errorf("version exceeds %d bytes", maxFeedVersion)
+		}
 		entry.Intro, entry.Kind = r.Version, fst.KindPoint
-		if _, ok := fst.ParseVersion(r.Ecosystem, r.Version); !ok {
+		if _, ok := parseFeedVersion(r.Ecosystem, r.Version); !ok {
 			return entry, fmt.Errorf("invalid exact version %q", r.Version)
 		}
 	case r.AllVersions && r.Version == "" && r.Range == nil:
@@ -214,8 +304,14 @@ func sourceRange(r datasource.Record) (fst.ExtractedRange, error) {
 		if r.Range.EndInclusive {
 			entry.Kind = fst.KindLastAffected
 		}
-		lo, loOK := fst.ParseVersion(r.Ecosystem, entry.Intro)
-		hi, hiOK := fst.ParseVersion(r.Ecosystem, entry.Fixed)
+		if max(len(entry.Intro), len(entry.Fixed)) > maxFeedVersion {
+			return entry, fmt.Errorf("version exceeds %d bytes", maxFeedVersion)
+		}
+		if (entry.Intro == "" || entry.Intro == "0") && entry.Fixed == "0" && entry.Kind == fst.KindFixedExclusive {
+			return entry, fmt.Errorf("empty range %q to %q", entry.Intro, entry.Fixed)
+		}
+		lo, loOK := parseFeedVersion(r.Ecosystem, entry.Intro)
+		hi, hiOK := parseFeedVersion(r.Ecosystem, entry.Fixed)
 		boundedBelow := entry.Intro != "" && entry.Intro != "0"
 		if boundedBelow && !loOK || entry.Fixed != "" && !hiOK {
 			return entry, fmt.Errorf("invalid range bounds %q to %q", entry.Intro, entry.Fixed)

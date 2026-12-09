@@ -85,6 +85,8 @@ type SyncOptions struct {
 	// bundle. It checks for rollbacks and verifies any reused files against
 	// the origin manifest, so cached state cannot vouch for cached data.
 	Revalidate bool
+	// ReplaceSource permits overwriting a database built from another source.
+	ReplaceSource bool
 }
 
 // SyncResult says what a Sync did and what is installed after it.
@@ -138,7 +140,10 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 		// An unreadable state is replaced by a fresh download.
 		cur = nil
 	}
-	same := cur != nil && cur.Origin == origin
+	if err := checkSyncSource(cur, DefaultName, opts.ReplaceSource); err != nil {
+		return nil, err
+	}
+	same := cur != nil && cur.Origin == origin && checkSyncSource(cur, DefaultName, false) == nil
 	if same && !opts.Force && !opts.Revalidate && opts.MinInterval > 0 {
 		if elapsed := now.Sub(cur.CheckedAt); elapsed >= 0 && elapsed < opts.MinInterval {
 			return &SyncResult{Outcome: SyncSkipped, State: cur}, nil
@@ -202,6 +207,19 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	manifest, err := r.Manifest(ctx)
 	if err != nil {
 		return nil, failed(err)
+	}
+	if cur != nil && !opts.ReplaceSource {
+		m, err := fst.ParseManifest(manifest)
+		if err != nil {
+			return nil, failed(err)
+		}
+		source := m.Source
+		if source == "" {
+			source = DefaultName
+		}
+		if err := checkSyncSource(cur, source, false); err != nil {
+			return nil, err
+		}
 	}
 	if same && !opts.Force {
 		if err := db.refuseOlderCursors(manifest); err != nil {
@@ -303,6 +321,8 @@ type OSVOptions struct {
 	Ecosystems []string
 	// BaseURL of the OSV dumps; empty means the public bucket.
 	BaseURL string
+	// ReplaceSource permits overwriting a database built from another source.
+	ReplaceSource bool
 }
 
 // SyncFromOSV builds the local database straight from the OSV dumps,
@@ -328,6 +348,10 @@ func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (*SyncResult, er
 		return nil, err
 	}
 	defer unlock()
+	cur, _ := db.local.State()
+	if err := checkSyncSource(cur, DefaultName, opts.ReplaceSource); err != nil {
+		return nil, err
+	}
 	sum := sha256.Sum256(bundle)
 	st := localdb.State{Origin: OSVOrigin, VerifiedAt: started, CheckedAt: started}
 	if err := db.local.Install(bundle, st, hex.EncodeToString(sum[:])); err != nil {
