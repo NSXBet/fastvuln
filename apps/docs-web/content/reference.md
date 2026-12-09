@@ -74,7 +74,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_LOG_DIR` | everything | the [metrics log](freshness.md#where-it-is)'s directory, in place of the user state directory |
 | `FASTVULN_LOG_DAYS` | sync | how many days of the metrics log to keep (30) |
 | `FASTVULN_TIMINGS` | check, scan, sync | `1`: print the phases of the command to stderr |
-| `FASTVULN_TRACEPARENT` | metrics | reserved trace context from a direct fastvuln parent, never passed to package managers |
+| `FASTVULN_TRACEPARENT` | metrics | reserved trace context from a direct fastvuln parent, removed from package-manager environments when metrics are enabled |
 
 "Hooks" are the Bun scanner, the pnpm and Poetry hooks and the npm, uv and pip wrappers.
 

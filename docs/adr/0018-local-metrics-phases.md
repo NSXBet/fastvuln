@@ -36,11 +36,16 @@ what matters is no syscall while the work runs and one write at the end.
 **A. Phases inside the line.** One process writes one line, with one
 `write`. The line carries a flat `spans` array: `name`, `start_us` (from the
 command's start), `dur_us`, `parent` (index in the array, `-1` for a root)
-and optional `attrs`. The format version is 2. The sync of `check --sync` is
-the line's `refresh` phase, its outcome an attribute and the line's
-`outcome`, `error_code` and `sync_us`; it no longer writes a sync line of
-its own. `stats` counts it as a sync of the check's trigger, from the check's
-line, so it is counted once.
+and optional `attrs`. The format version is 2. `kind` identifies the
+invocation. `sync_attempt` says whether it entered SDK sync work, even if
+the SDK decided to skip the poll. Help, invalid options and local
+`sync --verify` still record the invocation but are not sync attempts.
+`stats` and the last-sync field in `status` only count flagged attempts.
+Records without the flag are not used to infer past sync attempts.
+
+An inline sync is part of the check's `refresh` phase, with its outcome
+also in the line's `outcome`, `error_code` and `sync_us`. It doesn't write
+a line of its own, so `stats` counts it once under the check's trigger.
 
 **B. A recorder.** `events.Recorder` collects spans in memory: `Start` and
 `End` read the monotonic clock, take an uncontended mutex and append to a
@@ -74,11 +79,12 @@ process's start.
 
 **E. Trace identity.** Each line has a `trace_id` (32 hex) and a `span_id`
 (16 hex) from `math/rand`. Only `FASTVULN_TRACEPARENT`, reserved for a
-direct fastvuln parent, can supply a trace and `parent_span_id`. Generic
-`TRACEPARENT` is not adopted. Package managers, including resolution
-subprocesses and any install scripts they start, receive neither variable
-from fastvuln. The wrapper and the checks started by external hooks have
-independent traces.
+direct fastvuln parent, can supply a trace and `parent_span_id`. This is
+an unauthenticated hint for the user's local log. fastvuln never adopts
+generic `TRACEPARENT` and never injects either value into package managers
+or their install scripts. With metrics on, it removes the reserved
+`FASTVULN_TRACEPARENT` from their environment and leaves any caller-provided
+`TRACEPARENT` unchanged. With metrics off, it leaves both untouched.
 
 **F. Where the log lives.** `events-YYYY-MM-DD.jsonl`, by UTC date, files
 0600 in a 0700 directory, in the user's state directory, shared by every
@@ -99,10 +105,12 @@ changed. On Windows, handle-relative operations refuse reparse points and
 unsafe ownership or ACLs. The user, SYSTEM, and Administrators may have
 write access. Reads and removals are relative to the checked directory
 handle. Only private regular files with valid daily names are pruned.
+The configured path's ancestors are not checked.
 
-The CLI attempts retention once per UTC day per log directory. It claims
-that day's run under a lock on a private marker before pruning. A failed
-or interrupted attempt may therefore wait until the next day. It removes
+The CLI completes retention at most once per UTC day per log directory.
+A private marker lock serializes attempts. The CLI marks the day only
+after pruning succeeds, so an interrupted or failed prune can retry.
+It removes
 files older than 30 days (`FASTVULN_LOG_DAYS`, with out-of-range values
 ignored), then the oldest while the directory holds more than
 `MaxLogBytes` (32 MiB). Yesterday, today, and future dates are spared. The
@@ -157,7 +165,11 @@ phase (count, p50, p95, max, share of the commands' time), in text and in
 phase tree of the command that just ran to stderr; `fastvuln trace [--last N]
 [--kind check|sync] [--json]` prints the trees of the most recent lines.
 It retains at most the requested matches while scanning, and both readers
-escape terminal controls in rendered strings.
+escape terminal controls in rendered strings. `stats --events` streams
+every matching record. The summary keeps counters and bounded histograms
+per fixed group. p50 and p95 are exact below 128 in their reported units,
+and otherwise use a bucket lower bound less than 1/64 below the exact
+value. Maxima and counts stay exact.
 
 **J. No new dependency.** Secure handle operations use the SDK's existing
 `golang.org/x/sys` dependency.

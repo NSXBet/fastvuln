@@ -93,7 +93,7 @@ The log is a file per day, by UTC date, in your user state directory, shared by 
 
 `FASTVULN_LOG_DIR` puts it elsewhere. The log directory must belong to you and cannot be writable by group or other users on Unix. Symlinked directories and files are refused, as are daily files that are not private regular files. The daily file is selected when the record is written, not when the command starts.
 
-The first logging command each UTC day attempts cleanup. It deletes files older than 30 days (`FASTVULN_LOG_DAYS` changes this), then the oldest files if the total exceeds 32 MiB. It spares yesterday's, today's, and future-dated files. `FASTVULN_NO_EVENTS=1` disables metrics I/O, including cleanup.
+The first logging command each UTC day attempts cleanup. If it fails or is interrupted, the next can retry. Cleanup deletes files older than 30 days (`FASTVULN_LOG_DAYS` changes this), then the oldest files if the total exceeds 32 MiB. It spares yesterday's, today's, and future-dated files. `FASTVULN_NO_EVENTS=1` disables metrics I/O, including cleanup.
 
 ### A line
 
@@ -127,7 +127,7 @@ One line is one command, as JSON. This one, spread over several lines here, is a
 
 `spans` are the phases, in the order they started: `start_us` counts from the start of the command, `parent` is the index of the enclosing phase (`-1` for none). A check goes through `flags`, `db.locate`, `refresh` (the sync of `--sync`), `check` with `db.open`, `check.lookup` and `db.close` inside, and `report.render`; a scan reads its lockfiles in `lockfile.parse` first. `process_us` counts from the start of the program, `duration_us` from the start of the command; the CPU time and the peak memory are not recorded on Windows.
 
-`trace_id` and `span_id` follow [W3C trace context](https://www.w3.org/TR/trace-context/). fastvuln ignores generic `TRACEPARENT` and reserves `FASTVULN_TRACEPARENT` for a direct fastvuln parent. It passes neither value to package managers or install scripts.
+`trace_id` and `span_id` follow [W3C trace context](https://www.w3.org/TR/trace-context/). fastvuln reserves `FASTVULN_TRACEPARENT` for a direct fastvuln parent. It never adopts generic `TRACEPARENT`, but preserves any value supplied by the caller for downstream tools. It does not forward `FASTVULN_TRACEPARENT` with metrics enabled. With metrics disabled it leaves both variables untouched.
 
 ### Reading it
 
@@ -135,12 +135,12 @@ One line is one command, as JSON. This one, spread over several lines here, is a
 
 | Table | Columns |
 |---|---|
-| syncs | count; skipped, unchanged, verified, installed and failed; files downloaded and files reused from the previous database; bytes downloaded; p50, p95 and max duration. The sync in front of a check (`--sync`) counts here too, once |
+| syncs | count; skipped, unchanged, verified, installed and failed; files downloaded and files reused from the previous database; bytes downloaded; p50, p95 and max duration. Actual sync attempts count, including the sync in front of a check (`--sync`). Help, invalid options, and local `sync --verify` do not count here or replace the last sync in `status` |
 | checks | count; packages checked; p50 and p95 duration; microseconds per package; how many synced first (and the p95 of that sync); how many syncs failed; exits `0`/`1`/`2`; p95 of the data age |
 | process | per kind of command: count; how many failed before an answer; p50, p95 and max of the whole process; p50 of the command itself and of the CPU time; p95 of the peak memory |
 | phases | per kind of command and phase: count; p50, p95 and max; its share of the commands' time |
 
-It answers: did syncs run and how long did they take, did any happen in the middle of an install, how long a check takes per install and per package and where that time goes, what was blocked and how old the data was when it answered. `--json` prints the same summary for a dashboard, with the format version of the lines it read and how many it skipped; `--events` prints the logged records as JSON lines.
+It answers: did syncs run and how long did they take, did any happen in the middle of an install, how long a check takes per install and per package and where that time goes, what was blocked and how old the data was when it answered. `--json` prints the same summary for a dashboard, with the format version of the lines it read and how many it skipped; `--events` streams the logged records as JSON lines. The summary uses fixed-size histograms for p50 and p95. Values below 128 in the reported units are exact. Larger estimates round down by less than 1.6%. Maxima and counts stay exact.
 
 `fastvuln trace` prints the phases of the last command, `--last 5` of the last five, `--kind sync` only syncs, and `--json` the lines themselves:
 
