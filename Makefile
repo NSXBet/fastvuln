@@ -37,7 +37,7 @@ test: install
 
 .PHONY: test-ts
 test-ts: install
-	$(TURBO) run test typecheck --filter=fastvuln-client --filter=fastvuln-bun-scanner --filter=docs-web
+	$(TURBO) run test typecheck --filter=fastvuln-client --filter=@nsxbet/fastvuln-bun-scanner --filter=docs-web
 
 # Real package managers (Bun, pnpm, Poetry, npm, pip, uv) against a local
 # registry, index and database; see e2e/README.md.

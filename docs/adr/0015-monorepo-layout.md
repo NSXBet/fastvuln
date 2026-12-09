@@ -23,7 +23,7 @@ turbo.json               experimentalGoWorkspaces, experimentalTaskCommand
 package.json             Bun workspaces: packages/client, packages/bun-scanner, apps/docs-web
 packages/fastvuln/       Go module github.com/NSXBet/fastvuln/packages/fastvuln
 packages/client/         fastvuln-client (TypeScript)
-packages/bun-scanner/    fastvuln-bun-scanner (TypeScript)
+packages/bun-scanner/    @nsxbet/fastvuln-bun-scanner (TypeScript)
 apps/cli/                Go module github.com/NSXBet/fastvuln/apps/cli (binary: cmd/fastvuln)
 apps/docs-web/           the documentation site (VitePress, static, no third-party requests)
 ```

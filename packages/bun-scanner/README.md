@@ -20,7 +20,7 @@ version 1 on top of [fastvuln-client](../client), which runs
 
    ```toml
    [install.security]
-   scanner = "fastvuln-bun-scanner"
+   scanner = "@nsxbet/fastvuln-bun-scanner"
    ```
 
 Checked end to end with Bun 1.4.5: `bun add lodash@4.17.20` is cancelled (2 fatal, 2 warnings), a clean
@@ -62,7 +62,7 @@ root:
 
 ```sh
 bun install --frozen-lockfile
-bunx turbo run test typecheck --filter=fastvuln-bun-scanner
+bunx turbo run test typecheck --filter=@nsxbet/fastvuln-bun-scanner
 ```
 
 The tests run without `fastvuln`: a fake runner answers with fixed reports,

@@ -14,7 +14,7 @@ import (
 )
 
 // Native install hooks: the package manager calls fastvuln before it
-// fetches anything. Bun has its security scanner (fastvuln-bun-scanner);
+// fetches anything. Bun has its security scanner (@nsxbet/fastvuln-bun-scanner);
 // pnpm gets a global pnpmfile and Poetry a plugin, both written here from
 // files embedded in the binary, with the binary's path filled in.
 

@@ -26,7 +26,7 @@ fastvuln integration:
 
 | manager | integration |
 | --- | --- |
-| Bun | `fastvuln-bun-scanner` in `bunfig.toml` |
+| Bun | `@nsxbet/fastvuln-bun-scanner` in `bunfig.toml` |
 | pnpm | `fastvuln hook install pnpm` (global pnpmfile) |
 | Poetry | `fastvuln hook install poetry` (plugin) |
 | npm, pip, uv | `fastvuln npm install`, `fastvuln pip install`, `fastvuln uv add` |

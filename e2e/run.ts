@@ -53,9 +53,11 @@ await must("build fastvuln-build", run(["go", "build", "-o", join(BIN, "fastvuln
 const packs = join(WORK, "packs");
 mkdirSync(packs);
 const extraNpm: Record<string, { version: string; tarball: Uint8Array; dependencies?: Record<string, string> }> = {};
-for (const [dir, name] of [["packages/client", "fastvuln-client"], ["packages/bun-scanner", "fastvuln-bun-scanner"]] as const) {
+for (const [dir, name] of [["packages/client", "fastvuln-client"], ["packages/bun-scanner", "@nsxbet/fastvuln-bun-scanner"]] as const) {
   await must(`pack ${name}`, run([process.execPath, "pm", "pack", "--destination", packs, "--quiet"], { cwd: join(ROOT, dir) }));
-  const file = readdirSync(packs).find((f) => f.startsWith(name + "-") && f.endsWith(".tgz"));
+  // A scoped name packs as scope-name-version.tgz.
+  const stem = name.replace(/^@/, "").replace("/", "-");
+  const file = readdirSync(packs).find((f) => f.startsWith(stem + "-") && f.endsWith(".tgz"));
   if (!file) throw new Error(`no tarball for ${name} in ${packs}`);
   const manifest = JSON.parse((await must(`read ${name}'s manifest`, run(["tar", "-xzOf", join(packs, file), "package/package.json"]))).out);
   extraNpm[name] = { version: manifest.version, tarball: readFileSync(join(packs, file)), dependencies: manifest.dependencies };
@@ -141,13 +143,13 @@ const managers: Manager[] = [
     tools: [],
     async setup() {
       mkdirSync(BUN_TEMPLATE);
-      writeFileSync(join(BUN_TEMPLATE, "package.json"), JSON.stringify({ name: "e2e", private: true, devDependencies: { "fastvuln-bun-scanner": extraNpm["fastvuln-bun-scanner"]?.version } }));
+      writeFileSync(join(BUN_TEMPLATE, "package.json"), JSON.stringify({ name: "e2e", private: true, devDependencies: { "@nsxbet/fastvuln-bun-scanner": extraNpm["@nsxbet/fastvuln-bun-scanner"]?.version } }));
       // Bun refuses every install while the configured scanner is not
       // installed: install it first, then configure it.
       const bunfig = join(BUN_TEMPLATE, "bunfig.toml");
       writeFileSync(bunfig, `[install]\nregistry = "${server.url}/npm/"\n`);
       await must("bun: install the scanner", run([process.execPath, "install"], { cwd: BUN_TEMPLATE, env: { ...env, FASTVULN_CACHE_DIR: FRESH } }));
-      writeFileSync(bunfig, `[install]\nregistry = "${server.url}/npm/"\n\n[install.security]\nscanner = "fastvuln-bun-scanner"\n`);
+      writeFileSync(bunfig, `[install]\nregistry = "${server.url}/npm/"\n\n[install.security]\nscanner = "@nsxbet/fastvuln-bun-scanner"\n`);
     },
     project: (dir) => cpSync(BUN_TEMPLATE, dir, { recursive: true }),
     install: (pkg) => [process.execPath, "add", `${pkg}@${VERSION}`],

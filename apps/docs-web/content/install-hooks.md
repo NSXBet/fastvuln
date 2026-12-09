@@ -12,7 +12,7 @@ A CI gate catches a bad dependency at merge time; an install hook catches it bef
 
 | Manager | Hook | Set up with |
 |---|---|---|
-| Bun | Bun's security scanner API | [`fastvuln-bun-scanner`](bun.md) in `bunfig.toml` |
+| Bun | Bun's security scanner API | [`@nsxbet/fastvuln-bun-scanner`](bun.md) in `bunfig.toml` |
 | pnpm | a global pnpmfile (`preResolution`, `readPackage`) | `fastvuln hook install pnpm` |
 | Poetry | a Poetry plugin around the installer | `fastvuln hook install poetry` |
 | npm, pip, uv | a wrapper that checks, then runs the real tool | `fastvuln npm …`, `fastvuln pip …`, `fastvuln uv …` |

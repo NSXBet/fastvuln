@@ -19,10 +19,10 @@ const setup = [
   {
     id: "bun",
     label: "Bun",
-    body: `${P}<span class="c">bun add -d fastvuln-bun-scanner</span>
+    body: `${P}<span class="c">bun add -d @nsxbet/fastvuln-bun-scanner</span>
 <span class="dim"># bunfig.toml
 [install.security]
-scanner = "fastvuln-bun-scanner"</span>
+scanner = "@nsxbet/fastvuln-bun-scanner"</span>
 ${P}<span class="c">bun add ua-parser-js@0.7.29</span>
   <span class="bad">FATAL</span>: ua-parser-js
     via app › ua-parser-js

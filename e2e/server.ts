@@ -137,11 +137,11 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
         }
         return new Response("unsupported", { status: 405 });
       }
-      if ((m = match(/^\/npm\/([^/]+)\/-\/(.+)-(\d+\.\d+\.\d+)\.tgz$/))) {
+      if ((m = match(/^\/npm\/((?:@[^/]+\/)?[^/]+)\/-\/(.+)-(\d+\.\d+\.\d+)\.tgz$/))) {
         const v = npm.get(m[1])?.get(m[3]);
         return v ? new Response(v.tarball) : new Response("not found", { status: 404 });
       }
-      if ((m = match(/^\/npm\/([^/]+)\/?$/))) {
+      if ((m = match(/^\/npm\/((?:@[^/]+\/)?[^/]+)\/?$/))) {
         const versions = npm.get(m[1]);
         if (!versions) return Response.json({ error: "not found" }, { status: 404 });
         const out: Record<string, unknown> = {};
@@ -151,7 +151,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
           out[version] = {
             ...v.manifest,
             dist: {
-              tarball: `${base}/npm/${m[1]}/-/${m[1]}-${version}.tgz`,
+              tarball: `${base}/npm/${m[1]}/-/${m[1].split("/").pop()}-${version}.tgz`,
               shasum: sha("sha1", v.tarball, "hex"),
               integrity: "sha512-" + sha("sha512", v.tarball, "base64"),
             },

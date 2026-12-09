@@ -8,7 +8,7 @@ icon: package
 
 # Bun scanner
 
-`fastvuln-bun-scanner` implements Bun's security scanner API. Bun hands it every package it is about to install; it answers from the local database in one `fastvuln check` call, after a sync when the database is due.
+`@nsxbet/fastvuln-bun-scanner` implements Bun's security scanner API. Bun hands it every package it is about to install; it answers from the local database in one `fastvuln check` call, after a sync when the database is due.
 
 ## Setup
 
@@ -23,7 +23,7 @@ icon: package
 
    ```toml
    [install.security]
-   scanner = "fastvuln-bun-scanner"
+   scanner = "@nsxbet/fastvuln-bun-scanner"
    ```
 
 ::: warning Gap
