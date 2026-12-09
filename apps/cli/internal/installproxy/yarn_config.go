@@ -28,20 +28,11 @@ func standaloneYarn(dir, bin string) (string, error) {
 	if err != nil {
 		return "", refused
 	}
-	for _, base := range ancestors(physical) {
-		for _, marker := range []string{"package.json", "yarn.lock", ".git"} {
-			info, err := os.Stat(filepath.Join(base, marker))
-			if marker == ".git" && err == nil && info.IsDir() {
-				_, err = os.Stat(filepath.Join(base, marker, "HEAD"))
-			}
-			if !errors.Is(err, os.ErrNotExist) {
-				for _, candidate := range []string{bin, path} {
-					rel, err := filepath.Rel(base, candidate)
-					if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-						return "", refused
-					}
-				}
-				break
+	if root := yarnLauncherRoot(physical); root != "" {
+		for _, candidate := range []string{bin, path} {
+			rel, err := filepath.Rel(root, candidate)
+			if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", refused
 			}
 		}
 	}
@@ -70,6 +61,30 @@ func standaloneYarn(dir, bin string) (string, error) {
 		return "", refused
 	}
 	return path, nil
+}
+
+// Stop at the nearest checkout, even when that checkout is inside a
+// separate repository such as a Git-managed home directory. Without
+// Git, retain the outermost Yarn project marker as the boundary.
+func yarnLauncherRoot(dir string) string {
+	var project string
+	for _, base := range ancestors(dir) {
+		git := filepath.Join(base, ".git")
+		info, err := os.Stat(git)
+		if err == nil && info.IsDir() {
+			_, err = os.Stat(filepath.Join(git, "HEAD"))
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return base
+		}
+		for _, marker := range []string{"package.json", "yarn.lock"} {
+			if _, err := os.Stat(filepath.Join(base, marker)); !errors.Is(err, os.ErrNotExist) {
+				project = base
+				break
+			}
+		}
+	}
+	return project
 }
 
 func readYarnFile(path string, limit int64) ([]byte, error) {

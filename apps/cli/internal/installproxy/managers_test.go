@@ -269,3 +269,35 @@ func TestYarnRejectsProjectSelectingLauncherBeforeProbe(t *testing.T) {
 		})
 	}
 }
+
+func TestStandaloneYarnInDotfilesHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Yarn shims are not supported on Windows")
+	}
+	const bundle = "#!/usr/bin/env node\n/* eslint-disable */\n//prettier-ignore\n(()=>{})();\n"
+	const manifest = `{"name":"@yarnpkg/cli-dist","version":"4.12.0","bin":{"yarn":"bin/yarn.js"}}`
+	const installed = "home/.local/lib/node_modules/@yarnpkg/cli-dist/bin/yarn.js"
+	const projectLocal = "home/src/app/tools/cli-dist/bin/yarn.js"
+	dir := writeFiles(t, map[string]string{
+		"home/.git/HEAD":                                              "ref: refs/heads/dotfiles\n",
+		"home/src/app/.git/HEAD":                                      "ref: refs/heads/main\n",
+		"home/src/app/packages/ui/package.json":                       "{}",
+		"home/.local/lib/node_modules/@yarnpkg/cli-dist/package.json": manifest,
+		"home/src/app/tools/cli-dist/package.json":                    manifest,
+		installed:    bundle,
+		projectLocal: bundle,
+	})
+	for _, file := range []string{installed, projectLocal} {
+		if err := os.Chmod(filepath.Join(dir, file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cwd := filepath.Join(dir, "home/src/app/packages/ui")
+	if _, err := standaloneYarn(cwd, filepath.Join(dir, installed)); err != nil {
+		t.Errorf("standalone Yarn outside the nested checkout was refused: %v", err)
+	}
+	if _, err := standaloneYarn(cwd, filepath.Join(dir, projectLocal)); err == nil {
+		t.Error("accepted a launcher inside the checkout but outside the current package")
+	}
+}

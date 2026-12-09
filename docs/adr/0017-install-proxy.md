@@ -248,6 +248,8 @@ as the run that warmed the network path.
   with a message.
 - A process the command leaves running keeps proxy variables that point at a
   closed port.
+- A local writer replacing Yarn configuration in the checkout between
+  validation and the probe is outside the proxy's threat model.
 
 Open: finding private registries in the tools' configuration, shims for
 pnpm, Yarn, Bun and Poetry behind the proxy, a check on the bytes (the
