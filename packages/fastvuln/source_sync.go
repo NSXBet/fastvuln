@@ -67,11 +67,14 @@ func checkSyncSource(cur *localdb.State, source string, replace bool) error {
 // SyncSource conditionally fetches a feed and installs it in the same
 // format as a stream bundle. Open the DB with Options.Name set to the
 // source's name. SyncResult.Bytes counts the feed body read.
-// Use Sync for the default OSV stream.
+// The OSV and Aikido names are reserved. Use Sync or SyncAikido instead.
 func (db *DB) SyncSource(ctx context.Context, feed datasource.Feed, opts SourceSyncOptions) (*SyncResult, error) {
 	name := feed.Source().Name
-	if name != filepath.Base(db.Dir()) || strings.EqualFold(name, DefaultName) {
-		return nil, fmt.Errorf("sync source %q: open a database named after the feed (not %q)", name, DefaultName)
+	if strings.EqualFold(name, DefaultName) || strings.EqualFold(name, AikidoName) {
+		return nil, fmt.Errorf("sync source %q: source name is reserved", name)
+	}
+	if name != filepath.Base(db.Dir()) {
+		return nil, fmt.Errorf("sync source %q: open a database named after the feed", name)
 	}
 	factor := opts.MaxRecordChangeFactor
 	if factor == 0 {

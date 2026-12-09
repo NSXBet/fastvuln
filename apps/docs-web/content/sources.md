@@ -25,10 +25,10 @@ the OSV dumps and change feed. The advisory data retains the terms of its
 upstream sources. The fastvuln code licence does not cover that data.
 
 Each machine downloads the npm and PyPI lists from [Aikido's own feed
-address](https://malware-list.aikido.dev/) under Aikido's terms. The
-repository describes the data as commercially licensed. No written
-licence is recorded. fastvuln never redistributes the feed or the database
-it builds from it.
+address](https://malware-list.aikido.dev/). The data has been described as
+commercially licensed, but no written licence is recorded. fastvuln treats
+the feed as non-redistributable and does not redistribute the database it
+builds from it. Check Aikido's terms to see whether they allow your use.
 
 Aikido rows cover one exact version or all versions of a package. fastvuln
 drops rows that are not marked `MALWARE`. It installs the two lists as one
@@ -40,9 +40,11 @@ The default age limit is 2 hours. OSV age comes from the publisher's last
 confirmation, or the build time for a database built locally from OSV.
 Aikido age comes from the last sync that verified the pair on this machine.
 
-OSV is mandatory. Without a finding, a stale or missing OSV database gives
-no answer (exit `2`). A missing OSV shard for a supported ecosystem you
-query also gives no answer.
+OSV is mandatory. Without an active finding, `check` and `scan` exit `2`
+if the OSV database is stale or missing, or if it lacks a shard for a
+supported ecosystem you query. An active finding from either source exits
+`1`, even if OSV has no shard for that ecosystem.
+
 If Aikido is stale, missing, or fails to refresh, the CLI warns. A verified
 last-good Aikido snapshot can still report malware. It cannot fill a gap in
 OSV coverage. A corrupt or mismatched Aikido snapshot contributes nothing.

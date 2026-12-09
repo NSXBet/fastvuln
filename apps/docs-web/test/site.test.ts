@@ -28,6 +28,14 @@ test("the wrapper guide distinguishes pre-install checks from proxy checks", () 
   expect(guide).not.toContain("a command that installs and is not on it is not checked");
 });
 
+test("Aikido source notes do not imply documented permission", () => {
+  for (const path of [join(root, "content", "sources.md"), join(repoRoot, "README.md")]) {
+    const text = readFileSync(path, "utf8");
+    expect(text, path).toMatch(/no written\s+licence is recorded/i);
+    expect(text, path).not.toMatch(/under\s+Aikido's\s+terms/);
+  }
+});
+
 /** `vitepress build` with DOCS_BASE (and DOCS_OUT) set, into its own folder. */
 function build(base: string, out: string) {
   const run = Bun.spawnSync(["bun", "--bun", "vitepress", "build"], {

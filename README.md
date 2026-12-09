@@ -227,6 +227,8 @@ representation (reproduce with `mise run ram-compare`):
 ## License
 
 The fastvuln code is MIT licensed. See [LICENSE](LICENSE). OSV advisories
-retain their upstream terms. Each machine fetches Aikido data under
-Aikido's terms. No written licence is recorded, and fastvuln does not
-redistribute it. See [advisory data and terms](apps/docs-web/content/sources.md#data-and-terms).
+retain their upstream terms. Each machine downloads the Aikido feed from
+Aikido's address. The data has been described as commercially licensed,
+but no written licence is recorded. fastvuln treats it as non-redistributable.
+Check Aikido's terms to see whether they allow your use. See
+[advisory data and terms](apps/docs-web/content/sources.md#data-and-terms).

@@ -16,7 +16,7 @@ builds locally. The interface is in
 
 | Method | What it does |
 |---|---|
-| `Source()` | Return a stable `Name`, a `Terms` note, and the `Redistributable` flag. The name is the database directory name under the cache root. Do not use the reserved name `osv`. |
+| `Source()` | Return a stable `Name`, a `Terms` note, and the `Redistributable` flag. The name is the database directory name under the cache root. `osv` and `aikido` are reserved, regardless of case. |
 | `ResourceURL()` | Return the exact resource URL. A validator belongs to that URL, not to the whole host or feed. |
 | `Fetch(ctx, previousValidator)` | Use the previous validator when supplied. Return a readable body and its new validator on a change. Return `NotModified: true` with no body for a valid conditional hit. Let sync bound and close the body. |
 | `Records(body, yield)` | Decode the complete feed. Yield each record in turn and stop on the first error from `yield`. |

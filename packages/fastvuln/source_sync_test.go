@@ -35,6 +35,17 @@ func (*fakeFeed) Source() datasource.Source {
 	return datasource.Source{Name: "fake-feed", Terms: "Test-only data; no redistribution"}
 }
 
+type renamedFeed struct {
+	*fakeFeed
+	name string
+}
+
+func (f renamedFeed) Source() datasource.Source {
+	source := f.fakeFeed.Source()
+	source.Name = f.name
+	return source
+}
+
 func (f *fakeFeed) ResourceURL() string { return f.url }
 
 func (f *fakeFeed) Fetch(ctx context.Context, previousValidator string) (datasource.FetchResult, error) {
@@ -115,6 +126,30 @@ func feedCurrent(t *testing.T, db *fastvuln.DB) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestSyncSourceRefusesReservedNames(t *testing.T) {
+	for _, name := range []string{fastvuln.DefaultName, "OSV", fastvuln.AikidoName, "AIKIDO"} {
+		t.Run(name, func(t *testing.T) {
+			db := openFeedDB(t, fastvuln.Options{CacheDir: t.TempDir(), Name: name})
+			var current string
+			if name == fastvuln.AikidoName {
+				aikido := serveAikido(t, aikidoNPMBody, aikidoPyPIBody)
+				if _, err := db.SyncAikido(t.Context(), aikido.a, fastvuln.SyncOptions{}); err != nil {
+					t.Fatal(err)
+				}
+				current = feedCurrent(t, db)
+			}
+			feed, _ := serveFakeFeed(t)
+			_, err := db.SyncSource(t.Context(), renamedFeed{feed, name}, fastvuln.SourceSyncOptions{ReplaceSource: true})
+			if err == nil || len(feed.validators) != 0 {
+				t.Errorf("reserved name should fail before fetching: err = %v, fetches = %d", err, len(feed.validators))
+			}
+			if current != "" && feedCurrent(t, db) != current {
+				t.Error("generic feed replaced the installed Aikido snapshot")
+			}
+		})
+	}
 }
 
 func TestSyncSource(t *testing.T) {
