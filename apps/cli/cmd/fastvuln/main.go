@@ -54,6 +54,7 @@ flags go before the arguments.
 `
 
 func main() {
+	exportTrace()
 	if name, tool := shimTool(os.Args[0]); tool != "" {
 		os.Exit(wrapAs(name, tool, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
@@ -61,7 +62,6 @@ func main() {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	exportTrace()
 	switch os.Args[1] {
 	case "sync":
 		runSync(os.Args[2:])

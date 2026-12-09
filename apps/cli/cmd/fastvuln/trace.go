@@ -39,17 +39,18 @@ func trace(args []string, stdout, stderr io.Writer) int {
 		return fastvuln.ExitNoAnswer
 	}
 	if bad > 0 {
-		fmt.Fprintf(stderr, "trace: skipped %d unreadable lines\n", bad)
+		fmt.Fprintf(stderr, "trace: skipped %d lines of another format version, or torn\n", bad)
 	}
 	if *jsonOut {
-		if evs == nil {
-			evs = []events.Event{}
+		out := make([]events.Event, 0, len(evs))
+		for _, ev := range evs {
+			out = append(out, exported(ev))
 		}
-		writeJSON(stdout, evs)
+		writeJSON(stdout, out)
 		return fastvuln.ExitClean
 	}
 	if len(evs) == 0 {
-		fmt.Fprintln(stderr, "trace: no events in "+db.LogDir())
+		fmt.Fprintln(stderr, "trace: no events")
 		return fastvuln.ExitClean
 	}
 	for i, ev := range evs {

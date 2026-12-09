@@ -98,8 +98,9 @@ func status(args []string, stdout, stderr io.Writer) int {
 	if st != nil {
 		out.Origin, out.Bundle, out.Shards = st.Origin, st.BundleSha256, st.Shards
 	}
-	if evs, _, err := events.Last(db.LogDir(), 1, func(ev events.Event) bool { return lastSync(ev) != nil }); err == nil && len(evs) == 1 {
-		out.LastSync = lastSync(evs[0])
+	if evs, _, err := events.Last(db.LogDir(), 1, func(ev events.Event) bool { return syncOf(ev) != nil }); err == nil && len(evs) == 1 {
+		last := exported(*syncOf(evs[0]))
+		out.LastSync = &last
 	}
 	code := fastvuln.ExitClean
 	if rep.Database.Status != localdb.Fresh {
@@ -167,15 +168,16 @@ func stats(args []string, stdout, stderr io.Writer) int {
 		return fastvuln.ExitNoAnswer
 	}
 	if bad > 0 {
-		fmt.Fprintf(stderr, "stats: skipped %d unreadable lines\n", bad)
+		fmt.Fprintf(stderr, "stats: skipped %d lines of another format version, or torn\n", bad)
 	}
 	if *raw {
 		for _, ev := range evs {
-			writeJSONLine(stdout, ev)
+			writeJSONLine(stdout, exported(ev))
 		}
 		return fastvuln.ExitClean
 	}
 	sum := summarize(evs, *since)
+	sum.SkippedLines = bad
 	if *jsonOut {
 		writeJSON(stdout, sum)
 		return fastvuln.ExitClean
@@ -186,10 +188,14 @@ func stats(args []string, stdout, stderr io.Writer) int {
 
 // Summary is `stats --json`.
 type Summary struct {
-	SinceSeconds int64          `json:"since_seconds"`
-	Syncs        []SyncStats    `json:"syncs"`
-	Checks       []CheckStats   `json:"checks"`
-	Advisories   map[string]int `json:"advisories,omitempty"` // finding id -> checks it appeared in
+	// FormatVersion is the version of the lines summarised; SkippedLines
+	// counts those of another version, or torn, left out.
+	FormatVersion int            `json:"format_version"`
+	SkippedLines  int            `json:"skipped_lines"`
+	SinceSeconds  int64          `json:"since_seconds"`
+	Syncs         []SyncStats    `json:"syncs"`
+	Checks        []CheckStats   `json:"checks"`
+	Advisories    map[string]int `json:"advisories,omitempty"` // finding id -> checks it appeared in
 	// Process is the whole process per kind of command; Phases are where
 	// the time went inside the commands that recorded their phases.
 	Process []ProcessStats `json:"process"`
@@ -265,7 +271,7 @@ func percentiles(xs []int64) Percentiles {
 }
 
 func summarize(evs []events.Event, since time.Duration) Summary {
-	sum := Summary{SinceSeconds: int64(since / time.Second), Syncs: []SyncStats{}, Checks: []CheckStats{}}
+	sum := Summary{FormatVersion: events.Version, SinceSeconds: int64(since / time.Second), Syncs: []SyncStats{}, Checks: []CheckStats{}}
 	syncs := map[string]*SyncStats{}
 	syncDur := map[string][]int64{}
 	checks := map[string]*CheckStats{}
@@ -273,8 +279,8 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 	cs := map[string]*samples{}
 	checkUs := map[string]int64{}
 	for _, ev := range evs {
-		switch ev.Kind {
-		case events.KindSync:
+		if sy := syncOf(ev); sy != nil {
+			ev := *sy
 			s := syncs[ev.Trigger]
 			if s == nil {
 				s = &SyncStats{Trigger: ev.Trigger, Outcomes: map[string]int{}}
@@ -292,7 +298,8 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 			if outcome != string(fastvuln.SyncSkipped) {
 				syncDur[ev.Trigger] = append(syncDur[ev.Trigger], ev.DurationUs)
 			}
-		case events.KindCheck:
+		}
+		if ev.Kind == events.KindCheck {
 			c := checks[ev.Trigger]
 			if c == nil {
 				c = &CheckStats{Trigger: ev.Trigger, Exit: map[int]int{}}
@@ -304,7 +311,7 @@ func summarize(evs []events.Event, since time.Duration) Summary {
 			c.Queries += ev.Queries
 			smp.dur = append(smp.dur, ev.DurationUs)
 			checkUs[ev.Trigger] += ev.DurationUs - ev.SyncUs
-			if ev.Error != "" && ev.Database != "" {
+			if (ev.Error != "" || ev.ErrorCode != "") && ev.Database != "" {
 				c.SyncFailed++
 			} else if ev.Outcome != "" && ev.Outcome != string(fastvuln.SyncSkipped) {
 				c.SyncedInline++
@@ -405,13 +412,15 @@ func writeStats(w io.Writer, s Summary) {
 	}
 }
 
-// lastSync is the sync ev tells of: a sync line, or the sync a check ran
-// first (check --sync), as a sync; nil for neither.
-func lastSync(ev events.Event) *events.Event {
+// syncOf is the sync ev tells of: a sync line, or the sync a check ran
+// first (check --sync, its refresh phase), as a sync line would have it;
+// nil for neither. One process writes one line, so a sync is counted once
+// whichever line holds it.
+func syncOf(ev events.Event) *events.Event {
 	switch {
 	case ev.Kind == events.KindSync:
 		return &ev
-	case ev.Kind == events.KindCheck && ev.Database != "" && (ev.Outcome != "" || ev.Error != ""):
+	case ev.Kind == events.KindCheck && ev.Database != "" && (ev.Outcome != "" || ev.ErrorCode != "" || ev.Error != ""):
 		return &events.Event{
 			V: ev.V, Kind: events.KindSync, At: ev.At, Trigger: ev.Trigger, DurationUs: ev.SyncUs,
 			Outcome: ev.Outcome, Error: ev.Error, ErrorCode: ev.ErrorCode, TraceID: ev.TraceID, SpanID: ev.SpanID,

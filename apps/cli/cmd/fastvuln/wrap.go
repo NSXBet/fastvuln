@@ -61,6 +61,7 @@ func wrapAs(name, tool string, args []string, stdin io.Reader, stdout, stderr io
 	var plan *installPlan
 	if !off(os.Getenv("FASTVULN_HOOK")) {
 		if plan, err = planInstall(tool, bin, args); err != nil {
+			recordCheckFailure("install:"+tool, err, stderr)
 			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
 			return fastvuln.ExitNoAnswer
 		}
@@ -137,7 +138,7 @@ func installCheck(trigger string, queries []fastvuln.Query, stderr io.Writer) (*
 	}
 	on, after, ref := !off(os.Getenv("FASTVULN_SYNC")), fastvuln.DefaultPollAfter, os.Getenv("FASTVULN_OCI_REPO")
 	rf := refreshFlags{on: &on, timeout: &timeout, pollAfter: &after, oci: ociFlags{ref: &ref}}
-	start := time.Now()
+	start := processStart
 	synced := rf.run(db, maxAge, trigger, stderr)
 	rep, err := db.Check(context.Background(), queries, fastvuln.CheckOptions{MaxAge: maxAge})
 	if err != nil {

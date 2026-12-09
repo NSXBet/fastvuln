@@ -33,12 +33,13 @@ func runSync(args []string) {
 
 	sources, err := syncSources(*from)
 	if err != nil {
+		recordFailure(events.KindSync, *trigger, *dbf.cacheDir, errUsage, os.Stderr)
 		fmt.Fprintf(os.Stderr, "sync: %v\n", err)
 		os.Exit(2)
 	}
 	db, err := dbf.open()
 	if err != nil {
-		recordFailure(events.KindSync, *trigger, err, os.Stderr)
+		recordFailure(events.KindSync, *trigger, *dbf.cacheDir, err, os.Stderr)
 		fail("%v", err)
 	}
 	ctx := context.Background()

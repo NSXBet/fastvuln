@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -250,9 +251,41 @@ func TestLogInlineSync(t *testing.T) {
 	if len(evs) != 1 || evs[0].ErrorCode != events.ErrNetwork || evs[0].Database != "fresh" || evs[0].Spans[2].Name != events.SpanRefresh {
 		t.Fatalf("lines %+v", evs)
 	}
+	if evs[0].Error == "" || evs[0].SyncUs <= 0 {
+		t.Fatalf("the local line keeps the error text and the sync time: %+v", evs[0])
+	}
 	out.Reset()
 	if code := status([]string{"--cache-dir", root}, &out, &errOut); code != 0 || !strings.Contains(out.String(), "last sync") {
 		t.Fatalf("status:\n%s", out.String())
+	}
+
+	// stats counts the inline sync as a sync, once.
+	out.Reset()
+	if code := stats([]string{"--cache-dir", root, "--json"}, &out, &errOut); code != 0 {
+		t.Fatal(errOut.String())
+	}
+	var s Summary
+	if err := json.Unmarshal(out.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Syncs) != 1 || s.Syncs[0].Count != 1 || s.Syncs[0].Outcomes["failed"] != 1 || s.Checks[0].SyncFailed != 1 || s.FormatVersion != events.Version {
+		t.Fatalf("stats %+v", s)
+	}
+
+	// What leaves the log for a person or a bug report carries the code,
+	// not the text.
+	for _, args := range [][]string{{"stats", "--events"}, {"trace", "--json"}, {"status", "--json"}} {
+		out.Reset()
+		cmd := map[string]func([]string, io.Writer, io.Writer) int{"stats": stats, "trace": trace, "status": status}[args[0]]
+		cmd(append([]string{"--cache-dir", root}, args[1:]...), &out, &errOut)
+		if strings.Contains(out.String(), `"error"`) || strings.Contains(out.String(), "127.0.0.1") || !strings.Contains(out.String(), "network") {
+			t.Fatalf("%v:\n%s", args, out.String())
+		}
+	}
+	out.Reset()
+	trace([]string{"--cache-dir", root}, &out, &errOut)
+	if strings.Contains(out.String(), "127.0.0.1") || !strings.Contains(out.String(), "error network") {
+		t.Fatalf("trace:\n%s", out.String())
 	}
 }
 

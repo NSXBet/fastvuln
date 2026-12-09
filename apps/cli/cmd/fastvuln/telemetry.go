@@ -28,8 +28,11 @@ import (
 var processStart = time.Now()
 
 // writeWait bounds how long a slow disk may hold the exit for the metrics
-// line. The answer is already out; past this the line is dropped.
-const writeWait = 100 * time.Millisecond
+// line. The answer is already out; past this the line is dropped. A write
+// takes about 35 us on a local disk, so 10 ms is some 300 times that: it
+// drops a line only when the disk is truly stuck (a hung network home, a
+// spun-down drive), and never holds an install for longer than a blink.
+const writeWait = 10 * time.Millisecond
 
 // processTrace is this process's trace identity, adopting $TRACEPARENT.
 var processTrace = sync.OnceValue(func() events.Trace {
@@ -131,7 +134,12 @@ func (l *cmdLog) finish() {
 	if l.busy > 0 {
 		l.ev.DurationUs = l.busy.Microseconds()
 	}
-	l.ev.Spans = l.rec.Spans()
+	l.ev.Spans, l.ev.DroppedSpans = l.rec.Spans(), l.rec.Dropped()
+	for _, s := range l.ev.Spans {
+		if s.Name == events.SpanRefresh && l.ev.Database != "" {
+			l.ev.SyncUs = s.DurUs // microseconds, where the report has milliseconds
+		}
+	}
 	emit(l.dir, &l.ev, l.stderr)
 }
 
@@ -143,13 +151,13 @@ func record(db *fastvuln.DB, ev events.Event, stderr io.Writer) {
 }
 
 // recordFailure records a command that failed before it had a database to
-// ask where its log is: the default cache root's.
-func recordFailure(kind, trigger string, err error, stderr io.Writer) {
+// ask where its log is: the log of cacheDir ("" for the default root).
+func recordFailure(kind, trigger, cacheDir string, err error, stderr io.Writer) {
 	if eventsOff() {
 		return
 	}
 	l := &cmdLog{t0: processStart, stderr: stderr, ev: events.Event{Kind: kind, At: processStart.UTC()}}
-	l.located("", trigger)
+	l.located(cacheDir, trigger)
 	l.fail(err)
 	if l.dir != "" {
 		l.ev.DurationUs = time.Since(processStart).Microseconds()
@@ -159,7 +167,7 @@ func recordFailure(kind, trigger string, err error, stderr io.Writer) {
 
 // recordCheckFailure is recordFailure for a check.
 func recordCheckFailure(trigger string, err error, stderr io.Writer) {
-	recordFailure(events.KindCheck, trigger, err, stderr)
+	recordFailure(events.KindCheck, trigger, "", err, stderr)
 }
 
 // emit adds the process's identity and numbers to ev and writes it, in a
@@ -190,6 +198,13 @@ func emit(dir string, ev *events.Event, stderr io.Writer) {
 	if os.Getenv("FASTVULN_TIMINGS") == "1" {
 		writeTree(stderr, *ev)
 	}
+}
+
+// exported is ev fit to leave the machine's log (stats --events, trace
+// --json, status --json): the error code stays, the free text does not.
+func exported(ev events.Event) events.Event {
+	ev.Error = ""
+	return ev
 }
 
 // redact replaces paths, then the home directory, in an error's text.
@@ -246,7 +261,9 @@ func errorCode(err error) events.ErrorCode {
 	return events.ErrOther
 }
 
-// writeTree prints a line's phases, indented by nesting, for people.
+// writeTree prints a line's phases, indented by nesting, for people. It
+// prints the error code, never the error text: the tree may be pasted in a
+// bug report, and the text can hold a URL or a path.
 func writeTree(w io.Writer, ev events.Event) {
 	exit := "-"
 	if ev.Exit != nil {
@@ -259,7 +276,10 @@ func writeTree(w io.Writer, ev events.Event) {
 	}
 	fmt.Fprintln(w)
 	if ev.ErrorCode != "" {
-		fmt.Fprintf(w, "  error %s: %s\n", ev.ErrorCode, ev.Error)
+		fmt.Fprintf(w, "  error %s\n", ev.ErrorCode)
+	}
+	if ev.DroppedSpans > 0 {
+		fmt.Fprintf(w, "  %d phases not recorded (past the cap)\n", ev.DroppedSpans)
 	}
 	fmt.Fprintf(w, "  trace %s span %s", ev.TraceID, ev.SpanID)
 	if ev.ParentSpanID != "" {
