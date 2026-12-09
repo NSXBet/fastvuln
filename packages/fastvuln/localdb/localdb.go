@@ -5,20 +5,24 @@
 // Layout of a stream directory:
 //
 //	CURRENT                 name of the live data directory
-//	db-<sha>-<n>-<r>/       a bundle directory (fst.WriteBundleDir)
+//	db-<sha>-<n>-<r>/       a bundle directory (fst.WriteDir)
 //	db-…/state.json         where it came from and when it was last confirmed
 //
 // A sync writes a new data directory completely, then replaces CURRENT with a
 // rename, so a reader sees either the old database or the new one, never a
-// mix. Old data directories are removed after a grace period; a process that
+// mix. A file the new bundle shares with the live one is a hard link to it,
+// not a second copy and not a download (ADR-0016). Old data directories are removed after a grace period; a process that
 // still maps one keeps reading it (POSIX), or the removal is retried later.
 package localdb
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -172,41 +176,86 @@ func readState(dir string) (*State, error) {
 	return &st, nil
 }
 
-// Install makes bundle the live database. The bundle is verified and fully
-// written before it replaces the old one. st's Source, BuiltAt, Shards and
-// BundleSha256 are taken from the bundle; CheckedAt defaults to now.
-func (d *DB) Install(bundle []byte, st State, sha256 string) error {
-	if !isHex(sha256) {
-		return fmt.Errorf("localdb: bundle sha256 %q is not hex", sha256)
+// Install makes bundle, a bundle tarball held in memory, the live database.
+// The bundle is verified and fully written before it replaces the old one.
+// st's Source, BuiltAt and Shards are taken from the bundle, and sha is
+// recorded as its BundleSha256; CheckedAt defaults to now.
+func (d *DB) Install(bundle []byte, st State, sha string) error {
+	_, err := d.install(st, sha, func(dir string) (*fst.Manifest, InstallReport, error) {
+		m, err := fst.WriteBundleDir(bytes.NewReader(bundle), dir)
+		return m, InstallReport{}, err
+	})
+	return err
+}
+
+// Files is a bundle to install file by file, as a sync from a stream does.
+type Files struct {
+	// Manifest is the bundle's manifest.json. It names every other file by
+	// its sha256, and its own sha256 becomes State.BundleSha256.
+	Manifest []byte
+	// Fetch writes one file of the bundle to w; path is "<shard>/<file>".
+	// It is called only for the files the live database cannot supply.
+	Fetch func(path string, w io.Writer) error
+	// NoReuse fetches every file, even those the live database holds.
+	NoReuse bool
+}
+
+// InstallReport says where the files of an installed database came from:
+// fetched, or reused from the database it replaced.
+type InstallReport = fst.DirReport
+
+// InstallFiles makes the bundle f describes the live database. A file the
+// live database already holds, by the sha256 in both manifests, is linked
+// (or copied) from it after being hashed again; every other file comes from
+// f.Fetch and is hashed as it is written. Nothing replaces the old database
+// before every file matches the manifest and the new directory opens. st is
+// completed as by Install.
+func (d *DB) InstallFiles(f Files, st State) (InstallReport, error) {
+	sum := sha256.Sum256(f.Manifest)
+	return d.install(st, hex.EncodeToString(sum[:]), func(dir string) (*fst.Manifest, InstallReport, error) {
+		prev := ""
+		if !f.NoReuse {
+			if cur, err := d.current(); err == nil {
+				prev = cur
+			}
+		}
+		return fst.WriteDir(dir, f.Manifest, prev, f.Fetch)
+	})
+}
+
+// install swaps in the data directory write builds.
+func (d *DB) install(st State, sha string, write func(dir string) (*fst.Manifest, InstallReport, error)) (InstallReport, error) {
+	if !isHex(sha) {
+		return InstallReport{}, fmt.Errorf("localdb: bundle sha256 %q is not hex", sha)
 	}
 	// Owner only: which packages a machine checks, and the database it
 	// trusts, are nobody else's business or to replace.
 	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
-		return fmt.Errorf("localdb: %w", err)
+		return InstallReport{}, fmt.Errorf("localdb: %w", err)
 	}
 	tmp, err := os.MkdirTemp(d.Dir, ".tmp-")
 	if err != nil {
-		return fmt.Errorf("localdb: %w", err)
+		return InstallReport{}, fmt.Errorf("localdb: %w", err)
 	}
 	defer os.RemoveAll(tmp) // a no-op once renamed
 	data := filepath.Join(tmp, "db")
-	m, err := fst.WriteBundleDir(bytes.NewReader(bundle), data)
+	m, rep, err := write(data)
 	if err != nil {
-		return err
+		return InstallReport{}, err
 	}
 	st.FormatVersion = StateFormatVersion
 	st.Source = m.Source
 	st.BuiltAt = m.BuiltAt
 	st.Shards = append([]string(nil), m.Shards...)
-	st.BundleSha256 = sha256
+	st.BundleSha256 = sha
 	if st.CheckedAt.IsZero() {
 		st.CheckedAt = d.now()
 	}
 	if err := writeState(data, &st); err != nil {
-		return err
+		return InstallReport{}, err
 	}
 
-	short := sha256
+	short := sha
 	if len(short) > 12 {
 		short = short[:12]
 	}
@@ -218,21 +267,21 @@ func (d *DB) Install(bundle []byte, st State, sha256 string) error {
 	if retired, err := d.current(); err == nil {
 		now := d.now()
 		if err := os.Chtimes(retired, now, now); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("localdb: %w", err)
+			return InstallReport{}, fmt.Errorf("localdb: %w", err)
 		}
 	}
 	// The temporary directory's random suffix keeps two installs of the
 	// same bundle at the same instant (two syncs racing) apart.
 	final := filepath.Join(d.Dir, fmt.Sprintf("%s%s-%d-%s", dataPrefix, short, d.now().UnixNano(), strings.TrimPrefix(filepath.Base(tmp), ".tmp-")))
 	if err := os.Rename(data, final); err != nil {
-		return fmt.Errorf("localdb: %w", err)
+		return InstallReport{}, fmt.Errorf("localdb: %w", err)
 	}
 	if err := replaceFile(filepath.Join(d.Dir, currentFile), []byte(filepath.Base(final)+"\n")); err != nil {
 		_ = os.RemoveAll(final)
-		return err
+		return InstallReport{}, err
 	}
 	d.cleanup()
-	return nil
+	return rep, nil
 }
 
 // Update rewrites the live database's state (a sync that found the bundle
