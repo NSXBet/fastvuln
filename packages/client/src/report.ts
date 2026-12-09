@@ -214,11 +214,28 @@ export function parseReport(value: unknown): Report {
   return value as unknown as Report;
 }
 
+/** Checks the consistency of mandatory OSV coverage in a v2 report. */
+export function hasOSVCoverage(report: Report): boolean {
+  if (report.schema_version !== 2) return true;
+  const db = report.database;
+  const rows = report.sources?.filter((source) => source.name === "osv");
+  const osv = rows?.[0];
+  if (!osv || rows?.length !== 1 || (db.source !== undefined && db.source !== "osv")) return false;
+  if (osv.status === "missing" || osv.status === "off") return false;
+  // A failed refresh can leave a usable installed OSV snapshot.
+  const status = db.failed_at ? "failed" : db.status;
+  if (osv.status !== status || osv.coverage_reduced !== (status !== "fresh")) return false;
+  if (osv.age_seconds !== undefined && db.age_seconds !== undefined && osv.age_seconds !== db.age_seconds) return false;
+  const definitive = report.results.some((r) => r.verdict === "not_vulnerable" || r.findings?.some((f) => f.source === "osv"));
+  return !definitive || osv.answered;
+}
+
 /** The exit code fastvuln gives the report; strict defaults to how the check ran. */
 export function exitCode(report: Report, strict = report.strict ?? false): number {
   if (report.summary.vulnerable > 0) return ExitCode.Findings;
   if (report.database.status !== "fresh") return ExitCode.NoAnswer;
   if (report.results.some((r) => r.reason === "no_database")) return ExitCode.NoAnswer;
+  if (!hasOSVCoverage(report)) return ExitCode.NoAnswer;
   const skipped = report.skipped ?? [];
   if (skipped.some((s) => s.reason === "unreadable")) return ExitCode.NoAnswer;
   if (strict && (report.summary.unknown > 0 || skipped.length > 0)) return ExitCode.NoAnswer;

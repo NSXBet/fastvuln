@@ -1,5 +1,5 @@
 import { BinaryNotFoundError, CommandError, DatabaseMissingError, DatabaseStaleError, TimeoutError, UnsupportedOutputError } from "./errors.ts";
-import { type Query, type Report, type SchemaVersion, parseReport } from "./report.ts";
+import { type Query, type Report, type SchemaVersion, hasOSVCoverage, parseReport } from "./report.ts";
 
 /** Per-run options a Runner honours. */
 export interface RunOptions {
@@ -127,6 +127,7 @@ export function requireDatabase(report: Report, opts: { failOnStale?: boolean } 
   if (report.database.status === "missing") throw new DatabaseMissingError();
   const lacking = [...new Set(report.results.filter((r) => r.reason === "no_database").map((r) => r.ecosystem))];
   if (lacking.length > 0) throw new DatabaseMissingError(lacking.sort());
+  if (!hasOSVCoverage(report)) throw new DatabaseMissingError();
   if (report.database.status === "stale" && opts.failOnStale) throw new DatabaseStaleError(report.database.age_seconds);
 }
 
@@ -151,12 +152,12 @@ export class Client {
   /** Checks package versions. An empty list still reports the database (and syncs it, with sync). */
   async check(queries: Query[], opts: CheckOptions = {}): Promise<Report> {
     const args = ["check", "--stdin", ...this.#dbArgs, ...reportArgs(opts)];
-    return this.#report(args, JSON.stringify(queries));
+    return this.#report(args, opts.schemaVersion, JSON.stringify(queries));
   }
 
   /** Checks every pinned package of every lockfile under dir. */
   async scan(dir: string, opts: CheckOptions = {}): Promise<Report> {
-    return this.#report(["scan", "--json", ...this.#dbArgs, ...reportArgs(opts), dir]);
+    return this.#report(["scan", "--json", ...this.#dbArgs, ...reportArgs(opts), dir], opts.schemaVersion);
   }
 
   /** Brings the local database up to date. On failure the previous database stays installed. */
@@ -179,7 +180,7 @@ export class Client {
     }
   }
 
-  async #report(args: string[], stdin?: string): Promise<Report> {
+  async #report(args: string[], expected?: SchemaVersion, stdin?: string): Promise<Report> {
     const { code, stdout, stderr } = await this.#run(args, stdin, { timeoutMs: this.#timeoutMs });
     let parsed: unknown;
     try {
@@ -189,6 +190,9 @@ export class Client {
       throw new CommandError(args, code, stderr);
     }
     const report = parseReport(parsed);
+    if (expected !== undefined && report.schema_version !== expected) {
+      throw new UnsupportedOutputError(`fastvuln report: requested schema_version ${expected}, got ${report.schema_version}`);
+    }
     if (stderr) this.#onStderr?.(stderr);
     return report;
   }

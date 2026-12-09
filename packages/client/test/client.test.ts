@@ -93,7 +93,41 @@ test("exitCode follows fastvuln: findings win, then freshness, then strict", () 
   expect(exitCode({ ...r, database: { ...r.database, status: "stale" } })).toBe(ExitCode.Findings);
 });
 
+test("v2 gates require one consistent OSV source and keep optional failures advisory", () => {
+  const base = parseReport(golden);
+  const clean: Report = {
+    ...base, schema_version: 2,
+    results: [{ ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "not_vulnerable" }],
+    summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 0 },
+  };
+  const osv = { name: "osv", status: "fresh", answered: true, coverage_reduced: false } as const;
+  const aikido = { name: "aikido", status: "failed", answered: false, coverage_reduced: true } as const;
+  const good = { ...clean, sources: [osv, aikido] };
+  expect(exitCode(good)).toBe(ExitCode.Clean);
+  expect(() => requireDatabase(good, { failOnStale: true })).not.toThrow();
+  const failed = { ...osv, status: "failed", coverage_reduced: true } as const;
+  const fallback = { ...good, database: { ...good.database, failed_at: "2026-01-01T00:00:00Z" }, sources: [failed, aikido] };
+  expect(exitCode(fallback)).toBe(ExitCode.Clean);
+  expect(() => requireDatabase(fallback, { failOnStale: true })).not.toThrow();
+  for (const sources of [
+    [aikido], [osv, osv], [{ ...osv, status: "off" }], [{ ...osv, status: "missing" }],
+    [{ ...osv, status: "stale", coverage_reduced: true }], [{ ...osv, answered: false }],
+    [{ ...osv, coverage_reduced: true }], [failed],
+  ] satisfies NonNullable<Report["sources"]>[]) {
+    const invalid = { ...good, sources };
+    expect(exitCode(invalid)).toBe(ExitCode.NoAnswer);
+    expect(() => requireDatabase(invalid)).toThrow(DatabaseMissingError);
+  }
+});
+
 describe("Client", () => {
+  test("rejects a runner's v1 report when the caller requested v2", async () => {
+    const { runner } = recorder(JSON.stringify(golden), 1);
+    const client = new Client({ runner });
+    await expect(client.check([], { schemaVersion: 2 })).rejects.toThrow("requested schema_version 2");
+    await expect(client.scan(".", { schemaVersion: 2 })).rejects.toThrow("requested schema_version 2");
+    expect((await client.check([])).schema_version).toBe(1);
+  });
   test("check and scan request v2 and expose source coverage", async () => {
     const report: Report = {
       schema_version: 2,
