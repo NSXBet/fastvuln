@@ -98,6 +98,35 @@ type FeedFailure struct {
 	Message string    `json:"message"`
 }
 
+// SyncFailure is the last observed sync failure class and timestamp for a
+// cache slot. It carries no origin or error text and may exist before an
+// installed snapshot. A newer CheckedAt supersedes it.
+type SyncFailure struct {
+	At   time.Time `json:"at"`
+	Code string    `json:"code"`
+}
+
+func (d *DB) SyncFailure() (SyncFailure, error) {
+	var failure SyncFailure
+	b, err := os.ReadFile(filepath.Join(d.Dir, "sync-failure.json"))
+	if err != nil {
+		return failure, err
+	}
+	err = json.Unmarshal(b, &failure)
+	return failure, err
+}
+
+func (d *DB) WriteSyncFailure(failure SyncFailure) error {
+	if err := os.MkdirAll(d.Dir, 0o700); err != nil {
+		return err
+	}
+	b, err := json.Marshal(failure)
+	if err != nil {
+		return err
+	}
+	return replaceFile(filepath.Join(d.Dir, "sync-failure.json"), b)
+}
+
 // FeedFailure reads the failure recorded before the first successful install.
 func (d *DB) FeedFailure() (FeedFailure, error) {
 	var attempt FeedFailure

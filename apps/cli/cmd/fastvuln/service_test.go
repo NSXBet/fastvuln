@@ -82,3 +82,21 @@ func TestServicePrintJSON(t *testing.T) {
 		t.Errorf("print --json = %+v", got)
 	}
 }
+
+func TestServicePrintPreservesSourceOptOut(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("no background service on this system")
+	}
+	t.Setenv("FASTVULN_SOURCES", "osv")
+	var out, errOut bytes.Buffer
+	if code := service([]string{"print"}, &out, &errOut); code != 0 {
+		t.Fatalf("print exit %d: %s", code, &errOut)
+	}
+	want := "Environment=FASTVULN_SOURCES=osv"
+	if runtime.GOOS == "darwin" {
+		want = "<key>FASTVULN_SOURCES</key><string>osv</string>"
+	}
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("printed scheduler does not preserve opt-out: %s", &out)
+	}
+}

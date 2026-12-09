@@ -61,6 +61,7 @@ func (f refreshFlags) sync(ctx context.Context, l *cmdLog, db *localSources, max
 		}
 		if err != nil {
 			l.ev.ErrorCode = errorCode(err)
+			recordSyncFailure(db.DB, l.ev.ErrorCode)
 		}
 	}
 	interval := *f.pollAfter

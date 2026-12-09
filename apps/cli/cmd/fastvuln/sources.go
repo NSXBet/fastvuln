@@ -33,25 +33,36 @@ func openSources(cacheDir, name string) (*localSources, error) {
 		return nil, err
 	}
 	s := &localSources{DB: db}
-	names := os.Getenv("FASTVULN_SOURCES")
+	withAikido, err := enabledAikido(os.Getenv("FASTVULN_SOURCES"))
+	if err != nil {
+		return nil, err
+	}
+	if withAikido {
+		a := aikidoConfig()
+		s.aikido = &a
+		s.feed, err = fastvuln.Open(fastvuln.Options{CacheDir: filepath.Dir(db.Dir()), Name: fastvuln.AikidoName})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
+}
+
+func enabledAikido(names string) (bool, error) {
 	if names == "" {
 		names = defaultSources
 	}
+	enabled := false
 	for _, part := range strings.Split(names, ",") {
 		switch n := strings.TrimSpace(part); n {
 		case "", fastvuln.DefaultName:
 		case fastvuln.AikidoName:
-			a := aikidoConfig()
-			s.aikido = &a
-			s.feed, err = fastvuln.Open(fastvuln.Options{CacheDir: filepath.Dir(db.Dir()), Name: n})
-			if err != nil {
-				return nil, err
-			}
+			enabled = true
 		default:
-			return nil, fmt.Errorf("unknown source %q in FASTVULN_SOURCES", n)
+			return false, fmt.Errorf("unknown source %q in FASTVULN_SOURCES", n)
 		}
 	}
-	return s, nil
+	return enabled, nil
 }
 
 func (s *localSources) options(opts fastvuln.CheckOptions) fastvuln.CheckOptions {
@@ -103,6 +114,7 @@ func (s *localSources) syncFeed(ctx context.Context, opts fastvuln.SyncOptions, 
 		sourceNotice(stderr, fmt.Sprintf("%s: sync failed: %s\n", f.Name, f.Error))
 		// Feed diagnostics can include upstream input. Never store it in events.
 		f.Outcome, f.ErrorCode = "failed", errorCode(err)
+		recordSyncFailure(s.feed, f.ErrorCode)
 	} else {
 		f.Outcome, f.Bytes, f.Files, f.Reused = string(res.Outcome), res.Bytes, res.Files, res.Reused
 		if res.Outcome != fastvuln.SyncSkipped {
@@ -110,6 +122,14 @@ func (s *localSources) syncFeed(ctx context.Context, opts fastvuln.SyncOptions, 
 		}
 	}
 	return f
+}
+
+func recordSyncFailure(db *fastvuln.DB, code events.ErrorCode) {
+	if code == "" || code == events.ErrBackoff {
+		return
+	}
+	slot := localdb.DB{Dir: db.Dir()}
+	_ = slot.WriteSyncFailure(localdb.SyncFailure{At: time.Now().UTC(), Code: string(code)})
 }
 
 func (s *localSources) feedState() (*localdb.State, error) {

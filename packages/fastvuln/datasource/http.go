@@ -14,6 +14,12 @@ type HTTPResource struct {
 	Client *http.Client
 }
 
+// HTTPStatusError reports a failed feed request without including the URL
+// or response body.
+type HTTPStatusError struct{ Code int }
+
+func (e *HTTPStatusError) Error() string { return fmt.Sprintf("feed HTTP %d", e.Code) }
+
 // ResourceURL returns the exact URL used for conditional requests.
 func (h HTTPResource) ResourceURL() string { return h.URL }
 
@@ -68,7 +74,7 @@ func (h HTTPResource) Fetch(ctx context.Context, validator string) (FetchResult,
 		return FetchResult{NotModified: true}, nil
 	default:
 		resp.Body.Close()
-		return FetchResult{}, fmt.Errorf("feed HTTP %d", resp.StatusCode)
+		return FetchResult{}, &HTTPStatusError{Code: resp.StatusCode}
 	}
 }
 

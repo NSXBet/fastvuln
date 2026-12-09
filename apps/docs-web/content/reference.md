@@ -20,8 +20,8 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln check --serve` | answer one JSON array of queries per input line with one report per output line, until end of input (what the pnpm hook runs) |
 | `fastvuln scan [dir or lockfile]` | check every lockfile under a directory, or one lockfile |
 | `fastvuln policy list\|check` | list active and expired [exceptions](install-hooks.md#exceptions) or validate the policy files |
-| `fastvuln status` | the local database: status, data age by the publisher's clock, last sync by this machine's ([two clocks](freshness.md#two-clocks)) |
-| `fastvuln stats` | a summary of past syncs and checks from the [metrics log](freshness.md#metrics), with the time per phase |
+| `fastvuln status` | health, data age, last sync and last error class for OSV and Aikido ([two clocks](freshness.md#two-clocks)) |
+| `fastvuln stats` | current source health and a summary of past syncs and checks from the [metrics log](freshness.md#metrics), with the time per phase |
 | `fastvuln trace` | the phases of the last commands in the [metrics log](freshness.md#reading-it) |
 | `fastvuln service install\|uninstall\|print` | the [background sync](freshness.md#sync-in-the-background): a systemd user timer or a launchd agent |
 | `fastvuln hook install\|uninstall\|print pnpm\|poetry` | a package manager's [install hook](install-hooks.md) |
@@ -39,7 +39,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--max-age` | check, scan, status | `2h` | a database not confirmed current within this is stale: no finding exits `2` |
 | `--strict` | check, scan | off | any unknown verdict or skipped entry exits `2` |
 | `--json` | every command but the npm, npx, uv, uvx and pip wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), the log's lines (`trace`), or the command result (`policy`, `service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
-| `--schema-version` | check, scan | `1` | select the JSON report version. `2` implies `--json` and includes exception details |
+| `--schema-version` | check, scan | `1` | select the JSON report version. `2` implies `--json` and includes source coverage and exception details |
 | `--policy FILE` | check, scan, policy | unset | load only this existing regular policy file instead of the project and machine defaults |
 | `--no-project-policy` | check, scan, policy | off | skip project policy discovery while keeping machine policy unless `--policy` selects a file |
 | `--sync` | check, scan | `$FASTVULN_SYNC` | sync first when due: no database, a stale one (at most once a minute), or a last poll older than `--sync-after` |
@@ -168,8 +168,23 @@ Supported ecosystems: npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagis
 
 `scan` adds `skipped`: what it found but could not check, such as `{ "source": "py/requirements.txt", "entry": "flask>=2.0", "reason": "not_pinned" }` or an `unreadable` lockfile with its error in `detail`.
 
-The `database` and `sync` fields describe OSV. Aikido positives use the existing finding fields, with ID `AIKIDO-MALWARE`. Feed health warnings go to stderr.
+The `database` and `sync` fields describe OSV. Aikido positives use the ID `AIKIDO-MALWARE` and stay separate from OSV findings, even for the same package and version. Feed health warnings go to stderr in both versions.
 
-Both report versions apply [exceptions](install-hooks.md#exceptions) to the verdict and active findings. An Aikido malware exception must name the ecosystem, package, and exact version. Suppression notices go to stderr with both versions, outside the JSON contract. Opt into [schema v2](https://github.com/NSXBet/fastvuln/blob/main/docs/schema/check-output.v2.json) with `--schema-version 2` to get `suppressed` (query, finding and exception), `summary.suppressed` (number of suppressed advisories), and `expired_policy` (expired exceptions). Empty lists and a zero suppressed count are omitted.
+Both report versions apply [exceptions](install-hooks.md#exceptions) to the verdict and active findings. An Aikido malware exception must name the ecosystem, package, and exact version. Suppression notices go to stderr with both versions, outside the JSON contract.
 
-`fastvuln-client` and the install hooks use v1. A report from a newer schema version is refused by the client rather than misread.
+Opt into [schema v2](https://github.com/NSXBet/fastvuln/blob/main/docs/schema/check-output.v2.json) with `--schema-version 2` for:
+
+- `source` on every active and suppressed finding.
+- `sources` with each source's status, snapshot age when known, whether it
+  answered at least one query before exceptions, and `coverage_reduced`.
+  Stale and failed feeds can still answer from a verified snapshot. A
+  missing or disabled feed also counts as reduced coverage, without
+  changing the OSV gate.
+- `suppressed` (query, finding and exception), `summary.suppressed` (number
+  of suppressed advisories), and `expired_policy` (expired exceptions).
+  Empty lists and a zero suppressed count are omitted.
+
+The TypeScript client's `check` and `scan` accept `{ schemaVersion: 2 }`.
+Use `FASTVULN_SCHEMA_VERSION=2` to opt the Bun scanner into v2. Both
+default to v1, as do the install hook protocols. The client rejects
+unknown schema versions.

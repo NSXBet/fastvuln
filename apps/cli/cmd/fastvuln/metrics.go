@@ -2,9 +2,7 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -89,89 +87,46 @@ func status(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "status: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
-	// An empty check reports the database exactly as a check would see it.
-	opts := fastvuln.CheckOptions{MaxAge: *maxAge, RequireOSV: true}
-	rep, err := db.Check(context.Background(), nil, opts)
-	if err != nil {
-		fmt.Fprintf(stderr, "status: %v\n", err)
-		return fastvuln.ExitNoAnswer
+	st, stateErr := db.primaryState()
+	now := time.Now()
+	if *maxAge == 0 {
+		*maxAge = fastvuln.DefaultMaxAge
 	}
-	st, _ := db.State()
-	out := statusOut{Dir: db.Dir(), Database: rep.Database}
-	if db.feed != nil {
-		out.Sources = []feedStatus{db.aikidoStatus(*maxAge)}
-	}
+	sources := db.sourceStatuses(st, stateErr, now, *maxAge)
+	freshness, _ := st.Freshness(now, *maxAge)
+	primary := sources[0]
+	out := statusOut{Dir: db.Dir(), Sources: sources, Database: fastvuln.Database{
+		Status: freshness, VerifiedAt: primary.VerifiedAt, AgeSeconds: primary.AgeSeconds,
+		CheckedAt: primary.CheckedAt, MaxAgeSeconds: int64(*maxAge / time.Second),
+	}}
 	if st != nil {
-		out.Origin, out.Bundle, out.Shards = st.Origin, st.BundleSha256, st.Shards
+		out.Origin, out.Bundle, out.Shards = statusOrigin(st.Origin), st.BundleSha256, st.Shards
+		out.Database.Source, out.Database.BuiltAt = st.Source, &st.BuiltAt
+		if !st.FailedAt.IsZero() {
+			out.Database.FailedAt = &st.FailedAt
+		}
 	}
 	if evs, _, err := events.Last(logDir(), 1, func(ev events.Event) bool { return syncOf(ev) != nil }); err == nil && len(evs) == 1 {
 		last := *syncOf(evs[0])
 		out.LastSync = &last
 	}
 	code := fastvuln.ExitClean
-	if rep.Database.Status != localdb.Fresh {
+	if out.Database.Status != localdb.Fresh {
 		code = fastvuln.ExitNoAnswer
 	}
 	if *jsonOut {
 		writeMetricsJSON(stdout, out, true)
 		return code
 	}
-	now := time.Now()
-	ago := func(t *time.Time) string {
-		if t == nil {
-			return "never"
-		}
-		return fmt.Sprintf("%s ago (%s)", now.Sub(*t).Round(time.Second), t.Local().Format(time.DateTime))
-	}
 	fmt.Fprintf(stdout, "database   %s\n", out.Dir)
-	fmt.Fprintf(stdout, "osv: %s (max age %s), verified by the publisher %s, last reached the stream %s\n",
-		rep.Database.Status, *maxAge, ago(rep.Database.VerifiedAt), ago(rep.Database.CheckedAt))
 	if st != nil {
-		fmt.Fprintf(stdout, "origin     %s, shards %s\n", st.Origin, strings.Join(st.Shards, ","))
+		fmt.Fprintf(stdout, "origin     %s, shards %s\n", out.Origin, strings.Join(st.Shards, ","))
 	}
-	if rep.Database.FailedAt != nil {
-		fmt.Fprintf(stdout, "failing    since %s: %s\n", ago(rep.Database.FailedAt), rep.Database.LastError)
-	}
-	if out.LastSync != nil {
-		what := out.LastSync.Outcome
-		if what == "" {
-			what = "failed"
-		}
-		fmt.Fprintf(stdout, "last sync  %s by %s, %s, %.1f ms\n", ago(&out.LastSync.At), terminalText(out.LastSync.Trigger), terminalText(what), float64(out.LastSync.DurationUs)/1000)
-	}
-	for _, feed := range out.Sources {
-		fmt.Fprintf(stdout, "%s: %s, verified %s, dropped %d rows\n", feed.Name, feed.State, ago(feed.VerifiedAt), feed.DroppedRows)
+	fmt.Fprintf(stdout, "max age    %s\n", *maxAge)
+	for _, source := range out.Sources {
+		writeSourceStatus(stdout, source, "", now)
 	}
 	return code
-}
-
-type feedStatus struct {
-	Name        string     `json:"name"`
-	State       string     `json:"state"`
-	VerifiedAt  *time.Time `json:"verified_at,omitempty"`
-	DroppedRows int        `json:"dropped_rows"`
-}
-
-func (s *localSources) aikidoStatus(maxAge time.Duration) feedStatus {
-	feed := feedStatus{Name: fastvuln.AikidoName, State: "error"}
-	st, err := s.feed.AikidoState(*s.aikido)
-	if errors.Is(err, localdb.ErrMissing) {
-		feed.State = "missing"
-	}
-	if err != nil {
-		return feed
-	}
-	for _, resource := range st.FeedResources {
-		feed.DroppedRows += resource.DroppedRows
-	}
-	verified := st.VerifiedAt
-	feed.VerifiedAt = &verified
-	fresh, _ := st.Freshness(time.Now(), maxAge)
-	feed.State = string(fresh)
-	if !st.FailedAt.IsZero() {
-		feed.State = "error"
-	}
-	return feed
 }
 
 type statusOut struct {
@@ -181,7 +136,7 @@ type statusOut struct {
 	Shards   []string          `json:"shards,omitempty"`
 	Database fastvuln.Database `json:"database"`
 	LastSync *events.Event     `json:"last_sync,omitempty"`
-	Sources  []feedStatus      `json:"sources,omitempty"`
+	Sources  []sourceStatus    `json:"sources"`
 }
 
 // stats summarises the metrics log over a window.
@@ -220,7 +175,8 @@ func stats(args []string, stdout, stderr io.Writer) int {
 	if *raw {
 		visit = func(ev events.Event) { writeMetricsJSON(stdout, ev, false) }
 	}
-	bad, err := events.Visit(logDir(), time.Now().Add(-*since), visit)
+	now := time.Now()
+	bad, err := events.Visit(logDir(), now.Add(-*since), visit)
 	if err != nil {
 		fmt.Fprintf(stderr, "stats: %v\n", err)
 		return fastvuln.ExitNoAnswer
@@ -232,38 +188,36 @@ func stats(args []string, stdout, stderr io.Writer) int {
 		return fastvuln.ExitClean
 	}
 	sum := acc.summary(*since, bad)
-	if db.feed != nil || len(feedSyncs) > 0 {
-		feed := sourceStats{Name: fastvuln.AikidoName, Syncs: make([]sourceSyncStats, 0, len(feedSyncs))}
-		for _, s := range feedSyncs {
-			feed.Syncs = append(feed.Syncs, *s)
-		}
-		sort.Slice(feed.Syncs, func(i, j int) bool { return feed.Syncs[i].Trigger < feed.Syncs[j].Trigger })
-		sum.Sources = []sourceStats{feed}
+	st, stateErr := db.primaryState()
+	sources := db.sourceStatuses(st, stateErr, now, fastvuln.DefaultMaxAge)
+	osv := sourceStats{sourceStatus: sources[0], Syncs: make([]sourceSyncStats, 0, len(sum.Syncs))}
+	for _, s := range sum.Syncs {
+		osv.Syncs = append(osv.Syncs, sourceSyncStats{Trigger: s.Trigger, Count: s.Count, Outcomes: s.Outcomes, Bytes: s.Bytes, Files: s.Files, Reused: s.Reused})
 	}
+	feed := sourceStats{sourceStatus: sources[1], Syncs: make([]sourceSyncStats, 0, len(feedSyncs))}
+	for _, s := range feedSyncs {
+		feed.Syncs = append(feed.Syncs, *s)
+	}
+	sort.Slice(feed.Syncs, func(i, j int) bool { return feed.Syncs[i].Trigger < feed.Syncs[j].Trigger })
+	sum.Sources = []sourceStats{osv, feed}
 	if *jsonOut {
 		writeMetricsJSON(stdout, sum, true)
 		return fastvuln.ExitClean
 	}
 	writeStats(stdout, sum)
-	var count, failed int
-	for _, sync := range sum.Syncs {
-		count += sync.Count
-		failed += sync.Outcomes["failed"]
-	}
-	fmt.Fprintf(stdout, "%s: %d syncs, %d failed\n", fastvuln.DefaultName, count, failed)
 	for _, source := range sum.Sources {
 		var count, failed int
 		for _, sync := range source.Syncs {
 			count += sync.Count
 			failed += sync.Outcomes["failed"]
 		}
-		fmt.Fprintf(stdout, "%s: %d syncs, %d failed\n", source.Name, count, failed)
+		writeSourceStatus(stdout, source.sourceStatus, fmt.Sprintf("%d syncs, %d failed, ", count, failed), now)
 	}
 	return fastvuln.ExitClean
 }
 
 type sourceStats struct {
-	Name  string            `json:"name"`
+	sourceStatus
 	Syncs []sourceSyncStats `json:"syncs"`
 }
 

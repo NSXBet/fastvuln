@@ -93,6 +93,7 @@ func syncCommand(args []string, stdout, stderr io.Writer) (code int) {
 		res, err = db.Sync(ctx, opts)
 	}
 	l.ev = syncEvent(*trigger, l.t0, res, err)
+	recordSyncFailure(db.DB, l.ev.ErrorCode)
 	feedCtx, cancel := context.WithTimeout(ctx, DefaultSyncTimeout)
 	defer cancel()
 	var feeds []feedSync

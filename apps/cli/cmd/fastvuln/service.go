@@ -36,6 +36,7 @@ type serviceParams struct {
 	Interval, Jitter   string
 	IntervalSeconds    int
 	Home               string
+	OSVOnly            bool
 }
 
 func service(args []string, stdout, stderr io.Writer) int {
@@ -57,6 +58,15 @@ func service(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "service: --interval must be at least 1m")
 		return 2
 	}
+	withAikido := true
+	if action != "uninstall" {
+		var err error
+		withAikido, err = enabledAikido(os.Getenv("FASTVULN_SOURCES"))
+		if err != nil {
+			fmt.Fprintf(stderr, "service: %v\n", err)
+			return 2
+		}
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintf(stderr, "service: %v\n", err)
@@ -74,7 +84,7 @@ func service(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	p := serviceParams{
-		Bin: bin, CacheDir: *cacheDir, OCI: *ociRef, Home: home,
+		Bin: bin, CacheDir: *cacheDir, OCI: *ociRef, Home: home, OSVOnly: !withAikido,
 		Interval: systemdSpan(*interval), Jitter: systemdSpan(*interval / 5), IntervalSeconds: int(interval.Seconds()),
 	}
 	sf, err := serviceFor(runtime.GOOS, p)
@@ -198,6 +208,7 @@ After=network-online.target
 Type=oneshot
 {{if .CacheDir}}Environment=FASTVULN_CACHE_DIR={{.CacheDir}}
 {{end}}{{if .OCI}}Environment=FASTVULN_OCI_REPO={{.OCI}}
+{{end}}{{if .OSVOnly}}Environment=FASTVULN_SOURCES=osv
 {{end}}ExecStart={{.Bin}} sync --min-interval 0 --trigger timer
 Nice=10
 `
@@ -224,10 +235,11 @@ const launchdPlist = `<?xml version="1.0" encoding="UTF-8"?>
   <array>
     <string>{{.Bin}}</string><string>sync</string><string>--min-interval</string><string>0</string><string>--trigger</string><string>timer</string>
   </array>
-{{if or .CacheDir .OCI}}  <key>EnvironmentVariables</key>
+{{if or .CacheDir .OCI .OSVOnly}}  <key>EnvironmentVariables</key>
   <dict>
 {{if .CacheDir}}    <key>FASTVULN_CACHE_DIR</key><string>{{.CacheDir}}</string>
 {{end}}{{if .OCI}}    <key>FASTVULN_OCI_REPO</key><string>{{.OCI}}</string>
+{{end}}{{if .OSVOnly}}    <key>FASTVULN_SOURCES</key><string>osv</string>
 {{end}}  </dict>
 {{end}}  <key>StartInterval</key><integer>{{.IntervalSeconds}}</integer>
   <key>RunAtLoad</key><true/>

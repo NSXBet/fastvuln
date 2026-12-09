@@ -168,7 +168,7 @@ func TestAikidoV1ServeAndMetrics(t *testing.T) {
 	if len(linesLogged) != 6 {
 		t.Fatalf("got %d events, want 6", len(linesLogged))
 	}
-	want := events.SourceSync{Name: fastvuln.AikidoName, Outcome: "failed", ErrorCode: events.ErrOther}
+	want := events.SourceSync{Name: fastvuln.AikidoName, Outcome: "failed", ErrorCode: events.ErrBackoff}
 	for _, ev := range linesLogged[4:] {
 		if !ev.SyncAttempt || ev.Outcome != "skipped" || ev.ErrorCode != "" || len(ev.Sources) != 1 || ev.Sources[0] != want {
 			t.Fatalf("optional source failure not isolated from OSV metrics: %+v", ev)
@@ -188,10 +188,10 @@ func TestAikidoV1ServeAndMetrics(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &sum); err != nil {
 		t.Fatal(err)
 	}
-	if len(sum.Sources) != 1 || len(sum.Sources[0].Syncs) != 2 {
+	if len(sum.Sources) != 2 || sum.Sources[0].Name != "osv" || sum.Sources[1].Name != "aikido" || len(sum.Sources[1].Syncs) != 2 {
 		t.Fatalf("expected independent source stats by trigger: %+v", sum.Sources)
 	}
-	cli, timer := sum.Sources[0].Syncs[0], sum.Sources[0].Syncs[1]
+	cli, timer := sum.Sources[1].Syncs[0], sum.Sources[1].Syncs[1]
 	if cli.Trigger != "cli" || cli.Outcomes["installed"] != 1 || cli.Outcomes["failed"] != 2 ||
 		timer.Trigger != "timer" || timer.Outcomes["failed"] != 1 {
 		t.Fatalf("wrong optional source totals: %+v", sum.Sources)

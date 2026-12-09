@@ -22,10 +22,10 @@ Freshness is the publisher's clock on purpose: a machine that synced a minute ag
 ```text
 $ fastvuln status
 database   /home/me/.cache/fastvuln/osv
-osv: fresh (max age 2h0m0s), verified by the publisher …
 origin     osv, shards Go,PyPI,npm
-last sync  3m2s ago (2026-12-08 18:45:54) by timer, unchanged, 41.0 ms
-aikido: fresh, verified 3m2s ago (2026-12-08 18:45:54), dropped 0 rows
+max age    2h0m0s
+osv: fresh, age 8m12s, last sync 3m2s ago …, last error none, …
+aikido: fresh, age 3m2s, last sync 3m2s ago …, last error none, …
 ```
 
 For a script, `fastvuln status --json` prints the same state:
@@ -46,7 +46,12 @@ fresh
 
 `FASTVULN_ALLOW_STALE=1` is the break-glass when the publisher is down and you must install anyway. Install gates warn instead of rejecting stale OSV data. Standalone `check` and `scan` still reject stale OSV data. Findings still count. A missing OSV database or ecosystem still blocks.
 
-A stale, missing or failed Aikido feed warns but does not block on its own. A readable last-good feed still contributes malware findings. A corrupt or mismatched feed contributes none. `status` and `stats` list the optional source separately.
+A stale, missing or failed Aikido feed warns but does not block on its own. A readable last-good feed still contributes malware findings. A corrupt or mismatched feed contributes none. Set `FASTVULN_SOURCES=osv` to disable Aikido.
+
+`status` and `stats` show one row per source, including when Aikido is
+off. Their JSON `sources` entries include `age_seconds` and `last_sync`
+when known. An error appears as `last_error_code`, never as raw error
+text. The last successful local confirmation is still `checked_at`.
 
 ## Sync at install
 
@@ -70,9 +75,13 @@ fastvuln service install   # every 10 minutes; --interval 5m changes it
 
 On Linux this writes a systemd user timer (`fastvuln-sync.timer`), on macOS a launchd agent (`dev.fastvuln.sync`), that runs `fastvuln sync` on the interval and catches up after boot or sleep; on Linux a random delay of up to a fifth of the interval keeps a fleet from hitting the stream at once. `fastvuln service print` shows the files without installing them, and `fastvuln service uninstall` removes them. With it, installs almost never wait for a download: the database is current before they start.
 
+Manual and scheduled syncs refresh both sources by default. To keep
+Aikido off for scheduled syncs, install the service with
+`FASTVULN_SOURCES=osv`.
+
 ## Metrics
 
-fastvuln keeps a log of what it did on this machine, for you to read. Nothing is sent anywhere: the log is a file, and `fastvuln stats` and `fastvuln trace` read it, and `status` shows its last sync.
+fastvuln keeps a log of what it did on this machine, for you to read. Nothing is sent anywhere. `fastvuln stats` and `fastvuln trace` read the log. `status` and `stats` read source health from the selected cache, even when metrics are disabled.
 
 Every sync, check, scan, and package-manager wrapper records one best-effort line after it has an answer. The line shows when it started, its trigger, command and process durations, CPU time, peak memory, outcome, OSV finding counts, exit code, data age, and phases. The exit code reflects the full verdict, including optional feed findings. Early failures record an `error_code` from a fixed set.
 

@@ -144,7 +144,7 @@ func (db *DB) SyncAikido(ctx context.Context, a Aikido, opts SyncOptions) (*Sync
 	if opts.MinInterval > 0 && !opts.Force && !opts.Revalidate && a.matches(st) {
 		now := db.now()
 		if !st.FailedAt.IsZero() && now.Sub(st.FailedAt) < min(opts.MinInterval, 5*time.Minute) {
-			return nil, errors.New(st.LastError)
+			return nil, fmt.Errorf("%w: %s", ErrSyncBackoff, st.LastError)
 		}
 		if st.FailedAt.IsZero() && now.Sub(st.CheckedAt) < opts.MinInterval && verifyAikido(snap) == nil {
 			return &SyncResult{Outcome: SyncSkipped, State: st}, nil
@@ -153,7 +153,7 @@ func (db *DB) SyncAikido(ctx context.Context, a Aikido, opts SyncOptions) (*Sync
 	if errors.Is(stateErr, localdb.ErrMissing) && opts.MinInterval > 0 && !opts.Force && !opts.Revalidate {
 		if attempt, err := db.local.FeedFailure(); err == nil && !attempt.At.IsZero() &&
 			db.now().Sub(attempt.At) < min(opts.MinInterval, 5*time.Minute) {
-			return nil, errors.New(attempt.Message)
+			return nil, fmt.Errorf("%w: %s", ErrSyncBackoff, attempt.Message)
 		}
 	}
 	fail := func(err error) (*SyncResult, error) {

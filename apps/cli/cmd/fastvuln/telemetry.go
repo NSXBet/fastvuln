@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/osvfetch"
@@ -218,6 +219,7 @@ func errorCode(err error) events.ErrorCode {
 	var (
 		dns    *net.DNSError
 		status *oci.StatusError
+		feed   *datasource.HTTPStatusError
 		netErr net.Error
 		opErr  *net.OpError
 		pathEr *fs.PathError
@@ -240,14 +242,9 @@ func errorCode(err error) events.ErrorCode {
 	case errors.As(err, &dns):
 		return events.ErrDNS
 	case errors.As(err, &status):
-		switch status.Code / 100 {
-		case 4:
-			return events.ErrHTTP4xx
-		case 5:
-			return events.ErrHTTP5xx
-		default:
-			return events.ErrOther
-		}
+		return httpErrorCode(status.Code)
+	case errors.As(err, &feed):
+		return httpErrorCode(feed.Code)
 	case errors.Is(err, oci.ErrUnauthorized):
 		return events.ErrHTTP4xx
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
@@ -258,6 +255,17 @@ func errorCode(err error) events.ErrorCode {
 		return events.ErrDisk
 	}
 	return events.ErrOther
+}
+
+func httpErrorCode(code int) events.ErrorCode {
+	switch code / 100 {
+	case 4:
+		return events.ErrHTTP4xx
+	case 5:
+		return events.ErrHTTP5xx
+	default:
+		return events.ErrOther
+	}
 }
 
 // writeTree prints a line's phases, indented by nesting, for people. It
