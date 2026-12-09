@@ -79,3 +79,24 @@ database already separates stream names under the cache root (ADR-0013).
   the SDK path with an ETag and a not-modified response.
 - Each installed database can be checked separately. Combining results
   across databases and adding a production feed are separate decisions.
+
+## Aikido and the check path
+
+The CLI enables the Aikido npm and PyPI feeds by default.
+`FASTVULN_SOURCES=osv` disables them. Both resources share the `aikido`
+database slot and commit together. Each URL keeps its own validator,
+digest and dropped-row count. A 304 only renews a verified, matching
+pair. If one file changes, the other can be refetched unconditionally
+so neither raw body needs to be kept on disk. Only `MALWARE` rows
+enter the index. Wildcards cover all known exact releases for drift
+comparison. Updates may add at most 50 wildcard blocks relative to a
+verified installed snapshot. Without a verified baseline, the pair's
+16 MiB and 100,000-row limits bound the first install, since each
+wildcard block requires a row and there is no prior coverage to compare.
+
+OSV remains mandatory. A verified optional snapshot can contribute
+positives when stale or after refresh failure, but cannot satisfy OSV
+coverage. Aikido matches remain separate from OSV findings for the
+same package and version and use the fixed ID `AIKIDO-MALWARE`. These
+findings fit in the existing v1 JSON fields. The stream rejects local
+feed bundles, and the GitHub Action caches only the OSV slot.

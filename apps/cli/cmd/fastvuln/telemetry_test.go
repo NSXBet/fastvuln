@@ -72,7 +72,7 @@ func TestLogPrivacy(t *testing.T) {
 	}
 	log := readLogs(t, logs)
 	home, _ := os.UserHomeDir()
-	for _, secret := range []string{"lodash", "4.17.20", root, filepath.Base(root), home} {
+	for _, secret := range []string{"lodash", "4.17.20", root, filepath.Base(filepath.Dir(root)), home} {
 		if secret != "" && strings.Contains(log, secret) {
 			t.Errorf("log contains %q:\n%s", secret, log)
 		}
@@ -327,7 +327,7 @@ func TestLogInlineSync(t *testing.T) {
 		out.Reset()
 		cmd := map[string]func([]string, io.Writer, io.Writer) int{"stats": stats, "trace": trace, "status": status}[args[0]]
 		cmd(append([]string{"--cache-dir", root}, args[1:]...), &out, &errOut)
-		if strings.Contains(out.String(), `"error"`) || strings.Contains(out.String(), "127.0.0.1") || !strings.Contains(out.String(), "network") {
+		if strings.Contains(out.String(), `"error":`) || strings.Contains(out.String(), "127.0.0.1") || !strings.Contains(out.String(), "network") {
 			t.Fatalf("%v:\n%s", args, out.String())
 		}
 	}

@@ -202,21 +202,17 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 	if err != nil {
 		return nil, failed(err)
 	}
-	if cur != nil && !opts.ReplaceSource {
-		m, err := fst.ParseManifest(manifest)
-		if err != nil {
-			return nil, failed(err)
-		}
-		source := m.Source
-		if source == "" {
-			source = DefaultName
-		}
-		if err := checkSyncSource(cur, source, false); err != nil {
-			return nil, err
-		}
+	m, err := fst.ParseManifest(manifest)
+	if err != nil {
+		return nil, failed(err)
+	}
+	// An empty source is a legacy OSV bundle. ReplaceSource applies to the
+	// database already on disk, not to the source this stream may install.
+	if m.Source != "" && m.Source != DefaultName {
+		return nil, failed(fmt.Errorf("stream bundle holds source %q, not OSV", m.Source))
 	}
 	if same && !opts.Force {
-		if err := db.refuseOlderCursors(manifest); err != nil {
+		if err := db.refuseOlderCursors(m); err != nil {
 			return nil, failed(err)
 		}
 	}
@@ -242,11 +238,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (*SyncResult, error) {
 // it back unless forced. A bundle that moves one back, or drops a shard,
 // knows less than the installed database. Like the built_at guard it applies
 // only to the origin the database came from, and Force skips it.
-func (db *DB) refuseOlderCursors(manifestJSON []byte) error {
-	m, err := fst.ParseManifest(manifestJSON)
-	if err != nil {
-		return err
-	}
+func (db *DB) refuseOlderCursors(m *fst.Manifest) error {
 	installed, err := db.local.Cursors()
 	if err != nil {
 		// A live database whose manifest cannot be read must stay

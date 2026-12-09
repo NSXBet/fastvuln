@@ -15,11 +15,20 @@ its client, and starts `server.ts` on 127.0.0.1. That one process serves:
 - OSV dumps (`/osv/<ecosystem>/all.zip`) for four packages, the same in
   npm and PyPI: `fv-clean` (no advisory), `fv-low` (low), `fv-vuln` (high)
   and `fv-evil` (malware);
+- synthetic Aikido npm and PyPI lists with independent ETags and 304s,
+  `fv-feed` (feed-only), `fv-evil` (overlap), and ignored telemetry;
 - an OCI registry: `fastvuln-build build-full` builds the bundle from those
   dumps and `fastvuln-build publish` pushes it there, as the GitHub
   workflows do with GHCR;
 - an npm registry and a PyPI simple index with those packages (and the
   packed Bun scanner).
+
+The CLI is built with the `fastvuln_e2e` tag to point the feed at this
+server and refuse non-loopback HTTP before dialing. The harness fails if
+that guard fires, even when the command would only warn about the feed.
+Child package managers fetch package fixtures, not Aikido. Only the CLI
+fetches the feed. The harness also checks feed findings with check, scan
+and the npm and pip wrappers.
 
 Each manager then installs one package in a new project, through its
 fastvuln integration:

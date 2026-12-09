@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,22 @@ import (
 )
 
 const scanFixtures = "../../../../packages/fastvuln/lockfile/testdata/tree"
+
+func TestStandaloneCommandsRejectStaleOSVDespiteHookOverride(t *testing.T) {
+	t.Setenv("FASTVULN_ALLOW_STALE", "1")
+	t.Setenv("FASTVULN_SYNC", "0")
+	root := cacheRoot(t, time.Now().Add(-3*time.Hour))
+	lock := filepath.Join(t.TempDir(), "package-lock.json")
+	if err := os.WriteFile(lock, []byte(`{"lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.21"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := check([]string{"--cache-dir", root, "npm", "lodash", "4.17.21"}, nil, io.Discard, io.Discard); code != fastvuln.ExitNoAnswer {
+		t.Errorf("stale check exit %d", code)
+	}
+	if code := scan([]string{"--cache-dir", root, lock}, io.Discard, io.Discard); code != fastvuln.ExitNoAnswer {
+		t.Errorf("stale scan exit %d", code)
+	}
+}
 
 func TestScanCommand(t *testing.T) {
 	root := cacheRoot(t, time.Now().Add(-time.Hour))

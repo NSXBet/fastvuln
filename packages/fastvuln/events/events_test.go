@@ -363,6 +363,10 @@ func TestMarshalMatchesEncodingJSON(t *testing.T) {
 		Kind: odd, At: time.Date(2026, 12, 9, 3, 45, 11, 331548135, time.UTC), Trigger: odd, DurationUs: 228,
 		TraceID: "t", SpanID: "s", ParentSpanID: "p", ProcessUs: 1, CPUUserUs: 2, CPUSysUs: 3, MaxRSSKB: 4,
 		FastvulnVersion: "v", OS: "o", Arch: "a", SyncAttempt: true, Outcome: "x", ErrorCode: events.ErrDisk, Bytes: 5, Files: 12, Reused: 13,
+		Sources: []events.SourceSync{
+			{Name: "aikido", Outcome: "installed", Bytes: 22, Files: 2, Reused: 1},
+			{Name: odd, Outcome: "failed", ErrorCode: events.ErrNetwork},
+		},
 		Queries: 6, Vulnerable: 7, Malware: 8, Unknown: 9, Exit: &exit, Database: "fresh", AgeSeconds: &age, SyncUs: 10,
 		Severities: events.Counts{"low": 1, "critical": 2, "high": 0}, Skipped: 11,
 		Spans: r.Spans(), DroppedSpans: 2, Truncated: true,

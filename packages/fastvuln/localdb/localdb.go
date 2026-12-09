@@ -66,13 +66,14 @@ type State struct {
 	BuiltAt        time.Time `json:"built_at"`
 	// Feed fields describe the last accepted body and scope its validator
 	// without persisting the resource URL, which can include credentials.
-	Validator         string         `json:"validator,omitempty"`
-	ResourceURLSha256 string         `json:"resource_url_sha256,omitempty"`
-	BodySha256        string         `json:"body_sha256,omitempty"`
-	FeedBuildRevision string         `json:"feed_build_revision,omitempty"`
-	FetchedAt         time.Time      `json:"fetched_at,omitzero"`
-	RecordCount       int            `json:"record_count,omitempty"`
-	ShardRecordCounts map[string]int `json:"shard_record_counts,omitempty"`
+	Validator         string                       `json:"validator,omitempty"`
+	ResourceURLSha256 string                       `json:"resource_url_sha256,omitempty"`
+	BodySha256        string                       `json:"body_sha256,omitempty"`
+	FeedBuildRevision string                       `json:"feed_build_revision,omitempty"`
+	FetchedAt         time.Time                    `json:"fetched_at,omitzero"`
+	RecordCount       int                          `json:"record_count,omitempty"`
+	ShardRecordCounts map[string]int               `json:"shard_record_counts,omitempty"`
+	FeedResources     map[string]FeedResourceState `json:"feed_resources,omitempty"`
 	// VerifiedAt is when the origin last confirmed the data current:
 	// the publisher for a stream, or the last successful local feed sync.
 	VerifiedAt time.Time `json:"verified_at"`
@@ -82,6 +83,49 @@ type State struct {
 	// use them to back off; a successful sync clears them.
 	FailedAt  time.Time `json:"failed_at,omitzero"`
 	LastError string    `json:"last_error,omitempty"`
+}
+
+// FeedResourceState belongs to one URL in a committed multi-resource feed.
+type FeedResourceState struct {
+	Validator   string `json:"validator,omitempty"`
+	BodySHA256  string `json:"body_sha256"`
+	DroppedRows int    `json:"dropped_rows"`
+}
+
+// FeedFailure is a failed attempt made before a feed had an installed pair.
+type FeedFailure struct {
+	At      time.Time `json:"at"`
+	Message string    `json:"message"`
+}
+
+// FeedFailure reads the failure recorded before the first successful install.
+func (d *DB) FeedFailure() (FeedFailure, error) {
+	var attempt FeedFailure
+	b, err := os.ReadFile(filepath.Join(d.Dir, "feed-failure.json"))
+	if err != nil {
+		return attempt, err
+	}
+	err = json.Unmarshal(b, &attempt)
+	return attempt, err
+}
+
+// WriteFeedFailure records a failed attempt without creating a usable database.
+// A caller must hold the database sync lock.
+func (d *DB) WriteFeedFailure(f FeedFailure) error {
+	b, err := json.Marshal(f)
+	if err != nil {
+		return err
+	}
+	return replaceFile(filepath.Join(d.Dir, "feed-failure.json"), b)
+}
+
+// ClearFeedFailure removes the first-install marker after a successful install.
+func (d *DB) ClearFeedFailure() error {
+	err := os.Remove(filepath.Join(d.Dir, "feed-failure.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
 }
 
 // Freshness is the state of a local database against a maximum age.
@@ -381,14 +425,10 @@ func (d *DB) Verify() error {
 	if err != nil {
 		return err
 	}
-	sha, err := manifestHash(snapshot.dir)
-	if err != nil {
+	if err := snapshot.Verify(); err != nil {
 		return err
 	}
 	st := snapshot.State
-	if sha != st.BundleSha256 {
-		return errors.New("localdb: manifest sha256 does not match state")
-	}
 	limit := d.now().Add(clockSkew)
 	for _, field := range []struct {
 		name string
@@ -401,7 +441,19 @@ func (d *DB) Verify() error {
 			return fmt.Errorf("localdb: %s is in the future", field.name)
 		}
 	}
-	return fst.VerifyDir(snapshot.dir)
+	return nil
+}
+
+// Verify checks the files against the same manifest and state the reader pinned.
+func (s *Snapshot) Verify() error {
+	sha, err := manifestHash(s.dir)
+	if err != nil {
+		return err
+	}
+	if sha != s.State.BundleSha256 {
+		return errors.New("localdb: manifest sha256 does not match state")
+	}
+	return fst.VerifyDir(s.dir)
 }
 
 func manifestHash(dir string) (string, error) {

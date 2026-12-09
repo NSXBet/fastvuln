@@ -3,20 +3,25 @@ package fastvuln_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fixture"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
+	"github.com/klauspost/compress/zstd"
 )
 
 // memStream is a bundle stream in memory that counts what a consumer asks.
@@ -97,6 +102,62 @@ func (*countedBlob) Close() error { return nil }
 func (m *memStream) String() string { return "mem://stream" }
 
 var s0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+func TestSyncRejectsNonOSVManifest(t *testing.T) {
+	ctx := t.Context()
+	mem := &memStream{}
+	clock := func() time.Time { return s0 }
+	store := &stream.Store{Backend: mem, Now: clock}
+	bundle := fixture.MalwareBundle("stream-fixture", s0)
+	if _, err := store.Publish(ctx, bundle, stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := fst.SplitBundle(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Source = fastvuln.AikidoName
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	blob := encoder.EncodeAll(manifest, nil)
+	digest := fmt.Sprintf("%x", sha256.Sum256(blob))
+	mem.blobs[digest] = blob
+	p, version, err := store.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Sha256 = fmt.Sprintf("%x", sha256.Sum256(manifest))
+	p.Size += int64(len(manifest)) - p.Files[0].Size
+	p.Files[0] = stream.File{Path: fst.ManifestPath, Sha256: p.Sha256, Size: int64(len(manifest)),
+		Blob: &stream.Blob{Sha256: digest, Size: int64(len(blob)), Encoding: stream.EncodingZstd}}
+	if err := store.PutPointer(ctx, p, version); err != nil {
+		t.Fatal(err)
+	}
+	for _, replace := range []bool{false, true} {
+		db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir(), Now: clock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mem.downloads = nil
+		_, err = db.Sync(ctx, fastvuln.SyncOptions{Store: store, ReplaceSource: replace})
+		if err == nil || !strings.Contains(err.Error(), "not OSV") {
+			t.Errorf("replace=%v: expected non-OSV rejection, got %v", replace, err)
+		}
+		if len(mem.downloads) != 1 || mem.downloads[0] != digest {
+			t.Errorf("replace=%v: downloaded shards before checking source", replace)
+		}
+		if _, err := db.State(); !errors.Is(err, localdb.ErrMissing) {
+			t.Errorf("replace=%v: installed a non-OSV database: %v", replace, err)
+		}
+	}
+}
 
 func TestSync(t *testing.T) {
 	ctx := context.Background()

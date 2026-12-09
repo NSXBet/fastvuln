@@ -96,15 +96,16 @@ func scan(args []string, stdout, stderr io.Writer) (code int) {
 		policyRoot = exact[0]
 		additionalPolicyRoots = exact[1:]
 	}
-	rep, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{
+	rep, err := db.Check(ctx, found.Queries(), db.options(fastvuln.CheckOptions{
 		MaxAge: *maxAge, Strict: *strict, SchemaVersion: *schemaVersion, PolicyRoot: policyRoot,
 		AdditionalPolicyRoots: additionalPolicyRoots, PolicyFile: policy.File, NoProjectPolicy: policy.NoProject,
-	})
+	}))
 	if err != nil {
 		fmt.Fprintf(stderr, "scan: %v\n", err)
 		return l.fail(err)
 	}
 	rep.Sync = synced
+	warnSources(stderr, rep)
 
 	rep.Skipped = found.Skipped
 	l.answered(rep, syncErr)

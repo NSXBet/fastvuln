@@ -11,6 +11,7 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { childEnvironment } from "./child-env";
 import { PACKAGES, startServer, VERSION } from "./server";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -19,16 +20,20 @@ const BIN = join(WORK, "bin");
 const exe = process.platform === "win32" ? ".exe" : "";
 const keep = process.env.E2E_KEEP === "1";
 const show = process.env.E2E_SHOW === "1";
+const childBase = childEnvironment(process.env);
 
-type Run = { code: number; out: string; ms: number };
+type Run = { code: number; out: string; stdout: string; ms: number };
 
 // run is async: the fixture server lives in this process and must keep
 // answering while a child runs.
 async function run(cmd: string[], opts: { cwd?: string; env?: Record<string, string | undefined>; timeoutMs?: number } = {}): Promise<Run> {
   const start = performance.now();
-  const p = Bun.spawn(cmd, { cwd: opts.cwd ?? WORK, env: opts.env ?? process.env, stdout: "pipe", stderr: "pipe", timeout: opts.timeoutMs ?? 180_000 });
+  const p = Bun.spawn(cmd, { cwd: opts.cwd ?? WORK, env: opts.env ?? childBase, stdout: "pipe", stderr: "pipe", timeout: opts.timeoutMs ?? 180_000 });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  return { code, out: out + err, ms: performance.now() - start };
+  if ((out + err).includes("test network guard blocked a non-loopback request")) {
+    throw new Error(`network guard fired in ${cmd[0]}:\n${out}${err}`);
+  }
+  return { code, out: out + err, stdout: out, ms: performance.now() - start };
 }
 
 async function must(what: string, pending: Promise<Run>): Promise<Run> {
@@ -47,7 +52,7 @@ function which(tool: string): string | null {
 // --- setup: binaries, packed scanner, server, database ---
 
 mkdirSync(BIN, { recursive: true });
-await must("build fastvuln", run(["go", "build", "-o", join(BIN, "fastvuln" + exe), "./cmd/fastvuln"], { cwd: join(ROOT, "apps/cli") }));
+await must("build fastvuln", run(["go", "build", "-tags", "fastvuln_e2e", "-o", join(BIN, "fastvuln" + exe), "./cmd/fastvuln"], { cwd: join(ROOT, "apps/cli") }));
 await must("build fastvuln-build", run(["go", "build", "-o", join(BIN, "fastvuln-build" + exe), "./cmd/fastvuln-build"], { cwd: join(ROOT, "packages/fastvuln") }));
 
 const packs = join(WORK, "packs");
@@ -71,7 +76,7 @@ mkdirSync(HOME);
 mkdirSync(join(WORK, "tmp"));
 
 const env: Record<string, string | undefined> = {
-  ...process.env,
+  ...childBase,
   PATH: `${BIN}${process.platform === "win32" ? ";" : ":"}${process.env.PATH}`,
   HOME,
   USERPROFILE: HOME,
@@ -81,6 +86,10 @@ const env: Record<string, string | undefined> = {
   XDG_DATA_HOME: join(HOME, ".local/share"),
   FASTVULN_BIN: join(BIN, "fastvuln" + exe),
   FASTVULN_OCI_REPO: STREAM,
+  FASTVULN_SOURCES: undefined,
+  FASTVULN_TEST_AIKIDO_URL: `${server.url}/aikido`,
+  FASTVULN_OCI_USERNAME: undefined,
+  FASTVULN_OCI_PASSWORD: undefined,
   FASTVULN_SYNC: undefined,
   FASTVULN_MAX_AGE: undefined,
   FASTVULN_ALLOW_STALE: undefined,
@@ -114,6 +123,33 @@ await must("publish it to the local registry", run(["fastvuln-build", "publish",
 const FRESH = join(WORK, "fresh-cache");
 await must("sync a fresh database", run(["fastvuln", "sync", "--oci", STREAM], { env: { ...env, FASTVULN_CACHE_DIR: FRESH } }));
 const publishedAt = Date.now();
+
+const directEnv = { ...env, FASTVULN_CACHE_DIR: FRESH };
+const pairSync = () => run(["fastvuln", "sync", "--min-interval", "0", "--json"], { env: directEnv });
+const confirmed = await must("confirm both unchanged feed files", pairSync());
+if (server.feed304s() !== 2 || JSON.parse(confirmed.stdout).sources?.[0]?.outcome !== "unchanged") {
+  throw new Error(`expected two conditional feed requests: ${confirmed.out}`);
+}
+server.feedDown(true);
+const degraded = await must("sync OSV despite optional feed failure", pairSync());
+server.feedDown(false);
+if (!JSON.parse(degraded.stdout).sources?.[0]?.error?.includes("npm resource")) throw new Error(degraded.out);
+
+const checkArgs = ["fastvuln", "check", "--json", "npm", PACKAGES.feed, VERSION];
+const checked = await run(checkArgs, { env: directEnv });
+if (checked.code !== 1 || JSON.parse(checked.stdout).results[0].findings[0].ids[0] !== "AIKIDO-MALWARE"
+    || !checked.out.includes("aikido last sync failed")) throw new Error(checked.out);
+const overlap = await run(["fastvuln", "check", "--json", "npm", PACKAGES.evil, VERSION], { env: directEnv });
+if (overlap.code !== 1 || JSON.parse(overlap.stdout).results[0].findings.length !== 2) throw new Error(overlap.out);
+await must("dropped row does not block", run(["fastvuln", "check", "npm", PACKAGES.clean, VERSION], { env: directEnv }));
+await must("opt-out ignores the installed feed", run(checkArgs, { env: { ...directEnv, FASTVULN_SOURCES: "osv" } }));
+const lockfile = join(WORK, "package-lock.json");
+writeFileSync(lockfile, JSON.stringify({ lockfileVersion: 3, packages: { "": {}, [`node_modules/${PACKAGES.feed}`]: { version: VERSION } } }));
+const scanned = await run(["fastvuln", "scan", "--json", "--lockfile", lockfile], { env: directEnv });
+if (scanned.code !== 1 || JSON.parse(scanned.stdout).summary.malware !== 1) throw new Error(scanned.out);
+await must("clear the fixture failure", pairSync());
+console.log("ok   check/scan and Aikido pair (ETag, optional failure, overlap, filtering, opt-out)");
+
 
 // --- managers ---
 
@@ -217,12 +253,15 @@ type Case = {
   want: "installed" | "refused";
   // why: a refusal must give the case's reason, not any failure.
   why?: RegExp;
+  managers?: string[];
 };
 
 const cases: Case[] = [
   { name: "fresh: clean package", db: "fresh", stream: "up", pkg: "clean", want: "installed" },
   { name: "fresh: low vulnerability warns", db: "fresh", stream: "up", pkg: "low", want: "installed" },
   { name: "fresh: high vulnerability", db: "fresh", stream: "up", pkg: "vuln", want: "refused", why: /GHSA-e2e-vuln/ },
+  { name: "fresh: feed-only malware", managers: ["npm", "pip"], db: "fresh", stream: "up", pkg: "feed", want: "refused", why: /AIKIDO-MALWARE/ },
+  { name: "fresh: feed disabled", managers: ["npm", "pip"], db: "fresh", stream: "up", pkg: "feed", want: "installed", env: { FASTVULN_SOURCES: "osv" } },
   { name: "fresh: malware", db: "fresh", stream: "up", pkg: "evil", want: "refused", why: /MAL-2026-e2e/ },
   { name: "fresh: FASTVULN_FATAL_SEVERITY=none lets a high one in", db: "fresh", stream: "up", pkg: "vuln", env: { FASTVULN_FATAL_SEVERITY: "none" }, want: "installed" },
   { name: "fresh, sync failing: clean package", db: "fresh", stream: "down", pkg: "clean", want: "installed" },
@@ -249,6 +288,7 @@ for (const m of managers) {
   }
   await m.setup?.();
   for (const c of cases) {
+    if (c.managers && !c.managers.includes(m.name)) continue;
     const dir = join(WORK, "cases", `${m.name}-${cases.indexOf(c)}`);
     mkdirSync(dir, { recursive: true });
     m.project(dir);
@@ -269,7 +309,7 @@ for (const m of managers) {
     const r = await run(m.install(pkg), { cwd: dir, env: caseEnv });
     const installed = m.installed(dir, pkg);
     const got = r.code === 0 && installed ? "installed" : r.code !== 0 && !installed ? "refused" : `exit ${r.code}, ${installed ? "" : "not "}installed`;
-    const ok = got === c.want && (!c.why || c.why.test(r.out));
+    const ok = got === c.want && (!c.why || c.why.test(r.out)) && !r.out.includes("osv.dev/vulnerability/AIKIDO-MALWARE");
     if (!ok) failed = true;
     results.push({ manager: m.name, case: c.name, ok, detail: ok ? got : `want ${c.want}, got ${got}\n${indent(r.out)}`, ms: r.ms, out: r.out });
   }

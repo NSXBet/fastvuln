@@ -84,6 +84,8 @@ type Event struct {
 	Bytes  int64 `json:"bytes,omitempty"`
 	Files  int   `json:"files,omitempty"`
 	Reused int   `json:"reused,omitempty"`
+	// Sources are optional syncs done by the same command, not separate lines.
+	Sources []SourceSync `json:"sources,omitempty"`
 
 	// Check (and scan). SyncUs is the part of DurationUs spent on the sync in
 	// front of it (check --sync), with that sync's outcome in Outcome.
@@ -104,6 +106,16 @@ type Event struct {
 	Spans        []Span `json:"spans,omitempty"`
 	DroppedSpans int    `json:"dropped_spans,omitempty"`
 	Truncated    bool   `json:"truncated,omitempty"`
+}
+
+// SourceSync is the privacy-limited result of syncing an optional source.
+type SourceSync struct {
+	Name      string    `json:"name"`
+	Outcome   string    `json:"outcome"`
+	Bytes     int64     `json:"bytes,omitempty"`
+	Files     int       `json:"files,omitempty"`
+	Reused    int       `json:"reused,omitempty"`
+	ErrorCode ErrorCode `json:"error_code,omitempty"`
 }
 
 // Counts are findings by severity: "malware", "critical", "high", ….

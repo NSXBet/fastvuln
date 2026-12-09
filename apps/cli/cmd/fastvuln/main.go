@@ -1,5 +1,5 @@
 // Command fastvuln checks package versions and lockfiles against a local,
-// offline copy of the OSV vulnerability and malware database.
+// offline OSV database and enabled local malware feeds.
 //
 //	fastvuln sync                        keep the local database current
 //	fastvuln check <eco> <pkg> <version> check one version (or --stdin for a batch)

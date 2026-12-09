@@ -71,6 +71,6 @@ This keeps machine policy. Use a runner without machine policy if no exceptions 
 ## What it does not check
 
 - Git, tarball, `file:` and `link:` dependencies resolve to specifiers the database cannot look up.
-- The scanner only queries versions in `MAJOR.MINOR.PATCH` form, with an optional pre-release or build suffix. Other specifiers warn by default and stop the install in strict mode.
+- The scanner only queries versions in `MAJOR.MINOR.PATCH` form, with an optional pre-release or build suffix. Other specifiers warn by default and stop the install in strict mode. All-version Aikido findings do not cover skipped dependencies.
 - Unknown verdicts can mean fastvuln cannot parse a version or evaluate an advisory range. Enable `FASTVULN_STRICT=1` to stop these installs. The [CI gate](ci.md) uses `--strict` by default.
 - A vulnerability whose advisory has no CVSS v3 score and no severity label ranks as `unknown`, below every threshold, so it warns.

@@ -57,12 +57,24 @@ func syncCommand(args []string, stdout, stderr io.Writer) (code int) {
 	ctx := events.WithRecorder(context.Background(), l.rec)
 
 	if *verify {
+		if state, err := db.State(); err == nil && state.Source != "" && state.Source != fastvuln.DefaultName {
+			fmt.Fprintln(stderr, "verify: primary database does not hold OSV")
+			l.ev.ErrorCode = events.ErrOther
+			return 1
+		}
 		if err := db.Verify(); err != nil {
 			fmt.Fprintf(stderr, "verify: %v\n", err)
 			l.ev.ErrorCode = errorCode(err)
 			return 1
 		}
 		fmt.Fprintf(stderr, "%s: every file matches its manifest\n", db.Dir())
+		if db.feed != nil {
+			if err := db.feed.VerifyAikido(*db.aikido); err != nil {
+				sourceNotice(stderr, fmt.Sprintf("aikido: %v\n", err))
+			} else {
+				sourceNotice(stderr, "aikido: every file matches its manifest\n")
+			}
+		}
 		return 0
 	}
 
@@ -81,6 +93,16 @@ func syncCommand(args []string, stdout, stderr io.Writer) (code int) {
 		res, err = db.Sync(ctx, opts)
 	}
 	l.ev = syncEvent(*trigger, l.t0, res, err)
+	feedCtx, cancel := context.WithTimeout(ctx, DefaultSyncTimeout)
+	defer cancel()
+	var feeds []feedSync
+	if feed := db.syncFeed(feedCtx, fastvuln.SyncOptions{MinInterval: *minInterval, Force: *force, Revalidate: *revalidate, ReplaceSource: *replaceSource}, stderr); feed != nil {
+		l.ev.Sources = []events.SourceSync{feed.SourceSync}
+		feeds = []feedSync{*feed}
+		if feed.Outcome == string(fastvuln.SyncSkipped) {
+			sourceNotice(stderr, "aikido: up to date (checked recently)\n")
+		}
+	}
 	if err != nil {
 		if st, stErr := db.State(); stErr == nil {
 			_, age := st.Freshness(time.Now(), 0)
@@ -97,7 +119,8 @@ func syncCommand(args []string, stdout, stderr io.Writer) (code int) {
 			Outcome fastvuln.SyncOutcome `json:"outcome"`
 			*localdb.State
 			Downloaded *syncDownload `json:"downloaded,omitempty"`
-		}{res.Outcome, res.State, downloadOf(res)}, "", "  ")
+			Sources    []feedSync    `json:"sources,omitempty"`
+		}{res.Outcome, res.State, downloadOf(res), feeds}, "", "  ")
 		fmt.Fprintln(stdout, string(b))
 	}
 	return 0
@@ -138,8 +161,8 @@ func describeSync(res *fastvuln.SyncResult, now time.Time) string {
 		st.Source, what, short, st.Origin, strings.Join(st.Shards, ","), age.Round(time.Minute))
 }
 
-// knownSources are the values --from takes. The flag is a list so that a
-// second source can join OSV without a new flag.
+// knownSources are the values --from takes. It selects how to build the
+// primary database, independently of the enabled optional feeds.
 var knownSources = []string{"osv"}
 
 // syncSources parses --from: the sources to build the database from, none

@@ -22,11 +22,10 @@ Freshness is the publisher's clock on purpose: a machine that synced a minute ag
 ```text
 $ fastvuln status
 database   /home/me/.cache/fastvuln/osv
-status     fresh (max age 2h0m0s)
+osv: fresh (max age 2h0m0s), verified by the publisher …
 origin     osv, shards Go,PyPI,npm
-data       verified by the publisher 7m12s ago (2026-12-08 18:41:44)
-local      last reached the stream 3m2s ago (2026-12-08 18:45:54)
 last sync  3m2s ago (2026-12-08 18:45:54) by timer, unchanged, 41.0 ms
+aikido: fresh, verified 3m2s ago (2026-12-08 18:45:54), dropped 0 rows
 ```
 
 For a script, `fastvuln status --json` prints the same state:
@@ -43,9 +42,11 @@ fresh
 
 ## The max age is 2 hours
 
-`check`, `scan`, the install hooks and the Bun scanner treat a database whose `verified_at` is older than 2 hours as stale: no finding exits `2`, and an install is refused. With the publisher stamping every 10 minutes, 2 hours leaves room for a slow scheduler and a missed run, and no more. `--max-age` (or `FASTVULN_MAX_AGE` for the hooks) changes it.
+`check`, `scan`, the install hooks and the Bun scanner treat the OSV database whose `verified_at` is older than 2 hours as stale: no finding exits `2`, and an install is refused. With the publisher stamping every 10 minutes, 2 hours leaves room for a slow scheduler and a missed run, and no more. `--max-age` (or `FASTVULN_MAX_AGE` for the hooks) changes it.
 
-`FASTVULN_ALLOW_STALE=1` is the break-glass when the publisher is down and you must install anyway: the hooks warn instead of refusing, and still refuse malware and fatal vulnerabilities found in the old data.
+`FASTVULN_ALLOW_STALE=1` is the break-glass when the publisher is down and you must install anyway. Install gates warn instead of rejecting stale OSV data. Standalone `check` and `scan` still reject stale OSV data. Findings still count. A missing OSV database or ecosystem still blocks.
+
+A stale, missing or failed Aikido feed warns but does not block on its own. A readable last-good feed still contributes malware findings. A corrupt or mismatched feed contributes none. `status` and `stats` list the optional source separately.
 
 ## Sync at install
 
@@ -73,9 +74,11 @@ On Linux this writes a systemd user timer (`fastvuln-sync.timer`), on macOS a la
 
 fastvuln keeps a log of what it did on this machine, for you to read. Nothing is sent anywhere: the log is a file, and `fastvuln stats` and `fastvuln trace` read it, and `status` shows its last sync.
 
-Every sync, check, scan, and package-manager wrapper records one best-effort line after it has an answer. The line shows when it started, its trigger, command and process durations, CPU time, peak memory, outcome, finding counts, exit code, data age, and phases. Early failures record an `error_code` from a fixed set.
+Every sync, check, scan, and package-manager wrapper records one best-effort line after it has an answer. The line shows when it started, its trigger, command and process durations, CPU time, peak memory, outcome, OSV finding counts, exit code, data age, and phases. The exit code reflects the full verdict, including optional feed findings. Early failures record an `error_code` from a fixed set.
 
-The log never records package names, versions, paths, advisory IDs, or error messages. Recognized triggers are `cli`, `ci`, `timer`, `install:bun`, `install:npm`, `install:pip`, `install:pnpm`, `install:poetry`, and `install:uv`. Unknown values become `other`. A Unix wrapper records its decision before handing off to the package manager. Its line does not report the package manager's exit code.
+The log never records package names, versions, paths, URLs, advisory IDs, or error messages. Recognized triggers are `cli`, `ci`, `timer`, `install:bun`, `install:npm`, `install:pip`, `install:pnpm`, `install:poetry`, and `install:uv`. Unknown values become `other`. A Unix wrapper records its decision before handing off to the package manager. Its line does not report the package manager's exit code.
+
+An Aikido sync adds a source entry to the same line. It contains only the source name, outcome, counts, and a fixed error code on failure. An optional feed failure does not change the OSV sync outcome.
 
 ### Where it is
 

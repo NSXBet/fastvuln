@@ -20,6 +20,7 @@ import (
 // test binary runs main with those arguments, so a test can run a real
 // process through every exit (os.Exit, exec, an early failure).
 func TestMain(m *testing.M) {
+	networkBlocked := guardTestNetwork()
 	if os.Getenv("FASTVULN_TEST_PANIC") == "1" {
 		check([]string{"npm", "lodash", "4.17.21"}, nil, panicWriter{}, os.Stderr)
 		os.Exit(99)
@@ -41,6 +42,9 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv("FASTVULN_LOG_DIR", dir)
 	code := m.Run()
+	if networkBlocked.Load() {
+		code = 1
+	}
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -91,6 +95,7 @@ func TestMetricsPanicExit(t *testing.T) {
 }
 
 func TestMetricsTimingsWithBrokenStderr(t *testing.T) {
+	t.Setenv("FASTVULN_SOURCES", defaultSources)
 	logs := logEnv(t)
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	raw, _ := json.Marshal([]string{"check", "--cache-dir", root, "npm", "lodash", "4.17.21"})

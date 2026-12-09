@@ -80,6 +80,27 @@ describe("scan", () => {
     expect(await scan([], { runner, warn: (m) => warnings.push(m) })).toEqual([]);
     expect(warnings).toEqual([notice]);
   });
+
+  test("a v1 feed finding blocks even with no vulnerability threshold and has no OSV URL", async () => {
+    const answer = report({
+      results: [{
+        ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable",
+        findings: [{ ids: ["AIKIDO-MALWARE"], kind: "malware", severity: "unknown" }],
+      }],
+      summary: { queries: 1, vulnerable: 1, malware: 1, unknown: 0 },
+    });
+    const warnings: string[] = [];
+    const runner: Runner = async () => ({
+      code: 1,
+      stdout: JSON.stringify(answer),
+      stderr: "fastvuln: aikido database is stale (verified 3h0m0s ago)\n",
+    });
+    expect(await scan([pkg("fixture", "1.0.0")], { runner, fatalSeverity: "none", warn: (m) => warnings.push(m) })).toEqual([
+      { level: "fatal", package: "fixture", url: null, description: "Malicious package in fixture@1.0.0: AIKIDO-MALWARE" },
+    ]);
+    expect(warnings).toEqual(["fastvuln: aikido database is stale (verified 3h0m0s ago)"]);
+  });
+
   test("malware is fatal, vulnerabilities below the threshold warn", async () => {
     const { runner, calls } = fake(report());
     const got = await scan(packages, { runner, fatalSeverity: "critical" });
@@ -128,9 +149,10 @@ describe("scan", () => {
     expect(warnings).toEqual(["fastvuln: Vulnerability (low) in lodash@4.17.20: GHSA-low https://osv.dev/vulnerability/GHSA-low"]);
   });
 
-  test("only registry versions are queried, each once", async () => {
+  test("queries registry versions once and warns about unqueried specifiers", async () => {
     const { runner, calls } = fake(report({ results: [], summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
     const warnings: string[] = [];
+    const tarball = pkg("e", "https://fixture-token@example.invalid/e.tgz");
     await scan(
       [
         pkg("a", "1.0.0"),
@@ -139,6 +161,9 @@ describe("scan", () => {
         pkg("c", "file:packages/c", ""),
         pkg("c", "file:packages/c", ""),
         pkg("d", "2.0.0-beta.1"),
+        tarball,
+        tarball,
+        pkg("f", "1.2"),
       ],
       { runner, maxAge: "24h", sync: false, warn: (m) => warnings.push(m) },
     );
@@ -150,6 +175,8 @@ describe("scan", () => {
     expect(warnings).toEqual([
       "fastvuln: unknown verdict for npm b (non-registry dependency)",
       "fastvuln: unknown verdict for npm c (non-registry dependency)",
+      "fastvuln: unknown verdict for npm e (non-registry dependency)",
+      "fastvuln: unknown verdict for npm f (non-registry dependency)",
     ]);
   });
 

@@ -49,7 +49,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--min-interval` | sync | `1h` | skip the request when the last sync was more recent; `0` always asks |
 | `--force` | sync | off | download every file again, even if unchanged |
 | `--verify` | sync | off | rehash every local file against the manifest, then exit |
-| `--from` | sync | none | build the database on this machine from these sources instead of downloading a bundle; a comma-separated list, and `osv` (the public OSV dumps) is the only source today |
+| `--from` | sync | none | `osv` builds the mandatory database locally from the public OSV dumps instead of downloading an OSV bundle |
 | `--ecosystems` | sync | `npm,PyPI,Go` | with `--from`: the ecosystems to build |
 | `--since` | stats | `24h` | the window to summarise |
 | `--events` | stats | off | print the log's lines (JSON lines), without error messages |
@@ -63,13 +63,14 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | Variable | Used by | Meaning |
 |---|---|---|
 | `FASTVULN_CACHE_DIR` | everything | local database root |
+| `FASTVULN_SOURCES` | sync, checks, hooks | default `osv,aikido`. Set `osv` to disable Aikido. |
 | `FASTVULN_OCI_REPO` | sync, `--sync`, hooks | the OCI stream to read |
 | `FASTVULN_OCI_USERNAME`, `FASTVULN_OCI_PASSWORD` | sync | credentials for a private registry |
 | `FASTVULN_SYNC` | check, scan: `1` turns `--sync` on; hooks: `0` turns it off | sync in front of a check |
 | `FASTVULN_SYNC_TIMEOUT` | hooks | `--sync-timeout` (20s) |
 | `FASTVULN_MAX_AGE` | hooks | `--max-age` for their checks (2h) |
 | `FASTVULN_FATAL_SEVERITY` | hooks | `critical`, `high` (default), `medium`, `low` or `none`: vulnerabilities at or above it refuse the install |
-| `FASTVULN_ALLOW_STALE` | hooks | `1`: a stale database warns instead of refusing the install |
+| `FASTVULN_ALLOW_STALE` | install gates | `1` permits stale OSV data during installs only. It does not bypass missing OSV data or findings. |
 | `FASTVULN_HOOK` | hooks | `0` skips the check for one command |
 | `FASTVULN_BIN` | Bun scanner, pnpm and Poetry hooks | the `fastvuln` binary to run (the client takes `new Client({ bin })`) |
 | `FASTVULN_TIMEOUT_MS` | Bun scanner | stop a check after this many milliseconds (30000) |
@@ -145,6 +146,8 @@ Supported ecosystems: npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagis
 
 `scan` adds `skipped`: what it found but could not check, such as `{ "source": "py/requirements.txt", "entry": "flask>=2.0", "reason": "not_pinned" }` or an `unreadable` lockfile with its error in `detail`.
 
-Both report versions apply [exceptions](install-hooks.md#exceptions) to the verdict and active findings. Suppression notices go to stderr with both versions, outside the JSON contract. Opt into [schema v2](https://github.com/NSXBet/fastvuln/blob/main/docs/schema/check-output.v2.json) with `--schema-version 2` to get `suppressed` (query, finding and exception), `summary.suppressed` (number of suppressed advisories), and `expired_policy` (expired exceptions). Empty lists and a zero suppressed count are omitted.
+The `database` and `sync` fields describe OSV. Aikido positives use the existing finding fields, with ID `AIKIDO-MALWARE`. Feed health warnings go to stderr.
+
+Both report versions apply [exceptions](install-hooks.md#exceptions) to the verdict and active findings. An Aikido malware exception must name the ecosystem, package, and exact version. Suppression notices go to stderr with both versions, outside the JSON contract. Opt into [schema v2](https://github.com/NSXBet/fastvuln/blob/main/docs/schema/check-output.v2.json) with `--schema-version 2` to get `suppressed` (query, finding and exception), `summary.suppressed` (number of suppressed advisories), and `expired_policy` (expired exceptions). Empty lists and a zero suppressed count are omitted.
 
 `fastvuln-client` and the install hooks use v1. A report from a newer schema version is refused by the client rather than misread.

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -25,6 +27,8 @@ const PolicySchemaVersion = 2
 // DefaultMaxAge is how long a database stays fresh after the publisher last
 // confirmed it current, when CheckOptions.MaxAge is zero.
 const DefaultMaxAge = 2 * time.Hour
+
+const requireHealthyFeeds = false
 
 // Exit codes of the CLI's check and scan, and of Report.ExitCode.
 const (
@@ -111,6 +115,12 @@ type CheckOptions struct {
 	// SchemaVersion selects the JSON report version. Zero uses SchemaVersion.
 	// Policy applies regardless of report version.
 	SchemaVersion int
+	// RequireOSV rejects a feed in the primary slot.
+	RequireOSV bool
+	// AllowStale relaxes the OSV age gate, but never the coverage gate.
+	AllowStale bool
+	// Aikido checks the configured local feed alongside the OSV slot.
+	Aikido *Aikido
 }
 
 // Report is the answer to a Check.
@@ -129,7 +139,12 @@ type Report struct {
 	Skipped []Skip `json:"skipped,omitempty"`
 	// Sync says what a sync run just before the check did. Check leaves it
 	// nil; a caller that refreshed first (fastvuln check --sync) fills it in.
-	Sync *SyncReport `json:"sync,omitempty"`
+	Sync     *SyncReport `json:"sync,omitempty"`
+	Warnings []string    `json:"-"`
+	// PrimaryError is why OSV could not open when the checker also uses a feed.
+	PrimaryError error `json:"-"`
+	allowStale   bool
+
 	// Suppressed and ExpiredPolicy are available to Go callers in every
 	// version, but only serialized to JSON in schema v2.
 	Suppressed    []SuppressedFinding `json:"suppressed,omitempty"`
@@ -171,19 +186,21 @@ type Database struct {
 	// CheckedAt is the local clock: when a sync on this machine last reached
 	// the origin. Freshness is VerifiedAt, the publisher's.
 	CheckedAt     *time.Time `json:"checked_at,omitempty"`
-	FailedAt      *time.Time `json:"failed_at,omitempty"` // set while the last sync failed
-	LastError     string     `json:"last_error,omitempty"`
+	FailedAt      *time.Time `json:"failed_at,omitempty"`  // set while the last sync failed
+	LastError     string     `json:"last_error,omitempty"` // last sync or primary open error
 	MaxAgeSeconds int64      `json:"max_age_seconds"`
 }
 
 // Result answers one Query.
 type Result struct {
-	Ecosystem string    `json:"ecosystem"`
-	Name      string    `json:"name"`
-	Version   string    `json:"version"`
-	Verdict   Verdict   `json:"verdict"`
-	Reason    Reason    `json:"reason,omitempty"` // why unknown
-	Findings  []Finding `json:"findings,omitempty"`
+	Ecosystem      string    `json:"ecosystem"`
+	Name           string    `json:"name"`
+	Version        string    `json:"version"`
+	Verdict        Verdict   `json:"verdict"`
+	Reason         Reason    `json:"reason,omitempty"` // why unknown, or missing OSV coverage despite a feed finding
+	Findings       []Finding `json:"findings,omitempty"`
+	OSVUnavailable bool      `json:"-"`
+	osvVerdict     Verdict   // set when an optional finding overlays the primary verdict
 }
 
 // Finding is one issue covering a queried version: the advisories that name
@@ -193,6 +210,19 @@ type Finding struct {
 	Kind     vulndb.Kind     `json:"kind"`
 	Severity vulndb.Severity `json:"severity"`
 	Aliases  []string        `json:"aliases,omitempty"`
+	Source   string          `json:"-"`
+}
+
+// URL returns the public page for a finding, when its source provides one.
+func (f Finding) URL() string {
+	switch {
+	case f.Source == AikidoName:
+		return AikidoPage
+	case f.Source != "" || len(f.IDs) == 0 || f.IDs[0] == AikidoFindingID:
+		return ""
+	default:
+		return "https://osv.dev/vulnerability/" + url.PathEscape(f.IDs[0])
+	}
 }
 
 // Summary counts a Report's results.
@@ -202,6 +232,38 @@ type Summary struct {
 	Malware    int `json:"malware"` // vulnerable results with a malware finding
 	Unknown    int `json:"unknown"`
 	Suppressed int `json:"suppressed,omitempty"` // individual advisories, not query results
+}
+
+// OSVSummary reports the primary counts for metrics on a live report.
+// JSON reports omit the source metadata used to separate these counts.
+func (r *Report) OSVSummary() Summary {
+	s := r.Summary
+	s.Suppressed = 0 // policy audit data does not enter metrics
+	for _, res := range r.Results {
+		if res.osvVerdict == "" {
+			continue
+		}
+		if res.osvVerdict != VerdictVulnerable {
+			s.Vulnerable--
+		}
+		if res.osvVerdict == VerdictUnknown {
+			s.Unknown++
+		}
+		hasFeedMalware, hasOSVMalware := false, false
+		for _, f := range res.Findings {
+			if f.Kind == vulndb.KindMalware {
+				if f.Source == AikidoName {
+					hasFeedMalware = true
+				} else {
+					hasOSVMalware = true
+				}
+			}
+		}
+		if hasFeedMalware && !hasOSVMalware {
+			s.Malware--
+		}
+	}
+	return s
 }
 
 // ExitCode is the CLI exit code for the report. A finding wins over
@@ -216,7 +278,7 @@ func (r *Report) ExitCode() int {
 	switch {
 	case r.Summary.Vulnerable > 0:
 		return ExitFindings
-	case r.Database.Status != localdb.Fresh:
+	case r.Database.Status != localdb.Fresh && !(r.allowStale && r.Database.Status == localdb.Stale):
 		return ExitNoAnswer
 	case slices.ContainsFunc(r.Results, func(res Result) bool { return res.Reason == ReasonNoDatabase }):
 		return ExitNoAnswer
@@ -254,7 +316,10 @@ func (db *DB) Check(ctx context.Context, queries []Query, opts CheckOptions) (*R
 	rec.End(sp)
 	sp = rec.Start(events.SpanCheckLookup)
 	rep := c.Check(queries)
-	rec.Set(sp, events.Int(events.AttrQueries, rep.Summary.Queries), events.Int(events.AttrVulnerable, rep.Summary.Vulnerable), events.Int(events.AttrUnknown, rep.Summary.Unknown))
+	if rec != nil {
+		s := rep.OSVSummary()
+		rec.Set(sp, events.Int(events.AttrQueries, s.Queries), events.Int(events.AttrVulnerable, s.Vulnerable), events.Int(events.AttrUnknown, s.Unknown))
+	}
 	rec.End(sp)
 	if v, ok := events.ValueOf(string(rep.Database.Status)); ok {
 		rec.Set(whole, events.Enum(events.AttrStatus, v))
@@ -281,6 +346,12 @@ type Checker struct {
 	policy        []PolicyException
 	policyDay     atomic.Int64
 	schemaVersion int
+	primaryErr    error
+	aikido        *vulndb.Engine
+	aikidoState   *localdb.State
+	aikidoError   error
+	withAikido    bool
+	allowStale    bool
 }
 
 // NewChecker opens the installed database for checks, every ecosystem it
@@ -310,20 +381,40 @@ func (db *DB) newChecker(opts CheckOptions, want func(shard string) bool) (*Chec
 	}
 	c := &Checker{
 		db: db, strict: opts.Strict, maxAge: maxAge, loaded: map[string]bool{},
-		policy: policy, schemaVersion: version,
+		policy: policy, schemaVersion: version, allowStale: opts.AllowStale,
 	}
 	c.policyDay.Store(utcDay(now))
+	if err := c.openPrimary(opts.RequireOSV || opts.Aikido != nil, want); err != nil {
+		if opts.Aikido == nil {
+			return nil, err
+		}
+		c.primaryErr = err
+	}
+	if opts.Aikido != nil {
+		c.withAikido = true
+		c.aikidoError = c.openAikido(*opts.Aikido, want)
+		if warning := c.aikidoWarning(c.db.now()); requireHealthyFeeds && warning != "" {
+			_ = c.Close()
+			return nil, errors.New(warning)
+		}
+	}
+	return c, nil
+}
+
+func (c *Checker) openPrimary(requireOSV bool, want func(string) bool) error {
 	// State and files from one directory: a Sync between reading the state
 	// and opening the files must not pair one bundle's freshness with
 	// another's data.
-	snap, err := db.local.Snapshot()
+	snap, err := c.db.local.Snapshot()
 	switch {
 	case errors.Is(err, localdb.ErrMissing):
-		return c, nil
+		return nil
 	case err != nil:
-		return nil, err
+		return err
 	}
-	c.st = snap.State
+	if requireOSV && snap.State.Source != "" && snap.State.Source != DefaultName {
+		return fmt.Errorf("primary database holds source %q, not OSV", snap.State.Source)
+	}
 	var ecosystems []string
 	for _, s := range snap.State.Shards {
 		if want(s) {
@@ -331,24 +422,75 @@ func (db *DB) newChecker(opts CheckOptions, want func(shard string) bool) (*Chec
 		}
 	}
 	if len(ecosystems) == 0 {
-		return c, nil
+		c.st = snap.State
+		return nil
 	}
 	sort.Strings(ecosystems)
-	if c.engine, err = snap.Engine(ecosystems, db.logger); err != nil {
-		return nil, err
+	if c.engine, err = snap.Engine(ecosystems, c.db.logger); err != nil {
+		return err
 	}
+	c.st = snap.State
 	for _, s := range ecosystems {
 		c.loaded[s] = true
 	}
-	return c, nil
+	return nil
+}
+
+func (c *Checker) openAikido(a Aikido, want func(string) bool) error {
+	db, err := localdb.Open(filepath.Dir(c.db.Dir()), AikidoName)
+	if err != nil {
+		return err
+	}
+	snap, err := db.Snapshot()
+	if err != nil {
+		return aikidoSnapshotError(db, err)
+	}
+	if !a.matches(snap.State) {
+		return errors.New("resource or decoder revision mismatch")
+	}
+	if err := verifyAikido(snap); err != nil {
+		return err
+	}
+	var shards []string
+	for _, shard := range snap.State.Shards {
+		if want(shard) {
+			shards = append(shards, shard)
+		}
+	}
+	if len(shards) != 0 {
+		c.aikido, err = snap.Engine(shards, c.db.logger)
+		if err != nil {
+			return err
+		}
+	}
+	c.aikidoState = snap.State
+	return nil
+}
+
+func (c *Checker) aikidoWarning(now time.Time) string {
+	switch {
+	case errors.Is(c.aikidoError, localdb.ErrMissing):
+		return "aikido database is missing"
+	case c.aikidoError != nil:
+		return "aikido database is unusable: " + c.aikidoError.Error()
+	case !c.aikidoState.FailedAt.IsZero():
+		return "aikido last sync failed; using the last verified pair"
+	}
+	if status, age := c.aikidoState.Freshness(now, c.maxAge); status == localdb.Stale {
+		return fmt.Sprintf("aikido database is stale (verified %s ago)", age.Round(time.Minute))
+	}
+	return ""
 }
 
 // Close unmaps the database.
 func (c *Checker) Close() error {
-	if c.engine == nil {
-		return nil
+	var errs []error
+	for _, engine := range []*vulndb.Engine{c.engine, c.aikido} {
+		if engine != nil {
+			errs = append(errs, engine.Close())
+		}
 	}
-	return c.engine.Close()
+	return errors.Join(errs...)
 }
 
 // Check answers queries using freshness and exception expiry at the call.
@@ -359,6 +501,16 @@ func (c *Checker) Check(queries []Query) *Report {
 		Database:      Database{Status: localdb.Missing, MaxAgeSeconds: int64(c.maxAge / time.Second)},
 		Results:       make([]Result, 0, len(queries)),
 		Strict:        c.strict,
+		allowStale:    c.allowStale,
+	}
+	if c.primaryErr != nil {
+		rep.PrimaryError = c.primaryErr
+		rep.Database.LastError = c.primaryErr.Error()
+	}
+	if c.withAikido {
+		if warning := c.aikidoWarning(now); warning != "" {
+			rep.Warnings = append(rep.Warnings, warning)
+		}
 	}
 	if st := c.st; st != nil {
 		status, age := st.Freshness(now, c.maxAge)
@@ -396,7 +548,7 @@ func (c *Checker) Check(queries []Query) *Report {
 			r.Verdict = Verdict(v.String())
 			switch v {
 			case vulndb.VerdictVulnerable:
-				matches = c.applyPolicy(rep, today, q, matches)
+				matches = c.applyPolicy(rep, today, q, matches, "")
 				if len(matches) == 0 {
 					r.Verdict = VerdictNotVulnerable
 					if uncertain {
@@ -410,6 +562,29 @@ func (c *Checker) Check(queries []Query) *Report {
 					r.Reason = ReasonUnevaluableRange
 				} else {
 					r.Reason = ReasonUnparseableVersion
+				}
+			}
+		}
+		r.OSVUnavailable = r.Reason == ReasonNoDatabase
+		if c.aikido != nil {
+			_, matches := c.aikido.Lookup(q.Ecosystem, q.Name, q.Version)
+			matches = c.applyPolicy(rep, today, q, matches, AikidoName)
+			if len(matches) != 0 {
+				r.osvVerdict = r.Verdict
+				for _, f := range GroupFindings(matches) {
+					f.Source = AikidoName
+					r.Findings = append(r.Findings, f)
+				}
+				sort.SliceStable(r.Findings, func(i, j int) bool {
+					a, b := r.Findings[i], r.Findings[j]
+					if a.Kind != b.Kind {
+						return a.Kind > b.Kind
+					}
+					return a.Severity > b.Severity
+				})
+				r.Verdict = VerdictVulnerable
+				if !r.OSVUnavailable {
+					r.Reason = ""
 				}
 			}
 		}
@@ -432,7 +607,7 @@ func (c *Checker) policyDate(now time.Time) string {
 	return time.Unix(max(day, seen), 0).UTC().Format(time.DateOnly)
 }
 
-func (c *Checker) applyPolicy(rep *Report, today string, q Query, matches []vulndb.Match) []vulndb.Match {
+func (c *Checker) applyPolicy(rep *Report, today string, q Query, matches []vulndb.Match, source string) []vulndb.Match {
 	if len(c.policy) == 0 {
 		return matches
 	}
@@ -450,7 +625,7 @@ func (c *Checker) applyPolicy(rep *Report, today string, q Query, matches []vuln
 		rep.Suppressed = append(rep.Suppressed, SuppressedFinding{
 			Query: q,
 			Finding: Finding{
-				IDs: []string{m.ID}, Kind: m.Kind, Severity: m.Severity, Aliases: slices.Clone(m.Aliases),
+				IDs: []string{m.ID}, Kind: m.Kind, Severity: m.Severity, Aliases: slices.Clone(m.Aliases), Source: source,
 			},
 			Exception: c.policy[i],
 		})

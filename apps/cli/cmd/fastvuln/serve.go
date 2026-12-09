@@ -21,7 +21,7 @@ import (
 // A malformed line gets {"error": "..."} and the session goes on. At end of
 // input it records one check event for the whole session and exits 0: the
 // caller decides from the reports.
-func serve(l *cmdLog, db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, stdin io.Reader, stdout, stderr io.Writer) int {
+func serve(l *cmdLog, db *localSources, opts fastvuln.CheckOptions, rf refreshFlags, stdin io.Reader, stdout, stderr io.Writer) int {
 	start := time.Now()
 	synced, syncErr := rf.sync(events.WithRecorder(context.Background(), l.rec), l, db, opts.MaxAge, stderr)
 	c, err := db.NewChecker(opts)
@@ -40,6 +40,7 @@ func serve(l *cmdLog, db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFla
 	if auditOnStderr {
 		writeExpiredPolicy(stderr, session.ExpiredPolicy)
 	}
+	warnSources(stderr, session)
 	expired := len(session.ExpiredPolicy)
 	_ = enc.Encode(session)
 	_ = out.Flush()

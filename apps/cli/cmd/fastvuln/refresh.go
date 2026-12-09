@@ -10,6 +10,7 @@ import (
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream/oci"
 )
@@ -36,9 +37,9 @@ func addRefreshFlags(fs *flag.FlagSet) refreshFlags {
 	}
 }
 
-// sync is run under ctx: it records a refresh span into the context's
-// recorder, and returns the error too, for the line's error code.
-func (f refreshFlags) sync(ctx context.Context, l *cmdLog, db *fastvuln.DB, maxAge time.Duration, stderr io.Writer) (*fastvuln.SyncReport, error) {
+// sync refreshes when due, under a shared deadline, and records a refresh span.
+// Only an OSV failure is returned: the check answers from the installed data.
+func (f refreshFlags) sync(ctx context.Context, l *cmdLog, db *localSources, maxAge time.Duration, stderr io.Writer) (*fastvuln.SyncReport, error) {
 	if !*f.on {
 		return nil, nil
 	}
@@ -61,6 +62,18 @@ func (f refreshFlags) sync(ctx context.Context, l *cmdLog, db *fastvuln.DB, maxA
 		if err != nil {
 			l.ev.ErrorCode = errorCode(err)
 		}
+	}
+	interval := *f.pollAfter
+	if interval <= 0 {
+		interval = fastvuln.DefaultPollAfter
+	}
+	if st, stateErr := db.feedState(); stateErr == nil {
+		if freshness, _ := st.Freshness(time.Now(), maxAge); freshness != localdb.Fresh {
+			interval = min(interval, time.Minute)
+		}
+	}
+	if feed := db.syncFeed(ctx, fastvuln.SyncOptions{MinInterval: interval}, stderr); feed != nil {
+		l.ev.Sources = []events.SourceSync{feed.SourceSync}
 	}
 	rep := &fastvuln.SyncReport{DurationMs: time.Since(start).Milliseconds()}
 	if err != nil {

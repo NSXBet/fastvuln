@@ -40,6 +40,24 @@ func appendEvent(b []byte, ev *Event, at []byte) []byte {
 	b = appendInt(b, "bytes", ev.Bytes, true)
 	b = appendInt(b, "files", int64(ev.Files), true)
 	b = appendInt(b, "reused", int64(ev.Reused), true)
+	if len(ev.Sources) > 0 {
+		b = append(b, `,"sources":[`...)
+		for i, src := range ev.Sources {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			b = append(b, '{')
+			b = append(b, `"name":`...)
+			b = appendQuoted(b, src.Name)
+			b = appendStr(b, "outcome", src.Outcome, false)
+			b = appendInt(b, "bytes", src.Bytes, true)
+			b = appendInt(b, "files", int64(src.Files), true)
+			b = appendInt(b, "reused", int64(src.Reused), true)
+			b = appendStr(b, "error_code", string(src.ErrorCode), true)
+			b = append(b, '}')
+		}
+		b = append(b, ']')
+	}
 	b = appendInt(b, "queries", int64(ev.Queries), true)
 	b = appendInt(b, "vulnerable", int64(ev.Vulnerable), true)
 	b = appendInt(b, "malware", int64(ev.Malware), true)

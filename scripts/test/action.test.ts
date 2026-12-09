@@ -31,7 +31,7 @@ case "$1" in
     else
       [ -z "\${FAKE_SYNC_FAIL:-}" ] || exit 1
       mkdir -p "$FASTVULN_CACHE_DIR"
-      printf '{"outcome":"%s"}\\n' "\${FAKE_SYNC_OUTCOME:-installed}"
+      printf '{"outcome":"%s","source":"%s"}\\n' "\${FAKE_SYNC_OUTCOME:-installed}" "\${FAKE_SYNC_SOURCE-osv}"
     fi ;;
   scan)
     printf '%s\n' "\${FASTVULN_POLICY-unset}" > "$FAKE_LOG.exception-env"
@@ -311,6 +311,15 @@ describe("prepare-db.sh", () => {
     expect(existsSync(join(db, "unmatched"))).toBe(false);
   });
 
+  test("a cold-cache sync cannot cache a non-OSV database", () => {
+    const db = join(work, "db-non-osv");
+    const r = run("prepare-db.sh", { CACHE_DIR: db, FAKE_SYNC_SOURCE: "aikido" }, bin);
+    expect(r.code).toBe(2);
+    expect(outputs(r).synced).toBe("false");
+    expect(r.files.env).toBe("");
+    expect(existsSync(db)).toBe(false);
+  });
+
   test("a restored cache containing a symlink is discarded", () => {
     const db = join(work, "db-symlink");
     mkdirSync(db, { recursive: true });
@@ -573,6 +582,20 @@ describe("gate.sh", () => {
     expect(s).not.toContain("benign case");
   });
 
+  test("a v1 feed-only finding blocks with no OSV link", () => {
+    const report = {
+      schema_version: 1, database: { status: "fresh" },
+      results: [{ ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable",
+        findings: [{ ids: ["AIKIDO-MALWARE"], kind: "malware", severity: "unknown" }] }],
+      summary: { queries: 1, vulnerable: 1, malware: 1, unknown: 0 },
+    };
+    const r = run("gate.sh", { FAKE_REPORT: reportFile("feed.json", report), FAKE_EXIT: "1" }, bin);
+    expect(r.code).toBe(1);
+    expect(outputs(r).malware).toBe("1");
+    expect(r.files.summary).toContain("AIKIDO-MALWARE");
+    expect(r.files.summary).not.toContain("osv.dev");
+  });
+
   test("no malware in the report: no malware advice", () => {
     const vuln = { ...FINDINGS, results: [FINDINGS.results[1]], summary: { queries: 1, vulnerable: 1, malware: 0, unknown: 0 } };
     const r = run("gate.sh", { FAKE_REPORT: reportFile("v.json", vuln), FAKE_EXIT: "1" }, bin);
@@ -739,8 +762,11 @@ describe("action.yml", () => {
     expect(text).toContain("if: inputs.scan == 'true' || inputs.shims == 'true'");
     expect(text).toContain("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}");
     expect(text).toContain("if: steps.resolve.outputs.cache-scope != ''");
-    expect(text).toMatch(/key: fastvuln-db-v2-.*steps\.resolve\.outputs\.cache-scope/);
+    expect(text).toMatch(/key: fastvuln-db-v3-.*steps\.resolve\.outputs\.cache-scope/);
     expect(text).toContain("RESTORED: ${{ steps.cache.outputs.cache-hit }}");
+    expect([...text.matchAll(/^        path: (.*fastvuln-db.*)$/gm)].map((m) => m[1])).toEqual(
+      Array(2).fill("${{ runner.temp }}/fastvuln-db/osv"),
+    );
   });
 
   test("Windows gets a native preflight before any POSIX script", () => {
@@ -782,7 +808,7 @@ describe.skipIf(!hasGo)("with the real CLI", () => {
   beforeAll(() => {
     const out = join(work, "real-cli");
     mkdirSync(out, { recursive: true });
-    sh("go", ["build", "-o", join(out, "fastvuln"), "./cmd/fastvuln"], join(root, "apps", "cli"));
+    sh("go", ["build", "-tags", "fastvuln_e2e", "-o", join(out, "fastvuln"), "./cmd/fastvuln"], join(root, "apps", "cli"));
     releases = release("rel-real", readFileSync(join(out, "fastvuln")));
   }, 120_000);
 
@@ -792,7 +818,7 @@ describe.skipIf(!hasGo)("with the real CLI", () => {
     binDir = install.files.path!.trim();
     const env = { FASTVULN_CACHE_DIR: join(work, "real-db"), FASTVULN_OCI_REPO: "127.0.0.1:1/none", FASTVULN_NO_EVENTS: "1" };
 
-    const sync = run("prepare-db.sh", { CACHE_DIR: env.FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO: env.FASTVULN_OCI_REPO }, binDir);
+    const sync = run("prepare-db.sh", { CACHE_DIR: env.FASTVULN_CACHE_DIR, FASTVULN_OCI_REPO: env.FASTVULN_OCI_REPO, FASTVULN_SOURCES: "osv" }, binDir);
     expect(sync.code, sync.stderr).toBe(2);
     expect(outputs(sync).synced).toBe("false");
 

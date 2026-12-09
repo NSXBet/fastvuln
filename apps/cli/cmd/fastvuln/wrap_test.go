@@ -249,6 +249,36 @@ func TestJudge(t *testing.T) {
 	}
 }
 
+func TestJudgeReportsFeedFindingWithMissingOSV(t *testing.T) {
+	t.Setenv("FASTVULN_FATAL_SEVERITY", "none")
+	for _, tc := range []struct {
+		status localdb.Freshness
+		want   string
+	}{
+		{localdb.Fresh, "no PyPI data"},
+		{localdb.Missing, "no local database"},
+	} {
+		t.Run(string(tc.status), func(t *testing.T) {
+			rep := &fastvuln.Report{
+				Database: fastvuln.Database{Status: tc.status},
+				Results: []fastvuln.Result{{
+					Ecosystem: "PyPI", Name: "fixture", Version: "1.0",
+					Verdict: fastvuln.VerdictVulnerable, Reason: fastvuln.ReasonNoDatabase, OSVUnavailable: true,
+					Findings: []fastvuln.Finding{{
+						IDs: []string{fastvuln.AikidoFindingID}, Kind: vulndb.KindMalware, Source: fastvuln.AikidoName,
+					}},
+				}},
+			}
+			var warn bytes.Buffer
+			msg := judge(rep, "PyPI", &warn)
+			if !strings.Contains(msg, tc.want) || !strings.Contains(msg, fastvuln.AikidoFindingID) ||
+				strings.Index(msg, fastvuln.AikidoFindingID) > strings.Index(msg, tc.want) {
+				t.Fatalf("want feed finding followed by missing OSV refusal, got %q", msg)
+			}
+		})
+	}
+}
+
 func TestSubcommand(t *testing.T) {
 	sub, rest := subcommand([]string{"--registry", "https://r", "-g", "install", "x"}, npmValueFlags)
 	if sub != "install" || !slices.Equal(rest, []string{"x"}) {

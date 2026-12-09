@@ -143,7 +143,9 @@ async function check(queries, log) {
     if (r.reason === "no_database") throw new FastvulnError("fastvuln: the local database has no npm data; sync from a stream that publishes npm");
     for (const f of r.findings || []) {
       const fatal = f.kind === "malware" || (fatalSeverity !== "none" && RANK[f.severity] >= (RANK[fatalSeverity] ?? 3));
-      const what = `${f.kind === "malware" ? "malicious package" : `${f.severity} vulnerability`} in ${r.name}@${r.version}: ${f.ids[0]} https://osv.dev/vulnerability/${encodeURIComponent(f.ids[0])}`;
+      const id = f.ids[0];
+      const link = id === "AIKIDO-MALWARE" ? "" : ` https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
+      const what = `${f.kind === "malware" ? "malicious package" : `${f.severity} vulnerability`} in ${r.name}@${r.version}: ${id}${link}`;
       if (fatal) blocked.push(what);
       else warnOnce(log, `fastvuln: ${what}`);
     }

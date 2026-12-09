@@ -10,12 +10,13 @@
 import { createHash } from "node:crypto";
 import { tgz, zip } from "./archive";
 
-// The packages under test, the same four in npm and PyPI.
+// The packages under test, the same in npm and PyPI.
 export const PACKAGES = {
   clean: "fv-clean", // no advisory
   low: "fv-low", // a low vulnerability: warns, installs
   vuln: "fv-vuln", // a high vulnerability: refused
-  evil: "fv-evil", // malware: refused
+  evil: "fv-evil", // OSV and Aikido malware: refused
+  feed: "fv-feed", // Aikido-only malware: refused
 } as const;
 export const VERSION = "1.0.0";
 
@@ -68,7 +69,7 @@ function wheel(name: string): { file: string; data: Uint8Array } {
   return { file: `${mod}-${VERSION}-py3-none-any.whl`, data: zip(Object.entries(files).map(([name, data]) => ({ name, data }))) };
 }
 
-export type Server = { url: string; stop: () => void };
+export type Server = { url: string; stop: () => void; feedDown: (down: boolean) => void; feed304s: () => number };
 
 // startServer serves the fixtures; extraNpm adds packed tarballs (the Bun
 // scanner and its client), keyed by package name.
@@ -88,6 +89,8 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   const manifests = new Map<string, Uint8Array>();
   const tags = new Map<string, string>();
   let uploads = 0;
+  let feedDown = false;
+  let feed304s = 0;
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -103,6 +106,20 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       };
       let m: ReturnType<typeof match>;
       if ((m = match(/^\/osv\/(npm|PyPI)\/all\.zip$/))) return new Response(osv[m[1] as "npm" | "PyPI"]);
+      if ((m = match(/^\/aikido\/(malware_predictions|malware_pypi)\.json$/))) {
+        if (feedDown) return new Response(null, { status: 503 });
+        const etag = `"${m[1]}-fixture"`;
+        const headers = { ETag: etag };
+        if (req.headers.get("If-None-Match") === etag) {
+          feed304s++;
+          return new Response(null, { status: 304, headers });
+        }
+        return Response.json([
+          { package_name: PACKAGES.evil, version: VERSION, reason: "MALWARE" },
+          { package_name: PACKAGES.feed, version: m[1] === "malware_pypi" ? "*" : VERSION, reason: "MALWARE" },
+          { package_name: PACKAGES.clean, version: "*", reason: "TELEMETRY" },
+        ], { headers });
+      }
       if (path === "/v2/" || path === "/v2") return new Response("{}");
       if ((m = match(/^\/v2\/(.+?)\/(manifests|blobs\/uploads|blobs)\/?(.*)$/))) {
         const [, repo, kind, ref] = m;
@@ -175,7 +192,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
       return new Response("not found", { status: 404 });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}`, stop: () => server.stop(true) };
+  return { url: `http://127.0.0.1:${server.port}`, feedDown: (down) => { feedDown = down; }, feed304s: () => feed304s, stop: () => server.stop(true) };
 }
 
 function html(links: string[]): Response {

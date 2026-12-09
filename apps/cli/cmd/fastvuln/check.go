@@ -26,12 +26,12 @@ func addDBFlags(fs *flag.FlagSet) dbFlags {
 	}
 }
 
-func (f dbFlags) open() (*fastvuln.DB, error) {
-	return fastvuln.Open(fastvuln.Options{CacheDir: *f.cacheDir, Name: *f.name})
+func (f dbFlags) open() (*localSources, error) {
+	return openSources(*f.cacheDir, *f.name)
 }
 
 // locate is open, recorded as the db.locate span.
-func (f dbFlags) locate(rec *events.Recorder) (*fastvuln.DB, error) {
+func (f dbFlags) locate(rec *events.Recorder) (*localSources, error) {
 	sp := rec.Start(events.SpanDBLocate)
 	defer rec.End(sp)
 	return f.open()
@@ -86,7 +86,7 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 			fmt.Fprintf(stderr, "check: %v\n", err)
 			return l.fail(err)
 		}
-		return serve(l, db, opts, rf, stdin, stdout, stderr)
+		return serve(l, db, db.options(opts), rf, stdin, stdout, stderr)
 	}
 
 	var queries []fastvuln.Query
@@ -120,7 +120,7 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 	}
 	ctx := events.WithRecorder(context.Background(), rec)
 	synced, syncErr := rf.sync(ctx, l, db, *maxAge, stderr)
-	rep, err := db.Check(ctx, queries, opts)
+	rep, err := db.Check(ctx, queries, db.options(opts))
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
 		return l.fail(err)
@@ -139,6 +139,7 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) 
 	if rep.SchemaVersion == fastvuln.SchemaVersion {
 		writeExpiredPolicy(stderr, rep.ExpiredPolicy)
 	}
+	warnSources(stderr, rep)
 	if rep.Database.Status != localdb.Fresh {
 		fmt.Fprintln(stderr, databaseWarning(rep.Database))
 	}
@@ -167,6 +168,9 @@ func writeJSON(w io.Writer, v any) {
 
 func databaseWarning(d fastvuln.Database) string {
 	if d.Status == localdb.Missing {
+		if d.LastError != "" {
+			return fmt.Sprintf("fastvuln: cannot use the OSV database: %s; run `fastvuln sync`", d.LastError)
+		}
 		return "fastvuln: no local database; run `fastvuln sync`"
 	}
 	age := "unknown"
@@ -187,6 +191,9 @@ func writeCheckText(w io.Writer, results []fastvuln.Result) {
 			line := fmt.Sprintf("  %s %s %s", f.Kind, f.Severity, strings.Join(f.IDs, ", "))
 			if len(f.Aliases) > 0 {
 				line += " (aka " + strings.Join(f.Aliases, ", ") + ")"
+			}
+			if link := f.URL(); link != "" {
+				line += " " + link
 			}
 			fmt.Fprintln(w, line)
 		}

@@ -161,6 +161,14 @@ describe(label, () => {
 suite("the built site", "/", join(root, "dist"), () => {});
 suite("the built site under /fastvuln/", sub, join(root, "dist-fastvuln"), () => build(sub, "dist-fastvuln"));
 
+test("publishing docs match the workflow's default ecosystems", () => {
+  const workflow = readFileSync(join(repoRoot, ".github/workflows/build.yml"), "utf8");
+  const defaults = workflow.match(/^\s+ECOSYSTEMS:.*vars\.FASTVULN_ECOSYSTEMS \|\| '([^']+)'/m)?.[1];
+  expect(defaults).toBeDefined();
+  const publish = readFileSync(join(root, "content/publish.md"), "utf8");
+  expect(publish).toContain(`The default is \`${defaults}\`.`);
+});
+
 describe("the base setting", () => {
   test("is read from DOCS_BASE with a slash at each end", () => {
     expect(siteBase(undefined)).toBe("/");

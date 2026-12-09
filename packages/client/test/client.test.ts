@@ -171,6 +171,14 @@ test("requireDatabase", () => {
   expect(() => requireDatabase(stale, { failOnStale: true })).toThrow("verified 72h ago");
 });
 
+test("an optional finding leaves the OSV coverage requirement intact", () => {
+  const r = parseReport(structuredClone(golden));
+  const missing = r.results.find((result) => result.reason === "no_database")!;
+  missing.verdict = "vulnerable";
+  missing.findings = [{ ids: ["AIKIDO-MALWARE"], kind: "malware", severity: "unknown" }];
+  expect(() => requireDatabase(r)).toThrow(/no PyPI data/);
+});
+
 describe("spawnRunner", () => {
   test("passes args and stdin, returns exit code and output", async () => {
     const dir = mkdtempSync(join(tmpdir(), "fastvuln-client-"));

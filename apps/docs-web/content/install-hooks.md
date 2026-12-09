@@ -31,7 +31,7 @@ Every hook checks the packages about to be installed before they are installed i
 | Vulnerability at or above `FASTVULN_FATAL_SEVERITY` (default `high`) | install refused |
 | Vulnerability below it (`low` or `medium` by default), or one whose advisory has no severity | printed as a warning; the install goes on |
 | No database, or one without the ecosystem | install refused: run `fastvuln sync` |
-| Database older than its max age (2 hours), after the sync in front of the check | install refused; `FASTVULN_ALLOW_STALE=1` turns it into a warning |
+| OSV database older than its max age (2 hours), after the sync in front of the check | install refused; `FASTVULN_ALLOW_STALE=1` turns it into a warning |
 | `fastvuln` missing, failing or too slow | install refused: the hooks fail closed |
 
 You choose where the line is. The default refuses `high` and `critical` because most dependency trees carry a low or medium advisory somewhere, and a hook that refuses every install gets removed. To refuse more, set the threshold where your shell and CI start:
@@ -99,6 +99,8 @@ An age gate delays a security fix by the same age: when fastvuln refuses a
 vulnerable version and the fixed one is younger than the gate, exclude that
 package from the gate (each manager has an exclude list) rather than turning
 either off.
+
+Aikido can add malware findings, but does not replace the required OSV database. Missing, stale or failed feed data warns.
 
 ## pnpm
 

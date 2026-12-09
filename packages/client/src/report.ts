@@ -50,7 +50,7 @@ export interface Finding {
 
 export interface Result extends Query {
   verdict: Verdict;
-  /** Why the verdict is unknown. */
+  /** Why the verdict is unknown, or missing OSV coverage despite an optional finding. */
   reason?: Reason;
   findings?: Finding[];
 }

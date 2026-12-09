@@ -8,21 +8,27 @@ icon: cog
 
 # How it works
 
-fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package version, from a database that lives on your disk. Everything expensive happens once, upstream, in the publisher.
+fastvuln answers `vulnerable / not vulnerable / unknown` for an exact package version, from databases that live on your disk. The publisher builds the mandatory OSV database upstream. Your machine builds the optional Aikido database locally.
 
 ## The data path
 
 <Diagram name="data-path" title="The data path, from OSV to a check" />
 
-1. **OSV.** The publisher downloads the [OSV](https://osv.dev) dumps for the ecosystems it is configured for, then follows OSV's change feed every 10 minutes. OSV is the only source: it already aggregates the GitHub Advisory Database, PyPA, the Go vulnerability database and the OpenSSF malicious packages list (the `MAL-*` records), among others.
+1. **OSV.** The publisher downloads the [OSV](https://osv.dev) dumps for the ecosystems it is configured for, then follows OSV's change feed every 10 minutes. OSV aggregates the GitHub Advisory Database, PyPA, the Go vulnerability database and the OpenSSF malicious packages list (the `MAL-*` records), among others.
 2. **Build.** Each ecosystem becomes a shard: package names in a finite state transducer, the affected version ranges packed next to it, advisory metadata (ids, aliases, severity, malware or vulnerability) in a table. Withdrawn advisories are skipped.
 3. **Publish.** Each file of the bundle is written to the stream (an OCI registry tag or an S3 prefix) compressed, as an immutable, content-addressed object. A file that did not change since the last publish is not uploaded again. Then a small pointer names every file with its SHA-256 and size, and the per-shard cursors.
 4. **Sync.** `fastvuln sync` reads the pointer with a conditional request. When it changed, only the files the local database does not already hold are downloaded: after one of the publisher's 10-minute updates that is a few kilobytes. Every file, downloaded or kept, is checked against the manifest, and the database is built in a new directory that replaces the old one in a single rename. A check never sees a half-written database.
-5. **Check.** `check` and `scan` map the shards into memory and look each version up: no network, no lock, microseconds per query.
+5. **Check.** `check` and `scan` map the relevant shards and look each version up. A check without sync uses no network and takes no writer lock.
+
+## Aikido malware feed
+
+`fastvuln sync` fetches the npm and PyPI [Aikido malware lists](https://malware-list.aikido.dev/) directly and builds them into a separate local database. It accepts only `MALWARE` rows. A row covers one exact version or all versions. Each file has its own cache validator. If either file fails, the last verified pair stays in use and a change in the other file waits for a successful sync.
+
+Aikido is enabled by default. Set `FASTVULN_SOURCES=osv` to skip the feed at sync and check time. The data is described as commercially licensed, with no written licence. fastvuln does not redistribute it through the OSV stream, GHCR or the GitHub Action cache.
 
 ## What a verdict means
 
-- **vulnerable**: the version falls in a range of at least one advisory, or is listed explicitly. Advisories that alias each other (a GHSA and its CVE) are grouped into one finding. A malicious-package report (OpenSSF `MAL-*`) is its own kind, never folded into a vulnerability.
+- **vulnerable**: the version falls in a range of at least one advisory, or is listed explicitly. Advisories that alias each other (a GHSA and its CVE) are grouped into one finding. An Aikido match is a separate malware finding with ID `AIKIDO-MALWARE`, even if OSV also reports the same version.
 - **not_vulnerable**: the database holds the package's ecosystem, the version parsed, and no range matched. A package name with advisories against other versions is not a finding.
 - **unknown**: no honest answer. The ecosystem is missing from the database or unsupported, the version does not parse, or a range could not be evaluated. A missing ecosystem always fails a check (exit `2`); the other unknowns fail it only under `--strict`, so run gates with it. See the [exit codes](reference.md#exit-codes).
 

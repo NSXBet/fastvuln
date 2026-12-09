@@ -151,29 +151,31 @@ func installCheck(ctx context.Context, l *cmdLog, queries []fastvuln.Query, poli
 	if err != nil {
 		return nil, nil, err
 	}
-	db, err := fastvuln.Open(fastvuln.Options{Name: fastvuln.DefaultName})
+	db, err := openSources("", fastvuln.DefaultName)
 	if err != nil {
 		return nil, nil, err
 	}
 	syncOn, after, ref := !off(os.Getenv("FASTVULN_SYNC")), fastvuln.DefaultPollAfter, os.Getenv("FASTVULN_OCI_REPO")
 	rf := refreshFlags{on: &syncOn, timeout: &timeout, pollAfter: &after, oci: ociFlags{ref: &ref}}
 	synced, syncErr := rf.sync(ctx, l, db, maxAge, stderr)
-	rep, err := db.Check(ctx, queries, fastvuln.CheckOptions{
+	rep, err := db.Check(ctx, queries, db.options(fastvuln.CheckOptions{
 		MaxAge: maxAge, Strict: on(os.Getenv("FASTVULN_STRICT")), PolicyFile: policyFile,
-	})
+	}))
 	if err != nil {
 		return nil, nil, err
 	}
 	writeSuppressed(stderr, rep)
 	rep.Sync = synced
+	warnSources(stderr, rep)
 	return rep, syncErr, nil
 }
 
 // judge returns why the install is refused, or "" and prints the warnings.
 func judge(rep *fastvuln.Report, ecosystem string, stderr io.Writer) string {
+	var missingOSV string
 	switch rep.Database.Status {
 	case localdb.Missing:
-		return "fastvuln: no local database; run `fastvuln sync`"
+		missingOSV = databaseWarning(rep.Database)
 	case localdb.Stale:
 		if !on(os.Getenv("FASTVULN_ALLOW_STALE")) {
 			return databaseWarning(rep.Database)
@@ -182,12 +184,15 @@ func judge(rep *fastvuln.Report, ecosystem string, stderr io.Writer) string {
 	}
 	fatal, err := fatalSeverity()
 	if err != nil {
+		if missingOSV != "" {
+			return missingOSV
+		}
 		return "fastvuln: " + err.Error()
 	}
 	var blocked []string
 	for _, r := range rep.Results {
-		if r.Reason == fastvuln.ReasonNoDatabase {
-			return fmt.Sprintf("fastvuln: the local database has no %s data; sync from a stream that publishes it", ecosystem)
+		if missingOSV == "" && (r.Reason == fastvuln.ReasonNoDatabase || r.OSVUnavailable) {
+			missingOSV = fmt.Sprintf("fastvuln: the local database has no %s data; sync from a stream that publishes it", ecosystem)
 		}
 		if r.Verdict == fastvuln.VerdictUnknown {
 			fmt.Fprintf(stderr, "fastvuln: unknown verdict for %s %s@%s (%s)\n", r.Ecosystem, r.Name, r.Version, r.Reason)
@@ -197,7 +202,10 @@ func judge(rep *fastvuln.Report, ecosystem string, stderr io.Writer) string {
 			if f.Kind == vulndb.KindMalware {
 				what = "malicious package"
 			}
-			what = fmt.Sprintf("%s in %s@%s: %s https://osv.dev/vulnerability/%s", what, r.Name, r.Version, f.IDs[0], f.IDs[0])
+			what = fmt.Sprintf("%s in %s@%s: %s", what, r.Name, r.Version, f.IDs[0])
+			if link := f.URL(); link != "" {
+				what += " " + link
+			}
 			if f.Kind == vulndb.KindMalware || fatal >= 0 && f.Severity >= vulndb.Severity(fatal) {
 				blocked = append(blocked, what)
 			} else {
@@ -206,9 +214,13 @@ func judge(rep *fastvuln.Report, ecosystem string, stderr io.Writer) string {
 		}
 	}
 	if len(blocked) > 0 {
-		return "fastvuln blocked the install:\n  " + strings.Join(blocked, "\n  ")
+		msg := "fastvuln blocked the install:\n  " + strings.Join(blocked, "\n  ")
+		if missingOSV != "" {
+			msg += "\n" + missingOSV
+		}
+		return msg
 	}
-	return ""
+	return missingOSV
 }
 
 // fatalSeverity is FASTVULN_FATAL_SEVERITY: -1 for none.

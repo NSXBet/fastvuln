@@ -90,7 +90,7 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
     onStderr(stderr) {
       opts.onStderr?.(stderr);
       for (const line of stderr.split(/\r?\n/)) {
-        if (line.startsWith("fastvuln: suppressed ")) warn(line);
+        if (line.startsWith("fastvuln: suppressed ") || line.startsWith("fastvuln: aikido ") || line.startsWith("aikido: sync failed:")) warn(line);
       }
     },
   });
@@ -119,12 +119,12 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
       const fatal = f.kind === "malware" || (threshold !== "none" && rank[f.severity] >= rank[threshold]);
       const primary = f.ids[0] ?? "unknown";
       const others = [...f.ids.slice(1), ...(f.aliases ?? [])];
-      const url = `https://osv.dev/vulnerability/${encodeURIComponent(primary)}`;
+      const url = primary === "AIKIDO-MALWARE" ? null : `https://osv.dev/vulnerability/${encodeURIComponent(primary)}`;
       const description =
         `${f.kind === "malware" ? "Malicious package" : `Vulnerability (${f.severity})`} in ${r.name}@${r.version}: ${primary}` +
         (others.length ? ` (also ${others.join(", ")})` : "");
       if (!fatal && opts.interactive === false) {
-        warn(`fastvuln: ${description} ${url}`);
+        warn(`fastvuln: ${description}${url ? ` ${url}` : ""}`);
         continue;
       }
       advisories.push({ level: fatal ? "fatal" : "warn", package: r.name, url, description });

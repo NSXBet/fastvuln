@@ -25,17 +25,19 @@ FASTVULN_CACHE_DIR=$dir
 export FASTVULN_CACHE_DIR
 
 if [ "${RESTORED:-}" = true ]; then
-  fastvuln sync --verify || fail "restored database failed verification"
+  FASTVULN_SOURCES=osv fastvuln sync --verify || fail "restored database failed verification"
 fi
 
 # A restored state can claim that the origin's pointer is unchanged. Require
 # the origin manifest and rehash any reused files against it instead.
 result=$(fastvuln sync --revalidate --json --trigger ci) ||
   fail "database sync failed"
-outcome=$(jq -er '.outcome' <<EOF_JSON
+# Older OSV bundles can omit their source. An explicitly different source
+# must not be saved under the OSV cache key, even with an older CLI.
+outcome=$(jq -er 'select(.source == null or .source == "" or .source == "osv") | .outcome' <<EOF_JSON
 $result
 EOF_JSON
-) || fail "could not read database sync outcome"
+) || fail "could not confirm an OSV database sync outcome"
 case $outcome in
   unchanged | verified | installed) ;;
   *) fail "database sync did not confirm the origin" ;;

@@ -112,11 +112,17 @@ func (l *cmdLog) answered(rep *fastvuln.Report, syncErr error) {
 	if l.rec == nil {
 		return
 	}
-	attempted, outcome := l.ev.SyncAttempt, l.ev.Outcome
+	attempted, outcome, sources := l.ev.SyncAttempt, l.ev.Outcome, l.ev.Sources
 	l.ev = checkEvent(l.ev.Trigger, l.t0, rep)
-	l.ev.SyncAttempt, l.ev.Outcome = attempted, outcome
+	l.ev.SyncAttempt, l.ev.Outcome, l.ev.Sources = attempted, outcome, sources
 	if syncErr != nil {
 		l.ev.ErrorCode = errorCode(syncErr)
+	}
+	if rep.PrimaryError != nil {
+		// An optional feed can answer even after the primary failed to open.
+		// Count the OSV failure without logging the diagnostic text.
+		l.ev.Database = ""
+		l.ev.ErrorCode = errorCode(rep.PrimaryError)
 	}
 }
 

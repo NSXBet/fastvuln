@@ -14,6 +14,7 @@ import (
 )
 
 func TestMetricsTimingsWithBlockedStderr(t *testing.T) {
+	t.Setenv("FASTVULN_SOURCES", defaultSources)
 	logs := logEnv(t)
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	raw, _ := json.Marshal([]string{"check", "--cache-dir", root, "npm", "lodash", "4.17.21"})

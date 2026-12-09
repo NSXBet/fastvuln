@@ -71,6 +71,9 @@ integer, a boolean, or an `events.Value` enum. A failure carries an
 `network`, `http_4xx`, `http_5xx`, `checksum`, `rollback`, `backoff`, `disk`,
 `lock`, `canceled`, `usage`, or `other`.
 
+Finding and severity counts reflect OSV results only, including in the
+lookup phase. The exit code still reports the full command's decision.
+
 **D. Whole-process numbers.** Every line has `process_us` (from the main
 package's initialisation to just before the write), CPU user and system time
 and peak RSS from `getrusage` (unix; absent on Windows, behind a build tag),

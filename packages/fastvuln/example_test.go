@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource/datasourcetest"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fixture"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
@@ -97,6 +100,11 @@ func ExampleDB_Engine() {
 var exampleRoot string
 
 func TestMain(m *testing.M) {
+	var blocked atomic.Bool
+	http.DefaultTransport = datasourcetest.LoopbackTransport(func(err error) {
+		blocked.Store(true)
+		fmt.Fprintln(os.Stderr, err)
+	})
 	dir, err := os.MkdirTemp("", "fastvuln-examples-")
 	if err != nil {
 		log.Fatal(err)
@@ -106,5 +114,8 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv("FASTVULN_LOG_DIR", filepath.Join(dir, "logs"))
 	code := m.Run()
 	_ = os.RemoveAll(dir)
+	if blocked.Load() {
+		code = 1
+	}
 	os.Exit(code)
 }

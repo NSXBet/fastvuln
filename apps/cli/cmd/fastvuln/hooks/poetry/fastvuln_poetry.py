@@ -75,6 +75,9 @@ def check(qs: list[dict], warn) -> None:
     except ValueError:
         raise FastvulnBlocked(f"fastvuln check failed (exit {proc.returncode}): {proc.stderr.strip()[:300]}")
 
+    for line in proc.stderr.splitlines():
+        if line.startswith(("fastvuln: aikido ", "aikido: sync failed:")):
+            warn(line)
     sync = report.get("sync") or {}
     if sync.get("error"):
         warn(f"fastvuln: sync failed ({sync['error']}); checking against the installed database")
@@ -96,7 +99,9 @@ def check(qs: list[dict], warn) -> None:
         for f in r.get("findings") or []:
             fatal = f["kind"] == "malware" or (threshold != "none" and RANK.get(f["severity"], 0) >= RANK.get(threshold, 3))
             kind = "malicious package" if f["kind"] == "malware" else f"{f['severity']} vulnerability"
-            what = f"{kind} in {r['name']}=={r['version']}: {f['ids'][0]} https://osv.dev/vulnerability/{f['ids'][0]}"
+            ident = f["ids"][0]
+            link = "" if ident == "AIKIDO-MALWARE" else f" https://osv.dev/vulnerability/{ident}"
+            what = f"{kind} in {r['name']}=={r['version']}: {ident}{link}"
             if fatal:
                 blocked.append(what)
             else:

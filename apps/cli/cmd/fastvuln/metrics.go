@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
@@ -39,11 +41,12 @@ func syncEvent(trigger string, start time.Time, res *fastvuln.SyncResult, err er
 	return ev
 }
 
-// checkEvent describes a check or scan without retaining any finding IDs.
+// checkEvent records only OSV finding counts and no finding IDs.
 func checkEvent(trigger string, start time.Time, rep *fastvuln.Report) events.Event {
+	counts := rep.OSVSummary()
 	ev := events.Event{
 		Kind: events.KindCheck, At: start.UTC(), Trigger: trigger, DurationUs: time.Since(start).Microseconds(),
-		Queries: rep.Summary.Queries, Vulnerable: rep.Summary.Vulnerable, Malware: rep.Summary.Malware, Unknown: rep.Summary.Unknown,
+		Queries: counts.Queries, Vulnerable: counts.Vulnerable, Malware: counts.Malware, Unknown: counts.Unknown,
 		Database: string(rep.Database.Status), AgeSeconds: rep.Database.AgeSeconds, Skipped: len(rep.Skipped),
 	}
 	if rep.Sync != nil {
@@ -54,6 +57,9 @@ func checkEvent(trigger string, start time.Time, rep *fastvuln.Report) events.Ev
 	}
 	for _, r := range rep.Results {
 		for _, f := range r.Findings {
+			if f.Source == fastvuln.AikidoName {
+				continue
+			}
 			if ev.Severities == nil {
 				ev.Severities = events.Counts{}
 			}
@@ -84,13 +90,17 @@ func status(args []string, stdout, stderr io.Writer) int {
 		return fastvuln.ExitNoAnswer
 	}
 	// An empty check reports the database exactly as a check would see it.
-	rep, err := db.Check(context.Background(), nil, fastvuln.CheckOptions{MaxAge: *maxAge})
+	opts := fastvuln.CheckOptions{MaxAge: *maxAge, RequireOSV: true}
+	rep, err := db.Check(context.Background(), nil, opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "status: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
 	st, _ := db.State()
 	out := statusOut{Dir: db.Dir(), Database: rep.Database}
+	if db.feed != nil {
+		out.Sources = []feedStatus{db.aikidoStatus(*maxAge)}
+	}
 	if st != nil {
 		out.Origin, out.Bundle, out.Shards = st.Origin, st.BundleSha256, st.Shards
 	}
@@ -114,11 +124,10 @@ func status(args []string, stdout, stderr io.Writer) int {
 		return fmt.Sprintf("%s ago (%s)", now.Sub(*t).Round(time.Second), t.Local().Format(time.DateTime))
 	}
 	fmt.Fprintf(stdout, "database   %s\n", out.Dir)
-	fmt.Fprintf(stdout, "status     %s (max age %s)\n", rep.Database.Status, *maxAge)
+	fmt.Fprintf(stdout, "osv: %s (max age %s), verified by the publisher %s, last reached the stream %s\n",
+		rep.Database.Status, *maxAge, ago(rep.Database.VerifiedAt), ago(rep.Database.CheckedAt))
 	if st != nil {
 		fmt.Fprintf(stdout, "origin     %s, shards %s\n", st.Origin, strings.Join(st.Shards, ","))
-		fmt.Fprintf(stdout, "data       verified by the publisher %s\n", ago(rep.Database.VerifiedAt))
-		fmt.Fprintf(stdout, "local      last reached the stream %s\n", ago(rep.Database.CheckedAt))
 	}
 	if rep.Database.FailedAt != nil {
 		fmt.Fprintf(stdout, "failing    since %s: %s\n", ago(rep.Database.FailedAt), rep.Database.LastError)
@@ -130,7 +139,39 @@ func status(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "last sync  %s by %s, %s, %.1f ms\n", ago(&out.LastSync.At), terminalText(out.LastSync.Trigger), terminalText(what), float64(out.LastSync.DurationUs)/1000)
 	}
+	for _, feed := range out.Sources {
+		fmt.Fprintf(stdout, "%s: %s, verified %s, dropped %d rows\n", feed.Name, feed.State, ago(feed.VerifiedAt), feed.DroppedRows)
+	}
 	return code
+}
+
+type feedStatus struct {
+	Name        string     `json:"name"`
+	State       string     `json:"state"`
+	VerifiedAt  *time.Time `json:"verified_at,omitempty"`
+	DroppedRows int        `json:"dropped_rows"`
+}
+
+func (s *localSources) aikidoStatus(maxAge time.Duration) feedStatus {
+	feed := feedStatus{Name: fastvuln.AikidoName, State: "error"}
+	st, err := s.feed.AikidoState(*s.aikido)
+	if errors.Is(err, localdb.ErrMissing) {
+		feed.State = "missing"
+	}
+	if err != nil {
+		return feed
+	}
+	for _, resource := range st.FeedResources {
+		feed.DroppedRows += resource.DroppedRows
+	}
+	verified := st.VerifiedAt
+	feed.VerifiedAt = &verified
+	fresh, _ := st.Freshness(time.Now(), maxAge)
+	feed.State = string(fresh)
+	if !st.FailedAt.IsZero() {
+		feed.State = "error"
+	}
+	return feed
 }
 
 type statusOut struct {
@@ -140,6 +181,7 @@ type statusOut struct {
 	Shards   []string          `json:"shards,omitempty"`
 	Database fastvuln.Database `json:"database"`
 	LastSync *events.Event     `json:"last_sync,omitempty"`
+	Sources  []feedStatus      `json:"sources,omitempty"`
 }
 
 // stats summarises the metrics log over a window.
@@ -153,13 +195,28 @@ func stats(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parseFlags(fs, args); !ok {
 		return code
 	}
-	_, err := dbf.open()
+	db, err := dbf.open()
 	if err != nil {
 		fmt.Fprintf(stderr, "stats: %v\n", err)
 		return fastvuln.ExitNoAnswer
 	}
 	acc := newStatsAccumulator()
-	visit := acc.add
+	feedSyncs := map[string]*sourceSyncStats{}
+	visit := func(ev events.Event) {
+		acc.add(ev)
+		for _, src := range ev.Sources {
+			if src.Name != fastvuln.AikidoName {
+				continue
+			}
+			trigger := logTrigger(ev.Trigger)
+			s := feedSyncs[trigger]
+			if s == nil {
+				s = &sourceSyncStats{Trigger: trigger, Outcomes: map[string]int{}}
+				feedSyncs[trigger] = s
+			}
+			s.add(src)
+		}
+	}
 	if *raw {
 		visit = func(ev events.Event) { writeMetricsJSON(stdout, ev, false) }
 	}
@@ -175,12 +232,60 @@ func stats(args []string, stdout, stderr io.Writer) int {
 		return fastvuln.ExitClean
 	}
 	sum := acc.summary(*since, bad)
+	if db.feed != nil || len(feedSyncs) > 0 {
+		feed := sourceStats{Name: fastvuln.AikidoName, Syncs: make([]sourceSyncStats, 0, len(feedSyncs))}
+		for _, s := range feedSyncs {
+			feed.Syncs = append(feed.Syncs, *s)
+		}
+		sort.Slice(feed.Syncs, func(i, j int) bool { return feed.Syncs[i].Trigger < feed.Syncs[j].Trigger })
+		sum.Sources = []sourceStats{feed}
+	}
 	if *jsonOut {
 		writeMetricsJSON(stdout, sum, true)
 		return fastvuln.ExitClean
 	}
 	writeStats(stdout, sum)
+	var count, failed int
+	for _, sync := range sum.Syncs {
+		count += sync.Count
+		failed += sync.Outcomes["failed"]
+	}
+	fmt.Fprintf(stdout, "%s: %d syncs, %d failed\n", fastvuln.DefaultName, count, failed)
+	for _, source := range sum.Sources {
+		var count, failed int
+		for _, sync := range source.Syncs {
+			count += sync.Count
+			failed += sync.Outcomes["failed"]
+		}
+		fmt.Fprintf(stdout, "%s: %d syncs, %d failed\n", source.Name, count, failed)
+	}
 	return fastvuln.ExitClean
+}
+
+type sourceStats struct {
+	Name  string            `json:"name"`
+	Syncs []sourceSyncStats `json:"syncs"`
+}
+
+type sourceSyncStats struct {
+	Trigger  string         `json:"trigger"`
+	Count    int            `json:"count"`
+	Outcomes map[string]int `json:"outcomes"`
+	Bytes    int64          `json:"bytes"`
+	Files    int            `json:"files"`
+	Reused   int            `json:"reused"`
+}
+
+func (s *sourceSyncStats) add(src events.SourceSync) {
+	s.Count++
+	outcome := statsOutcome(src.Outcome)
+	if src.ErrorCode != "" {
+		outcome = "failed"
+	}
+	s.Outcomes[outcome]++
+	s.Bytes += src.Bytes
+	s.Files += src.Files
+	s.Reused += src.Reused
 }
 
 // Summary is `stats --json`.
@@ -196,6 +301,7 @@ type Summary struct {
 	// the time went inside the commands that recorded their phases.
 	Process []ProcessStats `json:"process"`
 	Phases  []PhaseStats   `json:"phases"`
+	Sources []sourceStats  `json:"sources,omitempty"`
 }
 
 // ProcessStats are the processes of one kind of command (check, sync): wall

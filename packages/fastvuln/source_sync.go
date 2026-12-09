@@ -222,11 +222,17 @@ func (db *DB) feedSnapshotReusable(snap *localdb.Snapshot) bool {
 }
 
 func buildSourceBundle(ctx context.Context, feed datasource.Feed, body []byte, name string, builtAt time.Time, previousCounts map[string]int, factor int) ([]byte, map[string]int, error) {
+	return buildFeedBundle(ctx, func(yield func(datasource.Record) error) error {
+		return feed.Records(bytes.NewReader(body), yield)
+	}, name, builtAt, previousCounts, factor)
+}
+
+func buildFeedBundle(ctx context.Context, records func(func(datasource.Record) error) error, name string, builtAt time.Time, previousCounts map[string]int, factor int) ([]byte, map[string]int, error) {
 	byShard := map[string][]fst.ExtractedRange{}
 	metadata := map[string]*fst.AdvisoryMeta{}
 	packages := map[sourcePackage]*feedPackageStats{}
 	count := 0
-	err := feed.Records(bytes.NewReader(body), func(r datasource.Record) error {
+	err := records(func(r datasource.Record) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
