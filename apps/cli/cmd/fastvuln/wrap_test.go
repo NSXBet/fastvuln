@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/sha512"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -239,6 +240,89 @@ func TestUvRemoveNoSyncEnv(t *testing.T) {
 	t.Setenv("UV_NO_SYNC", "sometimes")
 	if p, err := planUv("uv", args); p != nil || err == nil || !strings.Contains(err.Error(), "UV_NO_SYNC") {
 		t.Fatalf("invalid UV_NO_SYNC: plan %+v, error %v", p, err)
+	}
+}
+
+func TestUvRemoveRollbackPreservesConcurrentEdits(t *testing.T) {
+	wrapEnv(t, cacheRoot(t, time.Now().Add(-time.Hour)))
+	for key, value := range map[string]string{
+		"FASTVULN_PROXY": "0", "FASTVULN_HOOK": "1", "FASTVULN_SOURCES": "osv", allowSourceBuild: "0",
+		"UV_NO_SYNC": "0", "UV_FROZEN": "0", "UV_WORKING_DIR": "", "UV_PROJECT": "",
+		"UV_CONSTRAINT": "", "UV_OVERRIDE": "",
+	} {
+		t.Setenv(key, value)
+	}
+	bin := fakePythonTool(t, `
+case "$1" in
+--version) echo 'uv 0.13.12';;
+remove)
+    printf '[project]\nname = "fixture"\n' > pyproject.toml
+    printf 'version = 1\n' > uv.lock;;
+sync)
+    case " $* " in
+    *" --dry-run "*)
+        echo '{"schema":{"version":"preview"},"dry_run":true,"sync":{"changes":[]}}'
+        exit 0;;
+    esac
+    # A separate editor saves while the wrapper is waiting for this sync.
+    sh -c 'if [ "$REMOVE_EDIT" = "1" ]; then rm "$EDIT_TARGET"; else printf "# saved by editor\n" > "$EDIT_TARGET"; fi'
+    exit 7;;
+esac
+`)
+	dir := filepath.Dir(bin)
+	if err := os.Rename(bin, filepath.Join(dir, "uv")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	for _, tc := range []struct {
+		name, target string
+		deleted      bool
+	}{
+		{"manifest saved", "pyproject.toml", false},
+		{"lock saved", "uv.lock", false},
+		{"lock deleted", "uv.lock", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			t.Setenv("EDIT_TARGET", tc.target)
+			if tc.deleted {
+				t.Setenv("REMOVE_EDIT", "1")
+			} else {
+				t.Setenv("REMOVE_EDIT", "0")
+			}
+			before := map[string]string{
+				"pyproject.toml": "[project]\nname = \"fixture\"\ndependencies = [\"demo\"]\n",
+				"uv.lock":        "version = 1\n# original lock\n",
+			}
+			for path, contents := range before {
+				if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var stderr bytes.Buffer
+			if code := wrap("uv", []string{"remove", "demo"}, nil, io.Discard, &stderr); code != 7 {
+				t.Fatalf("final sync exit = %d, want 7: %s", code, &stderr)
+			}
+			for path, want := range before {
+				got, err := os.ReadFile(path)
+				if path == tc.target {
+					if tc.deleted {
+						if !os.IsNotExist(err) {
+							t.Errorf("%s: want editor deletion, got %q (%v)", path, got, err)
+						}
+						continue
+					}
+					want = "# saved by editor\n"
+				}
+				if err != nil || string(got) != want {
+					t.Errorf("%s: got %q (%v), want %q", path, got, err, want)
+				}
+			}
+			if !strings.Contains(stderr.String(), "not rolled back") || !strings.Contains(stderr.String(), tc.target) {
+				t.Errorf("no rollback diagnostic for %s: %s", tc.target, &stderr)
+			}
+		})
 	}
 }
 

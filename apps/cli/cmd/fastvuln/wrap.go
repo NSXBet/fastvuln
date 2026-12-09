@@ -51,8 +51,7 @@ type installPlan struct {
 	// rewrite files (a lockfile, a manifest); restore puts them back.
 	resolve       func(ctx context.Context, env []string) ([]fastvuln.Query, error)
 	backup        []string // files resolve may rewrite, restored when refused
-	rollbackFinal bool     // keep the snapshots until the final child succeeds
-	finalBackup   savedFiles
+	rollbackFinal *fileRollback
 	policyFile    string
 	python        *pythonInstall
 	pip           *pipReplay
@@ -127,7 +126,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	if db != nil {
 		ctx = db.ctx
 	}
-	var finalBackup savedFiles
+	var rollback *fileRollback
 	if precheck {
 		plan, err := planInstall(tool, bin, args)
 		if err != nil {
@@ -139,7 +138,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 			if code := checkInstallWithProxy(l, plan, db, env, session.through(stderr), session); code != 0 {
 				return session.finish(l, code, false, stderr)
 			}
-			finalBackup = plan.finalBackup
+			rollback = plan.rollbackFinal
 			if plan.pip != nil {
 				toolCode, childExit := plan.pip.run(ctx, bin, name, env, session, stdin, stdout, stderr)
 				if session != nil {
@@ -163,7 +162,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	if env == nil {
 		env = packageManagerEnv()
 	}
-	if session == nil && finalBackup == nil {
+	if session == nil && rollback == nil {
 		return execTool(bin, name, args, env, stdin, stdout, stderr, handoff)
 	}
 	toolCode, childExit := runTool(ctx, bin, name, args, env, stdin, stdout, stderr)
@@ -171,10 +170,10 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	if session != nil {
 		l.ev.ChildExit = childExit
 	}
-	if code != 0 {
+	if code != 0 && rollback != nil {
 		// A final proxy refusal may fail a command even if its child
 		// returned zero. Only keep the edits after the final verdict.
-		finalBackup.restoreReporting(stderr)
+		rollback.before.restoreReporting(stderr, rollback.after)
 	}
 	return code
 }
@@ -204,7 +203,11 @@ func checkInstallWithProxy(l *cmdLog, plan *installPlan, db *installDB, env []st
 		return l.fail(err)
 	}
 	refuse := func(code int) int {
-		saved.restoreReporting(stderr)
+		var expected savedFiles
+		if plan.rollbackFinal != nil {
+			expected = plan.rollbackFinal.after
+		}
+		saved.restoreReporting(stderr, expected)
 		return code
 	}
 	var queries []fastvuln.Query
@@ -278,8 +281,8 @@ func checkInstallWithProxy(l *cmdLog, plan *installPlan, db *installDB, env []st
 		fmt.Fprintln(stderr, "fastvuln: refusing unknown verdicts under FASTVULN_STRICT")
 		return refuse(fastvuln.ExitNoAnswer)
 	}
-	if plan.rollbackFinal {
-		plan.finalBackup = saved
+	if plan.rollbackFinal != nil {
+		plan.rollbackFinal.before = saved
 	}
 	return 0
 }
@@ -953,8 +956,12 @@ func on(v string) bool  { return v == "1" || v == "true" || v == "yes" }
 // savedFiles are files as they were before a resolution step.
 type savedFiles map[string][]byte // nil content: the file did not exist
 
-func (s savedFiles) restoreReporting(stderr io.Writer) {
-	if err := s.restore(); err != nil {
+type fileRollback struct {
+	before, after savedFiles
+}
+
+func (s savedFiles) restoreReporting(stderr io.Writer, expected savedFiles) {
+	if err := s.restore(expected); err != nil {
 		fmt.Fprintf(stderr, "fastvuln: restore: %v\n", err)
 	}
 }
@@ -975,16 +982,44 @@ func saveFiles(paths []string) (savedFiles, error) {
 	return s, nil
 }
 
-func (s savedFiles) restore() error {
+// A non-nil expected snapshot guards the restore against edits made after
+// resolution. Missing paths and empty files represent different states.
+func (s savedFiles) restore(expected savedFiles) error {
 	var errs []error
 	for p, data := range s {
+		var cur []byte
+		var readErr error
+		if expected != nil || data != nil {
+			cur, readErr = os.ReadFile(p)
+		}
+		if expected != nil {
+			after, ok := expected[p]
+			if !ok {
+				errs = append(errs, fmt.Errorf("%q not rolled back: post-removal state unavailable", p))
+				continue
+			}
+			if errors.Is(readErr, os.ErrNotExist) {
+				cur, readErr = nil, nil
+			}
+			if readErr != nil {
+				errs = append(errs, fmt.Errorf("%q not rolled back: %w", p, readErr))
+				continue
+			}
+			if (cur == nil) != (after == nil) || !bytes.Equal(cur, after) {
+				errs = append(errs, fmt.Errorf("%q not rolled back: changed after uv remove", p))
+				continue
+			}
+			if cur == nil && data == nil {
+				continue // Nothing to remove, even if a file appears now.
+			}
+		}
 		if data == nil {
 			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 				errs = append(errs, err)
 			}
 			continue
 		}
-		if cur, err := os.ReadFile(p); err == nil && bytes.Equal(cur, data) {
+		if readErr == nil && cur != nil && bytes.Equal(cur, data) {
 			continue
 		}
 		if err := os.WriteFile(p, data, 0o644); err != nil {

@@ -221,6 +221,8 @@ project and may require source metadata. The wrapper applies a removal
 without syncing first, then checks the resulting environment. It restores
 the manifest and lockfile if the check refuses the sync or the final
 sync fails, including when the proxy blocks a download during that sync.
+If another process has changed either file since the removal, the
+wrapper reports that path and leaves it as it is.
 
 For code you trust, opt in for one command:
 

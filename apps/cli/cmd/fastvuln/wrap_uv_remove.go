@@ -117,17 +117,26 @@ func planUvRemove(bin string, args, rest []string) (*installPlan, error) {
 
 	// Only the edit phase can change the manifest and lock. After approval,
 	// sync exactly the lock and project selection used by the preview.
+	paths := []string{filepath.Join(manifestRoot, "pyproject.toml"), lock}
+	rollback := &fileRollback{}
 	return &installPlan{
 		ecosystem:     "PyPI",
 		python:        python,
-		backup:        []string{filepath.Join(manifestRoot, "pyproject.toml"), lock},
-		rollbackFinal: true,
+		backup:        paths,
+		rollbackFinal: rollback,
 		resolve: func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
 			if err := checkUvPreviewVersion(ctx, bin, env); err != nil {
 				return nil, err
 			}
 			if err := runQuiet(resolutionCommand(ctx, bin, edit...), env); err != nil {
 				return nil, python.resolveError(err)
+			}
+			var err error
+			rollback.after, err = saveFiles(paths)
+			if err != nil {
+				// Do not overwrite files whose edited state was not captured.
+				rollback.after = savedFiles{}
+				return nil, fmt.Errorf("cannot snapshot files after uv remove: %w", err)
 			}
 			return uvSyncQueries(ctx, bin, env, python.args, pre, python, lock)
 		},
