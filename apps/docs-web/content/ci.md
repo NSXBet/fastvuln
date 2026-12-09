@@ -91,11 +91,12 @@ Python resolution can build a source distribution before the verdict. This is a 
 | Input | Default | What it does |
 |---|---|---|
 | `version` | required | the release to install, such as `v1.2.3` |
+| `release-origin` | GitHub releases | optional release mirror. The archive must still pass provenance verification |
 | `path` | `.` | a directory or a lockfile to scan when `lockfiles` is unset |
 | `lockfiles` | unset | comma-separated exact lockfile paths, with no separator spaces. Overrides `path` |
 | `scan` | `true` | run the gate; `false` is setup-only and produces no verdict |
 | `strict` | `true` | pass `--strict` |
-| `max-age` | the CLI default, `2h` | pass `--max-age`; do not raise it to pass |
+| `max-age` | the CLI default, `2h` | maximum database age for the scan and shims. Do not raise it to pass |
 | `shims` | `false` | install the shims and put them first on `PATH` |
 | `fatal-severity` | `high` | with `shims`: `critical`, `high`, `medium`, `low` or `none`, the lowest severity of a vulnerability that refuses an install. The scan does not use it: it fails on any finding |
 | `cache` | `true` | keep the database directory in the Actions cache |

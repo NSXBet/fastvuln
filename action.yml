@@ -13,6 +13,9 @@ inputs:
     description: >-
       The fastvuln release to install, such as v1.2.3. Always set this input.
     required: true
+  release-origin:
+    description: Optional release mirror. Build provenance is still required.
+    default: ""
   path:
     description: A directory or a lockfile to scan.
     default: "."
@@ -87,6 +90,7 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_RELEASE_ORIGIN: ${{ inputs.release-origin }}
         INPUT_PATH: ${{ inputs.path }}
         INPUT_LOCKFILES: ${{ inputs.lockfiles }}
         INPUT_SCAN: ${{ inputs.scan }}
@@ -103,6 +107,7 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         VERSION: ${{ steps.resolve.outputs.version }}
+        INPUT_RELEASE_ORIGIN: ${{ inputs.release-origin }}
         GH_TOKEN: ${{ github.token }}
 
     # Pull requests can also see their base branch's caches. Skip caching
@@ -129,6 +134,7 @@ runs:
       env:
         ACTION_PATH: ${{ github.action_path }}
         INPUT_FATAL_SEVERITY: ${{ inputs.fatal-severity }}
+        INPUT_MAX_AGE: ${{ inputs.max-age }}
 
     - id: gate
       if: inputs.scan == 'true'
@@ -140,6 +146,7 @@ runs:
         INPUT_LOCKFILES: ${{ inputs.lockfiles }}
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_MAX_AGE: ${{ inputs.max-age }}
+        INPUT_FATAL_SEVERITY: ${{ inputs.fatal-severity }}
 
     # Runs after a failed gate too: a finding is an answer, not a broken
     # cache. Not after a failed sync, which may have left nothing to keep.

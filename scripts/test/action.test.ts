@@ -22,6 +22,9 @@ const FAKE = `#!/bin/sh
 echo "$*" >> "$FAKE_LOG"
 case "$1" in
   version) echo "fastvuln 1.2.3" ;;
+  scan|shims) printf '%s|%s|%s|%s\\n' "\${FASTVULN_HOOK-unset}" "\${FASTVULN_ALLOW_STALE-unset}" "\${FASTVULN_FATAL_SEVERITY-unset}" "\${FASTVULN_MAX_AGE-unset}" > "$FAKE_POLICY";;
+esac
+case "$1" in
   sync)
     if [ "\${2:-}" = --verify ]; then
       [ -z "\${FAKE_VERIFY_FAIL:-}" ] || exit 1
@@ -53,6 +56,7 @@ function run(script: string, env: Record<string, string> = {}, bin?: string): Ru
     GITHUB_ENV: join(dir, "env"),
     GITHUB_STEP_SUMMARY: join(dir, "summary"),
     FAKE_LOG: join(dir, "log"),
+    FAKE_POLICY: join(dir, "policy"),
   };
   for (const f of Object.values(files)) writeFileSync(f, "");
   const p = Bun.spawnSync(["sh", join(action, script)], {
@@ -76,6 +80,7 @@ function run(script: string, env: Record<string, string> = {}, bin?: string): Ru
       env: read(files.GITHUB_ENV),
       summary: read(files.GITHUB_STEP_SUMMARY),
       log: read(files.FAKE_LOG),
+      policy: read(files.FAKE_POLICY),
       dir,
     },
   };
@@ -113,7 +118,7 @@ function release(name: string, binary: string | Uint8Array, opts: { replaced?: b
   writeFileSync(join(dl, "checksums.txt"), `${sum}  ${asset}\n`);
   const attested = join(root, "attested.txt");
   writeFileSync(attested, `${opts.replaced ? "0".repeat(64) : sum}  ${asset}\n`);
-  return { FASTVULN_RELEASES: `file://${root}`, FAKE_ATTESTATIONS: attested };
+  return { INPUT_RELEASE_ORIGIN: `file://${root}`, FAKE_ATTESTATIONS: attested };
 }
 
 function installRelease(releases: Record<string, string>, version = "v1.2.3"): Run {
@@ -164,7 +169,7 @@ describe("resolve.sh", () => {
 
   test("rejects line breaks in all inputs before emitting any value", () => {
     for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_LOCKFILES", "INPUT_STRICT", "INPUT_MAX_AGE",
-      "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE"]) {
+      "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE", "INPUT_RELEASE_ORIGIN"]) {
       for (const newline of ["\r", "\n"]) {
         const r = resolve({ INPUT_VERSION: "v1.2.3", [name]: `v1.2.3${newline}injected=true` });
         expect(r.code, name).toBe(1);
@@ -218,6 +223,17 @@ describe("install-cli.sh", () => {
     expect(r.code).not.toBe(0);
     expect(r.stderr).toContain("provenance verification failed");
     expect(r.files.path).toBe("");
+  });
+
+  test("ignores ambient release overrides without making a network request", () => {
+    const bin = fakeBin("fake-curl");
+    writeFileSync(join(bin, "curl"), '#!/bin/sh\nprintf "%s\\n" "$*" >> "$FAKE_LOG"\nexit 1\n', { mode: 0o755 });
+    const r = run("install-cli.sh", {
+      ACTION_PATH: root, VERSION: "v1.2.3", FASTVULN_RELEASES: "https://ignored.example",
+    }, bin);
+    expect(r.code).not.toBe(0);
+    expect(r.files.log).toContain("https://github.com/NSXBet/fastvuln/releases/download/v1.2.3/");
+    expect(r.files.log).not.toContain("ignored.example");
   });
 
   test("fails when the release does not exist", () => {
@@ -336,6 +352,15 @@ describe("gate.sh", () => {
     expect(r.files.log).toBe("scan --json --trigger ci --max-age 1h services/api\n");
   });
 
+  test("the scan does not inherit a bypass or different policy", () => {
+    const r = run("gate.sh", {
+      FASTVULN_HOOK: "0", FASTVULN_ALLOW_STALE: "1",
+      FASTVULN_FATAL_SEVERITY: "none", FASTVULN_MAX_AGE: "99h", INPUT_MAX_AGE: "1h",
+    }, bin);
+    expect(r.code).toBe(0);
+    expect(r.files.policy).toBe("unset|unset|high|1h\n");
+  });
+
   test("an invalid strict value does not call the CLI", () => {
     const r = run("gate.sh", { INPUT_STRICT: "False" }, bin);
     expect(r.code).toBe(1);
@@ -412,16 +437,22 @@ describe("shims.sh", () => {
   const bin = fakeBin("fake-shims");
 
   test("installs the shims and puts them first on the PATH of the next steps", () => {
-    const r = run("shims.sh", { INPUT_FATAL_SEVERITY: "medium" }, bin);
+    const r = run("shims.sh", {
+      INPUT_FATAL_SEVERITY: "medium", INPUT_MAX_AGE: "1h",
+      FASTVULN_HOOK: "0", FASTVULN_ALLOW_STALE: "1", FASTVULN_FATAL_SEVERITY: "none",
+    }, bin);
     expect(r.code, r.stderr).toBe(0);
     const dir = join(r.files.dir!, "fastvuln-shims");
     expect(r.files.log).toBe(`shims install --dir ${dir}\n`);
     expect(r.files.path).toBe(`${dir}\n`);
-    expect(r.files.env).toBe("FASTVULN_FATAL_SEVERITY=medium\n");
+    expect(r.files.policy).toBe("unset|unset|medium|1h\n");
+    expect(r.files.env).toBe("FASTVULN_HOOK=\nFASTVULN_ALLOW_STALE=\nFASTVULN_FATAL_SEVERITY=medium\nFASTVULN_MAX_AGE=1h\n");
   });
 
   test("leaves the policy at its default when no severity is given", () => {
-    expect(run("shims.sh", {}, bin).files.env).toBe("");
+    const r = run("shims.sh", { FASTVULN_FATAL_SEVERITY: "none", FASTVULN_MAX_AGE: "99h" }, bin);
+    expect(r.files.policy).toBe("unset|unset|high|\n");
+    expect(r.files.env).toContain("FASTVULN_FATAL_SEVERITY=high\nFASTVULN_MAX_AGE=\n");
   });
 
   test("refuses a severity the hooks would not understand", () => {
@@ -535,7 +566,7 @@ describe("action.yml", () => {
   });
 
   test("every input a script reads is passed to it", () => {
-    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_LOCKFILES", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE"]) {
+    for (const name of ["INPUT_VERSION", "INPUT_PATH", "INPUT_LOCKFILES", "INPUT_STRICT", "INPUT_MAX_AGE", "INPUT_FATAL_SEVERITY", "INPUT_SCAN", "INPUT_SHIMS", "INPUT_CACHE", "INPUT_RELEASE_ORIGIN"]) {
       expect(text, name).toContain(`${name}: \${{`);
     }
   });

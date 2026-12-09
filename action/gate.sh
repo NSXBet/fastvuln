@@ -14,6 +14,9 @@
 # Needs jq (on every GitHub-hosted Linux and macOS runner) for the summary.
 set -eu
 
+# shellcheck source=/dev/null
+. "${0%/*}/policy.sh"
+
 report=${REPORT:-${RUNNER_TEMP:?}/fastvuln-report.json}
 summary=${GITHUB_STEP_SUMMARY:-/dev/null}
 path=${INPUT_PATH:-.}

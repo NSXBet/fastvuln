@@ -16,6 +16,7 @@ single_line() {
   esac
 }
 single_line version "${INPUT_VERSION:-}"
+single_line release-origin "${INPUT_RELEASE_ORIGIN:-}"
 single_line path "${INPUT_PATH:-}"
 single_line lockfiles "${INPUT_LOCKFILES:-}"
 single_line scan "${INPUT_SCAN:-}"
