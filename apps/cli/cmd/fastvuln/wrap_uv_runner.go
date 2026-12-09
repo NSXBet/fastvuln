@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -433,7 +434,7 @@ func uvRunnerIndexes(cwd string, p uvRunnerArgs, env []string) ([]string, error)
 		}
 	}
 	if !p.noConfig && !on(e.Get("UV_NO_CONFIG")) {
-		if err := checkUvRunnerConfig(cwd, p.overlay); err != nil {
+		if err := checkUvRunnerConfig(cwd, p.overlay, e); err != nil {
 			return nil, err
 		}
 	}
@@ -465,23 +466,47 @@ func uvRunnerIndexes(cwd string, p uvRunnerArgs, env []string) ([]string, error)
 	return indexes, nil
 }
 
-func checkUvRunnerConfig(cwd string, overlay bool) error {
-	configDir, _ := os.UserConfigDir()
-	files := []string{"/etc/uv/uv.toml"}
-	if configDir != "" {
-		files = append(files, filepath.Join(configDir, "uv", "uv.toml"))
+func checkUvRunnerConfig(cwd string, overlay bool, env installproxy.Env) error {
+	user := env.Get("XDG_CONFIG_HOME")
+	system := append(filepath.SplitList(env.Get("XDG_CONFIG_DIRS")), "/etc")
+	if runtime.GOOS == "windows" {
+		user = env.Get("APPDATA")
+		system = []string{env.Get("PROGRAMDATA")}
+	} else if !filepath.IsAbs(user) {
+		if home := env.Get("HOME"); filepath.IsAbs(home) {
+			user = filepath.Join(home, ".config")
+		}
+	}
+	// uv takes only the first existing system file, giving XDG
+	// directories priority over its system fallback.
+	for _, dir := range system {
+		if dir == "" {
+			continue
+		}
+		if !filepath.IsAbs(dir) {
+			// Unlike XDG_CONFIG_HOME, uv accepts relative XDG_CONFIG_DIRS.
+			dir = filepath.Join(cwd, dir)
+		}
+		found, err := checkUvRunnerConfigFile(filepath.Join(dir, "uv", "uv.toml"), overlay)
+		if err != nil {
+			return err
+		}
+		if found {
+			break
+		}
+	}
+	if filepath.IsAbs(user) {
+		if _, err := checkUvRunnerConfigFile(filepath.Join(user, "uv", "uv.toml"), overlay); err != nil {
+			return err
+		}
+	}
+	if !overlay {
+		// uvx and uv tool run ignore project-local config, even when
+		// invoked from inside a project. uv run --with does not.
+		return nil
 	}
 	if dir := findUp(cwd, "uv.toml"); dir != "" {
-		files = append(files, filepath.Join(dir, "uv.toml"))
-	}
-	for _, file := range files {
-		var config map[string]any
-		if _, err := toml.DecodeFile(file, &config); errors.Is(err, os.ErrNotExist) {
-			continue
-		} else if err != nil {
-			return runnerRefusal("cannot read uv runner settings from uv.toml")
-		}
-		if err := checkUvRunnerConfigKeys(config, overlay); err != nil {
+		if _, err := checkUvRunnerConfigFile(filepath.Join(dir, "uv.toml"), overlay); err != nil {
 			return err
 		}
 	}
@@ -493,6 +518,16 @@ func checkUvRunnerConfig(cwd string, overlay bool) error {
 		return checkUvRunnerConfigKeys(config.Tool.Uv, overlay)
 	}
 	return nil
+}
+
+func checkUvRunnerConfigFile(file string, overlay bool) (bool, error) {
+	var config map[string]any
+	if _, err := toml.DecodeFile(file, &config); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, runnerRefusal("cannot read uv runner settings from uv.toml")
+	}
+	return true, checkUvRunnerConfigKeys(config, overlay)
 }
 
 func checkUvRunnerConfigKeys(config map[string]any, overlay bool) error {

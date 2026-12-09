@@ -44,7 +44,9 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
     { tool: "uvx", label: "cold", args: (p: string) => ["uvx", "--from", uv(p), p] },
     { tool: "uvx", label: "warm", args: (p: string) => ["uvx", "--from", uv(p), p], warm: true },
     { tool: "uvx", label: "harmless project config", args: (p: string) => ["uvx", "--from", uv(p), p], harmlessConfig: true },
+    { tool: "uvx", label: "ignores project sources", args: (p: string) => ["uvx", "--from", uv(p), p], projectSources: true },
     { tool: "uv", label: "tool run", args: (p: string) => ["uv", "tool", "run", `${p}@${VERSION}`] },
+    { tool: "uv", label: "tool run ignores project sources", args: (p: string) => ["uv", "tool", "run", `${p}@${VERSION}`], projectSources: true },
     { tool: "uv", label: "run with overlay", args: (p: string) => ["uv", "run", "--no-project", "--with", uv(p), "python", "-c", `import ${p.replaceAll("-", "_")}; print("ran ${p}")`] },
   ];
   const use = (tool: string) => (!only || only.includes(tool) || only.includes(tool === "npx" ? "npm" : "uv") && ["npx", "uvx"].includes(tool)) && Bun.which(tool);
@@ -64,6 +66,10 @@ export async function runcheck(opts: { server: Server; work: string; db: string;
       const pkgEnv = state(dir);
       if (c.harmlessConfig) {
         writeFileSync(join(dir, "pyproject.toml"), '[project]\nname = "runner-project"\nversion = "0.0.0"\n[tool.uv]\npackage = false\nconcurrent-downloads = 2\n');
+        pkgEnv.UV_NO_CONFIG = "0";
+      }
+      if (c.projectSources) {
+        writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "runner-project"\nversion = "0.0.0"\n[tool.uv.sources]\n${pkg} = { path = "./not-used" }\n`);
         pkgEnv.UV_NO_CONFIG = "0";
       }
       const marker = join(dir, "marker");

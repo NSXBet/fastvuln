@@ -203,6 +203,8 @@ the project or npx cache provides a verifiable installation, it checks
 that installed selection. It will not look up another binary on PATH
 if it cannot verify the owner. Shell strings (`--call` or `-c`),
 ambiguous workspaces and unverified global binaries are refused.
+An installed npm package is also refused if a module directory inside
+one of its subdirectories could bypass the checked dependency tree.
 
 uv uses prebuilt wheels for the selected installed Python and does not
 download a new interpreter. It verifies the launcher against its owning
@@ -217,6 +219,9 @@ project runs with the overlay interpreter so it can import both sets.
 Harmless uv configuration, such as download concurrency, does not block
 the wrapper. It refuses settings that can change the closure unless it
 can carry them into the checked resolution.
+Like uv, `uvx` and `uv tool run` ignore project-local configuration,
+including `[tool.uv.sources]`. User and system settings still apply to
+the preview's input validation. [uv configuration discovery](https://docs.astral.sh/uv/concepts/configuration-files/)
 
 Registry-only previews restrict package manager requests to configured
 registry origins. The wrapper refuses explicit Git, URL and local

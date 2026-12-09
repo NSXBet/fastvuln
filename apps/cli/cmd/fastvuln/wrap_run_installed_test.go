@@ -73,6 +73,42 @@ func TestNpmRunnerChecksInstalledRequiredEdges(t *testing.T) {
 	}
 }
 
+func TestNpmRunnerRefusesNonstandardModuleSearchRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("npm .bin symlink fixture")
+	}
+	for _, nested := range []bool{false, true} {
+		t.Run(fmt.Sprintf("nearer module directory %t", nested), func(t *testing.T) {
+			root := t.TempDir()
+			app := filepath.Join(root, "node_modules", "demo")
+			writeRunnerFile(t, filepath.Join(app, "package.json"), `{"name":"demo","version":"1.0.0","bin":{"demo":"lib/cli.js"},"dependencies":{"dep":"1.0.0"}}`)
+			writeRunnerFile(t, filepath.Join(app, "lib", "cli.js"), "// harmless launcher fixture")
+			writeRunnerFile(t, filepath.Join(root, "node_modules", "dep", "package.json"), `{"name":"dep","version":"1.0.0"}`)
+			if nested {
+				writeRunnerFile(t, filepath.Join(app, "lib", "node_modules", "dep", "package.json"), `{"name":"dep","version":"2.0.0"}`)
+			}
+			bin := filepath.Join(root, "node_modules", ".bin")
+			if err := os.MkdirAll(bin, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../demo/lib/cli.js", filepath.Join(bin, "demo")); err != nil {
+				t.Fatal(err)
+			}
+			lock := map[string]npmRunPackage{
+				"node_modules/demo": {Version: "1.0.0"}, "node_modules/dep": {Version: "1.0.0"},
+			}
+			tree, err := npmRunnerInstalled(root, npmRunnerArgs{specs: []string{"demo@1.0.0"}}, lock, true)
+			if nested {
+				if err == nil {
+					t.Fatalf("an ambiguous module search root was accepted: %+v", tree.queries)
+				}
+			} else if err != nil || len(tree.queries) != 2 {
+				t.Fatalf("ordinary hoisted dependency was not checked: %+v, %v", tree.queries, err)
+			}
+		})
+	}
+}
+
 func uvTestInstalledTool(t *testing.T, root, contents string) (dist, bin string) {
 	t.Helper()
 	dist = filepath.Join(root, "lib", "python3.14", "site-packages", "demo-1.0.0.dist-info")
@@ -145,25 +181,48 @@ func TestUvRunnerDoesNotGuessEphemeralCacheIdentity(t *testing.T) {
 func TestUvRunnerIgnoresOnlyNonResolvingSettings(t *testing.T) {
 	for _, tc := range []struct {
 		file, body string
+		overlay    bool
 		allowed    bool
 	}{
-		{"pyproject.toml", "[tool.uv]\nconcurrent-downloads = 2\npackage = false\n", true},
-		{"uv.toml", "concurrent-installs = 3\nno-progress = true\n", true},
-		{"user", "color = 'never'\n", true},
-		{"pyproject.toml", "[tool.uv]\nindex-url = 'http://127.0.0.1:1/simple'\n", false},
-		{"pyproject.toml", "[tool.uv.sources]\ndemo = { path = '../demo' }\n", false},
-		{"uv.toml", "find-links = ['../wheels']\n", false},
-		{"user", "override-dependencies = ['demo==1']\n", false},
+		{"pyproject.toml", "[tool.uv]\nconcurrent-downloads = 2\n", true, true},
+		{"uv.toml", "concurrent-installs = 3\nno-progress = true\n", true, true},
+		{"user", "color = 'never'\n", false, true},
+		{"pyproject.toml", "[tool.uv]\nindex-url = 'http://127.0.0.1:1/simple'\n", true, false},
+		{"pyproject.toml", "[tool.uv.sources]\ndemo = { path = '../demo' }\n", true, false},
+		{"pyproject.toml", "[tool.uv.sources]\ndemo = { path = '../demo' }\n", false, true},
+		{"uv.toml", "find-links = ['../wheels']\n", true, false},
+		{"uv.toml", "find-links = ['../wheels']\n", false, true},
+		{"user", "override-dependencies = ['demo==1']\n", false, false},
+		{"system", "no-index = true\n", false, false},
+		{"relative system", "no-index = true\n", false, false},
+		{"second system", "no-index = true\n", false, true},
 	} {
-		t.Run(tc.file+" "+tc.body, func(t *testing.T) {
-			root, config := t.TempDir(), t.TempDir()
+		t.Run(fmt.Sprintf("%s overlay=%t %s", tc.file, tc.overlay, tc.body), func(t *testing.T) {
+			if runtime.GOOS == "windows" {
+				t.Skip("Unix XDG configuration layout")
+			}
+			root, config, system := t.TempDir(), t.TempDir(), t.TempDir()
 			t.Setenv("XDG_CONFIG_HOME", config)
+			systemDirs := system
 			file := filepath.Join(root, tc.file)
-			if tc.file == "user" {
+			switch tc.file {
+			case "user":
 				file = filepath.Join(config, "uv", "uv.toml")
+			case "system":
+				file = filepath.Join(system, "uv", "uv.toml")
+			case "relative system":
+				systemDirs = "relative"
+				file = filepath.Join(root, systemDirs, "uv", "uv.toml")
+			case "second system":
+				first := t.TempDir()
+				writeRunnerFile(t, filepath.Join(first, "uv", "uv.toml"), "concurrent-downloads = 2\n")
+				systemDirs = first + string(os.PathListSeparator) + system
+				file = filepath.Join(system, "uv", "uv.toml")
 			}
 			writeRunnerFile(t, file, tc.body)
-			_, err := uvRunnerIndexes(root, uvRunnerArgs{}, []string{"UV_DEFAULT_INDEX=http://127.0.0.1:1/simple"})
+			_, err := uvRunnerIndexes(root, uvRunnerArgs{overlay: tc.overlay}, []string{
+				"UV_DEFAULT_INDEX=http://127.0.0.1:1/simple", "XDG_CONFIG_HOME=" + config, "XDG_CONFIG_DIRS=" + systemDirs,
+			})
 			if (err == nil) != tc.allowed {
 				t.Fatalf("allowed=%t, got %v", tc.allowed, err)
 			}

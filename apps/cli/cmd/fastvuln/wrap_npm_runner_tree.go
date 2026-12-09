@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -256,10 +257,15 @@ func npmRunnerInstalledClosure(root string, lock map[string]npmRunPackage, roots
 		if err != nil || p.Name != npmTreeName(key) || p.Version != record.Version {
 			return runnerRefusal("the installed npm runner tree differs from its lock")
 		}
-		if resolved, err := runnerLocalPath(root, dir); err != nil {
+		resolved, err := runnerLocalPath(root, dir)
+		if err != nil {
 			return err
-		} else if base, err := filepath.EvalSymlinks(root); err != nil || resolved != filepath.Join(base, filepath.FromSlash(key)) {
+		}
+		if base, err := filepath.EvalSymlinks(root); err != nil || resolved != filepath.Join(base, filepath.FromSlash(key)) {
 			return runnerRefusal("cannot verify an npm runner package reached through a link")
+		}
+		if err := npmRunnerCheckModuleLayout(resolved); err != nil {
+			return err
 		}
 		out[key] = p
 		for i, deps := range []map[string]string{p.Dependencies, p.OptionalDependencies, p.PeerDependencies} {
@@ -307,6 +313,39 @@ func npmRunnerInstalledClosure(root string, lock map[string]npmRunPackage, roots
 		}
 	}
 	return out, nil
+}
+
+// Imports can start beside a launcher or helper, not just at the package
+// root. A second module directory inside a package can change the lookup
+// without changing the lock. Refuse that layout, including aliases to code
+// outside the part of the package inspected here.
+func npmRunnerCheckModuleLayout(root string) error {
+	return filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return fmt.Errorf("cannot verify npm runner module layout: %w", err)
+		}
+		if path == root {
+			return nil
+		}
+		if strings.EqualFold(entry.Name(), "node_modules") {
+			if filepath.Dir(path) == root && entry.IsDir() {
+				return fs.SkipDir // Ordinary installed edges are checked separately.
+			}
+			return runnerRefusal("cannot verify an npm module search path inside a package subdirectory")
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			target, err := runnerLocalPath(root, path)
+			if err != nil {
+				return runnerRefusal("cannot verify a linked npm runner package file")
+			}
+			relative, err := filepath.Rel(root, target)
+			first, _, _ := strings.Cut(relative, string(filepath.Separator))
+			if err != nil || strings.EqualFold(first, "node_modules") {
+				return runnerRefusal("cannot verify a linked npm runner package file")
+			}
+		}
+		return nil
+	})
 }
 
 // Follow the installed search path, not the lockfile's preferred edge.
