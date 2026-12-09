@@ -139,7 +139,7 @@ The report follows a [versioned schema](reference.md#json-report): one result pe
 
 ## Next
 
-- Turn it into a gate: [CI](ci.md).
+- Turn it into a gate that runs before the install: [CI](ci.md).
 - Block installs: [install hooks](install-hooks.md) and the [Bun scanner](bun.md).
 - Keep the database current and watch it: [Keep the database fresh](freshness.md).
 - Before you rely on it: the [security guide](security.md).

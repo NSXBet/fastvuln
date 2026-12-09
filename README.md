@@ -103,8 +103,23 @@ fastvuln scan --strict --sync .
 
 `--strict` also exits 2 for an unknown verdict or a skipped entry, such as a
 range in requirements.txt. `--json` writes a report that follows
-[`docs/schema/check-output.v1.json`](docs/schema/check-output.v1.json). A
-GitHub Actions example is in the [CI guide](apps/docs-web/content/ci.md).
+[`docs/schema/check-output.v1.json`](docs/schema/check-output.v1.json).
+
+Run the gate before the install. The scan reads the lockfile and needs
+nothing installed, so the job can refuse a dependency before `bun install`,
+`npm ci`, `pnpm install`, `uv sync` or `pip install` runs a single install
+script. In GitHub Actions, the action is the step right after checkout:
+
+```yaml
+- uses: actions/checkout@<commit>
+- uses: NSXBet/fastvuln@<commit of the v1.2.3 tag>
+  with:
+    version: v1.2.3
+- run: bun install --frozen-lockfile
+```
+
+The [CI guide](apps/docs-web/content/ci.md) has the inputs, the shims for
+the installs that follow, other CI systems, and what a refusal means.
 
 ## Keep the database fresh
 

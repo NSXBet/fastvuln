@@ -18,10 +18,15 @@ const ways: Omit<Way, "html">[] = [
   {
     id: "ci",
     label: "CI gate",
-    lang: "sh",
-    code: `fastvuln scan --strict --sync .
-# 0 clean · 1 vulnerable or malicious · 2 no answer`,
-    note: "Fail the job on any non-zero exit.",
+    lang: "yaml",
+    code: `- uses: actions/checkout@<commit>
+# the gate reads the lockfile: nothing is installed yet
+- uses: NSXBet/fastvuln@<commit>
+  with:
+    version: v1.2.3
+# a refused dependency stops the job before this runs
+- run: bun install --frozen-lockfile`,
+    note: "The gate goes before the install, so no install script runs on a refused package.",
     link: { href: "/ci", text: "The CI guide has a full workflow" },
   },
   {
