@@ -169,7 +169,7 @@ fastvuln does not check them for vulnerabilities.
 |---|---|---|
 | npm | `install` and its aliases (`i`, `add`, ...), `ci`, `update`, `install-test`, `install-ci-test`, with or without `-g` | `npx` and `npm exec`, `npm init` and `npm create`, `npm audit fix`, `npm dedupe`, `npm link`, `npm rebuild` |
 | pip | `pip install` | `pip download`, `pip wheel`, and `python -m pip`, which never starts the wrapper |
-| uv | `uv sync`, project commands through `uv run`, `uv add` when it syncs, `uv pip install`, `uv pip sync` | `uvx`, `uv tool`, `uv build`, commands that only resolve or edit the lock |
+| uv | `uv sync`, project commands through `uv run`, `uv add` and `uv remove` when they sync, `uv pip install`, `uv pip sync` | `uvx`, `uv tool`, `uv build`, commands that only resolve or edit the lock |
 
 With the [install proxy](#the-install-proxy) on, the wrapped commands in the last column can be checked when they request a recognized file from a listed registry through it.
 
@@ -210,14 +210,16 @@ The final install uses the staged files and checked versions without
 resolving their dependencies again. For a trusted source archive with
 `#subdirectory=PATH`, it keeps the selected subproject.
 
-`uv sync` and project `uv run` check the dependencies selected for the
+`uv sync`, project `uv run`, and syncing `uv remove` check the dependencies selected for the
 current platform, extras, and groups, including packages already
 installed at the same version. A source-only dependency in an unselected
 extra does not block those installs. `uv run --isolated` checks the
 entire lock because a project sync cannot preview its temporary
 environment. Plain local scripts can run in the checked project
 environment. Creating or updating a lockfile still resolves the whole
-project and may require source metadata.
+project and may require source metadata. The wrapper applies a removal
+without syncing first, then checks the resulting environment. It restores
+the manifest and lockfile if the check refuses the sync.
 
 For code you trust, opt in for one command:
 
@@ -254,7 +256,7 @@ prevent building the project explicitly requested by `uv build`.
 | `uv run` needs to sync but `uv.lock` is missing or out of date | Run `fastvuln uv sync` or `uv lock`, then retry. The wrapper does not silently use a stale lock. |
 | `uv sync --locked` or `--frozen` without an existing lock | Create it with `uv lock`, or run `fastvuln uv sync` without those flags. For `--dry-run` or `--check`, create the lock first and include `--locked`. |
 | Upgrade flags on `uv sync` or `uv run` | Run `uv lock --upgrade`, `uv lock --upgrade-package PACKAGE`, or `uv lock --upgrade-group GROUP`. Then run `fastvuln uv sync --locked` or retry `uv run` without the upgrade flag. |
-| uv is too old or does not emit the expected JSON preview plan | For checked `uv sync`, project `uv run`, `uv pip install`, and `uv pip sync`, use uv **0.13.12** or newer with the JSON preview format. |
+| uv is too old or does not emit the expected JSON preview plan | For checked `uv sync`, project `uv run`, syncing `uv remove`, `uv pip install`, and `uv pip sync`, use uv **0.13.12** or newer with the JSON preview format. |
 | uv pip's preview does not identify a package's origin | For a trusted source only, set `FASTVULN_ALLOW_SOURCE_BUILD=1` and retry. |
 
 If a trusted command must use a workflow the wrapper cannot check, set
@@ -289,9 +291,9 @@ When the wrapper has a pre-install check, it still runs before the install. `FAS
 - **Which requests.** On those hosts, a request for a package file: an npm tarball, a wheel or a source distribution, read from the file name in the URL. Every other request (package metadata, index pages, the registry's API) is forwarded. A package file whose name or version cannot be read is refused.
 - **Certificates.** The proxy answers for a registry with a certificate from an authority made for that one command. The authority has a root, whose key signs one intermediate and is dropped at once, and that intermediate, whose key stays in memory. The intermediate carries X.509 name constraints for the hosts above, so a tool that trusts the root accepts it for those hosts and for no other. Only public certificates are written, to a directory of your user that is removed when the command exits. npm 11, Node 26, pip 26.2 and uv 0.13 were each run against a certificate from this authority for another host, and each refused it; `mise run e2e` repeats that.
 - **Who can use it.** Only the command it was started for. The proxy URL in the command's environment holds a random secret, and a request without it gets a `407`.
-- **Your settings.** A proxy you already use (`HTTPS_PROXY`, `proxy` in `.npmrc` or in `pip.conf`) stays the way out. For a checked pip install, use `PIP_PROXY` or `pip.conf` for the upstream proxy. The wrapper refuses pip's `--proxy` flag because it would bypass the install proxy. `NO_PROXY` follows the wrapped tool's rules. For intercepted TLS, the proxy uses the wrapped tool's configured CA bundle, or the system roots if none is set. For npm and npx without a `cafile`, `NODE_EXTRA_CA_CERTS` adds roots instead of replacing them. The proxy refuses to start if it cannot reproduce a configured trust policy, including when npm hides a protected proxy setting. The [reference](reference.md#behind-the-install-proxy) lists the variables changed for the child.
+- **Your settings.** A proxy you already use (`HTTPS_PROXY`, `proxy` in `.npmrc` or in `pip.conf`) stays the way out. For pip, the proxy uses `PIP_PROXY`, then the wrapped command's section (such as `[install]` or `[download]`), then `[global]`. A checked install uses its install settings for staging too. The wrapper refuses pip's `--proxy` flag whenever the install proxy is enabled, even if the pre-check is off. Use `PIP_PROXY` or `pip.conf` instead. `NO_PROXY` follows the wrapped tool's rules. For intercepted TLS, the proxy uses the wrapped tool's configured CA bundle, or the system roots if none is set. For npm and npx without a `cafile`, `NODE_EXTRA_CA_CERTS` adds roots instead of replacing them. The proxy refuses to start if it cannot reproduce a configured trust policy, including when npm hides a protected proxy setting. The [reference](reference.md#behind-the-install-proxy) lists the variables changed for the child.
 - **Idle connections.** Uploads, response bodies, tunnels and upgraded connections close after 30 seconds without progress. An idle tunnel alone does not make the install fail.
-- **Startup.** npm and npx need one local npm configuration query before the proxy starts. The query does not contact a registry.
+- **Startup.** npm, npx and pip need one local configuration query before the proxy starts. The query does not contact a registry.
 
 Checked with real npm, npx, pip, uv and uvx against the public registries and in `mise run e2e`. Not on Windows yet.
 
@@ -308,7 +310,7 @@ Registries that are not on the list. Only the four public hosts and the ones in 
 :::
 
 ::: warning Gap
-`NO_PROXY`, and programs that do not use the proxy. The wrapper removes entries that overlap an intercepted host and port. An exception limited to a different port can stay. A script that sets the exceptions again or unsets `HTTPS_PROXY` goes around the proxy. So does a command line with `--proxy` or `--noproxy`, and any program that never reads the proxy variables.
+`NO_PROXY`, and programs that do not use the proxy. The wrapper removes entries that overlap an intercepted host and port. An exception limited to a different port can stay. A script that sets the exceptions again or unsets `HTTPS_PROXY` goes around the proxy. So does a tool that accepts its own `--proxy` or `--noproxy` override, or a program that never reads the proxy variables. Wrapped pip rejects its own `--proxy` override.
 :::
 
 ::: warning Gap
