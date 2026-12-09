@@ -41,7 +41,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--sync-after` | check, scan | `10m` | with `--sync`: poll the stream when the last poll is older than this |
 | `--sync-timeout` | check, scan | `20s` | with `--sync`: give up the sync and answer from the installed database |
 | `--oci` | sync, check, scan, service | `$FASTVULN_OCI_REPO`, else the public stream | the OCI stream to sync from |
-| `--trigger` | sync, check, scan | `$FASTVULN_TRIGGER`, else `cli` | who runs the command, recorded in the metrics log |
+| `--trigger` | sync, check, scan | `$FASTVULN_TRIGGER`, else `cli` | who runs the command, mapped to a known trigger or `other` |
 | `--min-interval` | sync | `1h` | skip the request when the last sync was more recent; `0` always asks |
 | `--force` | sync | off | download every file again, even if unchanged |
 | `--verify` | sync | off | rehash every local file against the manifest, then exit |
@@ -74,7 +74,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_LOG_DIR` | everything | the [metrics log](freshness.md#where-it-is)'s directory, in place of the user state directory |
 | `FASTVULN_LOG_DAYS` | sync | how many days of the metrics log to keep (30) |
 | `FASTVULN_TIMINGS` | check, scan, sync | `1`: print the phases of the command to stderr |
-| `TRACEPARENT` | everything | a W3C trace context the log's line joins; fastvuln sets it for what it starts |
+| `FASTVULN_TRACEPARENT` | metrics | reserved trace context from a direct fastvuln parent, never passed to package managers |
 
 "Hooks" are the Bun scanner, the pnpm and Poetry hooks and the npm, uv and pip wrappers.
 

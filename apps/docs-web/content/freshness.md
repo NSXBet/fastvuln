@@ -71,11 +71,11 @@ On Linux this writes a systemd user timer (`fastvuln-sync.timer`), on macOS a la
 
 ## Metrics
 
-fastvuln keeps a log of what it did on this machine, for you to read. Nothing is sent anywhere: the log is a file, and only `fastvuln stats` and `fastvuln trace` read it.
+fastvuln keeps a log of what it did on this machine, for you to read. Nothing is sent anywhere: the log is a file, and `fastvuln stats` and `fastvuln trace` read it, and `status` shows its last sync.
 
-Every sync, check and scan writes one line, once its answer is out: when, who ran it (`--trigger`: `cli`, `timer`, `install:bun`, `install:pnpm`, …), how long the command and the whole process took, the CPU time and peak memory, the outcome, how many packages were checked, how many were vulnerable or malicious, the exit code, the data age, the ids of the advisories found, and the phases the time went to. A command that fails before it has an answer writes its line too, with an `error_code`: `timeout`, `dns`, `network`, `http_4xx`, `http_5xx`, `checksum`, `rollback`, `backoff`, `disk`, `lock`, `canceled`, `usage` or `other`.
+Every sync, check, scan, and package-manager wrapper records one best-effort line after it has an answer. The line shows when it started, its trigger, command and process durations, CPU time, peak memory, outcome, finding counts, exit code, data age, and phases. Early failures record an `error_code` from a fixed set.
 
-Package names, versions and paths are never written. Phases carry only numbers, true or false, and a fixed set of words (`fresh`, `stale`, `installed`, `failed`, …); the one free text, the error message of a failure, is cut to 200 characters, with your home directory written `~` and the cache directory left out, and it never leaves the file: `stats`, `trace` and `status --json` show the error code instead.
+The log never records package names, versions, paths, advisory IDs, or error messages. Recognized triggers are `cli`, `ci`, `timer`, `install:bun`, `install:npm`, `install:pip`, `install:pnpm`, `install:poetry`, and `install:uv`. Unknown values become `other`. A Unix wrapper records its decision before handing off to the package manager. Its line does not report the package manager's exit code.
 
 ### Where it is
 
@@ -91,7 +91,9 @@ The log is a file per day, by UTC date, in your user state directory, shared by 
 ~/.local/state/fastvuln/logs/events-2026-12-09.jsonl
 ```
 
-`FASTVULN_LOG_DIR` puts it elsewhere. The directory is readable only by you, the files too. A sync deletes the files older than 30 days (`FASTVULN_LOG_DAYS` changes it), and the oldest ones first while the directory holds more than 32 MiB; never the files of today and yesterday, which a running command may still be writing. `FASTVULN_NO_EVENTS=1` turns the log off.
+`FASTVULN_LOG_DIR` puts it elsewhere. The log directory must belong to you and cannot be writable by group or other users on Unix. Symlinked directories and files are refused, as are daily files that are not private regular files. The daily file is selected when the record is written, not when the command starts.
+
+The first logging command each UTC day attempts cleanup. It deletes files older than 30 days (`FASTVULN_LOG_DAYS` changes this), then the oldest files if the total exceeds 32 MiB. It spares yesterday's, today's, and future-dated files. `FASTVULN_NO_EVENTS=1` disables metrics I/O, including cleanup.
 
 ### A line
 
@@ -107,7 +109,6 @@ One line is one command, as JSON. This one, spread over several lines here, is a
  "os": "linux", "arch": "amd64",
  "queries": 1, "vulnerable": 1, "exit": 1, "database": "fresh",
  "age_seconds": 5915,
- "advisories": ["GHSA-35jh-r3h4-6jhm", "GHSA-r5fr-rjxr-66jc"],
  "severities": {"high": 2},
  "spans": [
   {"name": "flags", "start_us": 2, "dur_us": 7, "parent": -1},
@@ -126,7 +127,7 @@ One line is one command, as JSON. This one, spread over several lines here, is a
 
 `spans` are the phases, in the order they started: `start_us` counts from the start of the command, `parent` is the index of the enclosing phase (`-1` for none). A check goes through `flags`, `db.locate`, `refresh` (the sync of `--sync`), `check` with `db.open`, `check.lookup` and `db.close` inside, and `report.render`; a scan reads its lockfiles in `lockfile.parse` first. `process_us` counts from the start of the program, `duration_us` from the start of the command; the CPU time and the peak memory are not recorded on Windows.
 
-`trace_id` and `span_id` follow [W3C trace context](https://www.w3.org/TR/trace-context/). Started with a `TRACEPARENT` in its environment, fastvuln joins that trace (`parent_span_id`), and it passes its own `TRACEPARENT` to what it starts: the package manager behind a wrapper, and so the check a hook runs during that install, land in one trace.
+`trace_id` and `span_id` follow [W3C trace context](https://www.w3.org/TR/trace-context/). fastvuln ignores generic `TRACEPARENT` and reserves `FASTVULN_TRACEPARENT` for a direct fastvuln parent. It passes neither value to package managers or install scripts.
 
 ### Reading it
 
@@ -138,9 +139,8 @@ One line is one command, as JSON. This one, spread over several lines here, is a
 | checks | count; packages checked; p50 and p95 duration; microseconds per package; how many synced first (and the p95 of that sync); how many syncs failed; exits `0`/`1`/`2`; p95 of the data age |
 | process | per kind of command: count; how many failed before an answer; p50, p95 and max of the whole process; p50 of the command itself and of the CPU time; p95 of the peak memory |
 | phases | per kind of command and phase: count; p50, p95 and max; its share of the commands' time |
-| findings | the advisory ids found, by how many checks found them |
 
-It answers: did syncs run and how long did they take, did any happen in the middle of an install, how long a check takes per install and per package and where that time goes, what was blocked and how old the data was when it answered. `--json` prints the same summary for a dashboard, with the format version of the lines it read and how many it skipped; `--events` prints the lines, without the error messages.
+It answers: did syncs run and how long did they take, did any happen in the middle of an install, how long a check takes per install and per package and where that time goes, what was blocked and how old the data was when it answered. `--json` prints the same summary for a dashboard, with the format version of the lines it read and how many it skipped; `--events` prints the logged records as JSON lines.
 
 `fastvuln trace` prints the phases of the last command, `--last 5` of the last five, `--kind sync` only syncs, and `--json` the lines themselves:
 
@@ -160,4 +160,4 @@ check 2026-12-09 00:45:11.331 by cli, exit 1: command 0.228 ms, ...
 
 `FASTVULN_TIMINGS=1` prints the same tree to stderr after any check, scan or sync.
 
-Writing the line costs about a tenth of a millisecond of a 2 ms check, as much as the log cost before it had phases: the phases are kept in memory while the command runs, and the line is written in one write once the answer is printed. A disk that does not take it within 10 ms loses the line, not the install's time.
+After the answer is ready, fastvuln waits up to 10 ms for metrics encoding, storage, cleanup, and optional timings output. It cannot cancel a system call already in progress. A log failure does not alter the answer or exit code.
