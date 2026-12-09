@@ -49,11 +49,13 @@ type installPlan struct {
 	// resolve, when set, asks the tool what it would install, running it
 	// with env (nil: the default package manager environment). It may
 	// rewrite files (a lockfile, a manifest); restore puts them back.
-	resolve    func(ctx context.Context, env []string) ([]fastvuln.Query, error)
-	backup     []string // files resolve may rewrite, restored when refused
-	policyFile string
-	python     *pythonInstall
-	pip        *pipReplay
+	resolve       func(ctx context.Context, env []string) ([]fastvuln.Query, error)
+	backup        []string // files resolve may rewrite, restored when refused
+	rollbackFinal bool     // keep the snapshots until the final child succeeds
+	finalBackup   savedFiles
+	policyFile    string
+	python        *pythonInstall
+	pip           *pipReplay
 }
 
 func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -125,6 +127,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	if db != nil {
 		ctx = db.ctx
 	}
+	var finalBackup savedFiles
 	if precheck {
 		plan, err := planInstall(tool, bin, args)
 		if err != nil {
@@ -136,6 +139,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 			if code := checkInstallWithProxy(l, plan, db, env, session.through(stderr), session); code != 0 {
 				return session.finish(l, code, false, stderr)
 			}
+			finalBackup = plan.finalBackup
 			if plan.pip != nil {
 				toolCode, childExit := plan.pip.run(ctx, bin, name, env, session, stdin, stdout, stderr)
 				if session != nil {
@@ -156,15 +160,22 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 			}
 		}
 	}
-	if session == nil {
-		if env == nil {
-			env = packageManagerEnv()
-		}
+	if env == nil {
+		env = packageManagerEnv()
+	}
+	if session == nil && finalBackup == nil {
 		return execTool(bin, name, args, env, stdin, stdout, stderr, handoff)
 	}
-	toolCode, childExit := runTool(db.ctx, bin, name, args, env, stdin, stdout, stderr)
+	toolCode, childExit := runTool(ctx, bin, name, args, env, stdin, stdout, stderr)
 	code = session.finish(l, toolCode, true, stderr)
-	l.ev.ChildExit = childExit
+	if session != nil {
+		l.ev.ChildExit = childExit
+	}
+	if code != 0 {
+		// A final proxy refusal may fail a command even if its child
+		// returned zero. Only keep the edits after the final verdict.
+		finalBackup.restoreReporting(stderr)
+	}
 	return code
 }
 
@@ -193,9 +204,7 @@ func checkInstallWithProxy(l *cmdLog, plan *installPlan, db *installDB, env []st
 		return l.fail(err)
 	}
 	refuse := func(code int) int {
-		if err := saved.restore(); err != nil {
-			fmt.Fprintf(stderr, "fastvuln: restore: %v\n", err)
-		}
+		saved.restoreReporting(stderr)
 		return code
 	}
 	var queries []fastvuln.Query
@@ -268,6 +277,9 @@ func checkInstallWithProxy(l *cmdLog, plan *installPlan, db *installDB, env []st
 	if rep.Strict && rep.Summary.Unknown > 0 {
 		fmt.Fprintln(stderr, "fastvuln: refusing unknown verdicts under FASTVULN_STRICT")
 		return refuse(fastvuln.ExitNoAnswer)
+	}
+	if plan.rollbackFinal {
+		plan.finalBackup = saved
 	}
 	return 0
 }
@@ -940,6 +952,12 @@ func on(v string) bool  { return v == "1" || v == "true" || v == "yes" }
 
 // savedFiles are files as they were before a resolution step.
 type savedFiles map[string][]byte // nil content: the file did not exist
+
+func (s savedFiles) restoreReporting(stderr io.Writer) {
+	if err := s.restore(); err != nil {
+		fmt.Fprintf(stderr, "fastvuln: restore: %v\n", err)
+	}
+}
 
 func saveFiles(paths []string) (savedFiles, error) {
 	s := savedFiles{}

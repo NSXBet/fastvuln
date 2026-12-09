@@ -467,8 +467,8 @@ func uvNoProxyCovers(entry, host string) bool {
 // reaches every host through it, the intercepted ones and the tunnelled
 // ones, so it keeps its meaning. tool is the configuration of the wrapped
 // tool: its own proxy setting wins over the environment, as it does for the
-// tool. The result is nil for a host the user's NO_PROXY covers (that host
-// is reached directly, as before) and when there is no proxy.
+// tool. The result is nil when there is no proxy or when the tool would
+// honor a matching NO_PROXY entry.
 func UpstreamProxy(env Env, tool ToolConfig) (func(scheme, authority string) *url.URL, error) {
 	parse := func(name, v string) (*url.URL, error) {
 		if v == "" {
@@ -496,6 +496,11 @@ func UpstreamProxy(env Env, tool ToolConfig) (func(scheme, authority string) *ur
 	}
 	if err := errors.Join(err1, err2); err != nil {
 		return nil, err
+	}
+	if tool.noProxyTool == "pip" && tool.Proxy != "" {
+		// pip disables Requests' trust_env when it sets an explicit
+		// proxy, so environment NO_PROXY does not apply to either scheme.
+		return func(_, _ string) *url.URL { return httpsProxy }, nil
 	}
 	list := env.noProxy(tool.noProxyTool)
 	if tool.NoProxySet {

@@ -28,6 +28,7 @@ export const HASH_PIN = "fv-user-hash";
 export const PRIVATE_WHEEL = "fv-private-wheel";
 export const SUBPROJECT = "fv-subproject";
 export const EDITABLE = "fv-editable";
+export const DEFERRED_BUILD = "fv-deferred-build";
 // BUILD_MARKER's only distribution is an sdist whose in-tree PEP 517 backend
 // appends the hook's name to the file named by MARKER_ENV before doing
 // anything else, so any build of it, even one only for metadata, leaves
@@ -244,6 +245,17 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     data: tgz([{ name: `${sourceDir}/PKG-INFO`, data: `Metadata-Version: 2.2\nName: ${SOURCE_ONLY}\nVersion: ${VERSION}\n` }]),
   });
   distributions.set(BUILD_MARKER, markerSdist());
+  // Static metadata lets uv resolve this archive without running a build.
+  // The final sync needs the build dependency, then hits a missing backend
+  // if the dependency is not refused by the proxy.
+  const deferredDir = `${DEFERRED_BUILD.replaceAll("-", "_")}-${VERSION}`;
+  distributions.set(DEFERRED_BUILD, {
+    file: `${deferredDir}.tar.gz`,
+    data: tgz([
+      { name: `${deferredDir}/PKG-INFO`, data: `Metadata-Version: 2.2\nName: ${DEFERRED_BUILD}\nVersion: ${VERSION}\n\n` },
+      { name: `${deferredDir}/pyproject.toml`, data: `[build-system]\nrequires = ["${PACKAGES.evil}==${VERSION}"]\nbuild-backend = "fixture_backend"\n\n[project]\nname = "${DEFERRED_BUILD}"\nversion = "${VERSION}"\n` },
+    ]),
+  });
   const pinned = wheel(HASH_PIN);
   distributions.set(HASH_PIN, pinned);
   const privateWheel = wheel(PRIVATE_WHEEL);

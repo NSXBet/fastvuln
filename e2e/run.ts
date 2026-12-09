@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { childEnvironment } from "./child-env";
 import { POETRY_VERSION, startWheelIndex } from "./poetry";
-import { BUILD_MARKER, EDITABLE, editableProject, HASH_PIN, MARKER_ENV, PACKAGES, PRIVATE_WHEEL, ROLLOVER, SOURCE_ONLY, startPipTLS, startServer, SUBPROJECT, VERSION } from "./server";
+import { BUILD_MARKER, DEFERRED_BUILD, EDITABLE, editableProject, HASH_PIN, MARKER_ENV, PACKAGES, PRIVATE_WHEEL, ROLLOVER, SOURCE_ONLY, startPipTLS, startServer, SUBPROJECT, VERSION } from "./server";
 
 const ROOT = resolve(import.meta.dir, "..");
 const WORK = mkdtempSync(join(tmpdir(), "fastvuln-e2e-"));
@@ -690,6 +690,31 @@ for (const m of managers) {
         ok: memberOK, ms: memberRemove.ms, out: memberRemove.out,
         detail: `exit ${memberRemove.code}${memberOK ? "" : `\n${indent(memberRemove.out)}`}` });
 
+      for (const proxy of [true, false]) {
+        const dir = join(WORK, "cases", `uv-remove-final-failure-${proxy}`);
+        mkdirSync(dir, { recursive: true });
+        pyproject(dir, "", [`${PACKAGES.clean}==${VERSION}`, `${DEFERRED_BUILD}==${VERSION}`]);
+        const manifestPath = join(dir, "pyproject.toml"), lockPath = join(dir, "uv.lock");
+        const removeEnv = { ...uvEnv, UV_CACHE_DIR: join(dir, "cache"), FASTVULN_ALLOW_SOURCE_BUILD: "1" };
+        if (proxy) await must("uv: seed the final sync rollback lock", run(["uv", "lock"], { cwd: dir, env: removeEnv }));
+        const before = readFileSync(manifestPath, "utf8");
+        const lockBefore = proxy ? readFileSync(lockPath, "utf8") : undefined;
+        const r = await run(["fastvuln", "uv", "remove", PACKAGES.clean], { cwd: dir, env: {
+          ...removeEnv, FASTVULN_PROXY: proxy ? "1" : "0", FASTVULN_PROXY_DEBUG: proxy ? "1" : "0",
+          FASTVULN_PROXY_HOSTS: `pypi=${new URL(server.url).host}`,
+        } });
+        const finalFailure = r.out.includes(`Building ${DEFERRED_BUILD}==${VERSION}`) && (proxy
+          ? /fastvuln proxy: refuse.*fv_evil.*MAL-2026-e2e/s.test(r.out)
+          : r.out.includes("fixture_backend"));
+        const manifestRestored = readFileSync(manifestPath, "utf8") === before;
+        const lockRestored = lockBefore === undefined ? !existsSync(lockPath) : readFileSync(lockPath, "utf8") === lockBefore;
+        const ok = r.code !== 0 && finalFailure && manifestRestored && lockRestored;
+        if (!ok) failed = true;
+        results.push({ manager: m.name, case: `uv remove: rollback after final sync ${proxy ? "proxy refusal" : "failure"}`,
+          ok, ms: r.ms, out: r.out,
+          detail: `exit ${r.code}, final failure ${finalFailure}, manifest restored ${manifestRestored}, lock restored ${lockRestored}${ok ? "" : `\n${indent(r.out)}`}` });
+      }
+
       const runDir = join(WORK, "cases", "uv-stale-run");
       mkdirSync(runDir, { recursive: true });
       pyproject(runDir);
@@ -909,6 +934,10 @@ const proxyCases: ProxyCase[] = [
   { tool: "pip", name: "proxy: pip download uses its own upstream", pkg: "clean",
     project: (dir) => writeFileSync(join(dir, "pip.conf"), `[install]\nproxy = http://127.0.0.1:1\n[download]\nproxy = ${userProxyURL}\n`),
     env: (dir) => ({ PIP_CONFIG_FILE: join(dir, "pip.conf") }),
+    cmd: (pkg) => ["fastvuln", "pip", "download", "--no-deps", "-d", "out", `${pkg}==${VERSION}`],
+    want: "ok", says: proxyAllowed, served: true, via: true },
+  { tool: "pip", name: "proxy: explicit pip upstream wins over NO_PROXY", pkg: "clean",
+    env: () => ({ PIP_PROXY: userProxyURL, NO_PROXY: "127.0.0.1" }),
     cmd: (pkg) => ["fastvuln", "pip", "download", "--no-deps", "-d", "out", `${pkg}==${VERSION}`],
     want: "ok", says: proxyAllowed, served: true, via: true },
   { tool: "pip", name: "proxy, warm cache: the pre-install check still refuses", pkg: "evil",

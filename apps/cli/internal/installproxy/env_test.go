@@ -403,6 +403,29 @@ func TestUpstreamProxy(t *testing.T) {
 	}
 }
 
+func TestPipExplicitUpstreamIgnoresNoProxy(t *testing.T) {
+	const explicit = "http://explicit-proxy.example:8080"
+	env := Env{"HTTP_PROXY=http://env-proxy.example:8080", "HTTPS_PROXY=http://env-proxy.example:8080", "NO_PROXY=registry.example"}
+	withExplicit := Settings{Pip: ToolConfig{Proxy: explicit}}
+	via, err := UpstreamProxy(env, withExplicit.For("pip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scheme := range []string{"http", "https"} {
+		if proxy := via(scheme, "registry.example"); proxy == nil || proxy.String() != explicit {
+			t.Errorf("explicit pip upstream for %s: got %v, want %s", scheme, proxy, explicit)
+		}
+	}
+
+	via, err = UpstreamProxy(env, (Settings{}).For("pip"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if proxy := via("https", "registry.example"); proxy != nil {
+		t.Errorf("environment-only pip upstream: got %v, want NO_PROXY bypass", proxy)
+	}
+}
+
 func TestUpstreamNoProxyKeepsPortScope(t *testing.T) {
 	const proxy = "http://proxy.example:3128"
 	via, err := UpstreamProxy(Env{"HTTPS_PROXY=" + proxy, "HTTP_PROXY=" + proxy,
