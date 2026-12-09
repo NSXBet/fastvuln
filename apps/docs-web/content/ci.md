@@ -31,21 +31,21 @@ jobs:
     env:
       FASTVULN_VERSION: <release tag> # one you reviewed, such as v1.2.3
     steps:
-      # actions/checkout v4.4.0
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Install fastvuln
-        run: |
-          base=https://raw.githubusercontent.com/NSXBet/fastvuln
-          curl -fsSL "$base/$FASTVULN_VERSION/install.sh" | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Scan
-        run: fastvuln scan --strict --sync --json . > fastvuln.json
-      # actions/upload-artifact v4.6.2
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: fastvuln-report
-          path: fastvuln.json
+    # actions/checkout v4.4.0
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+    - name: Install fastvuln
+      run: |
+        base=https://raw.githubusercontent.com/NSXBet/fastvuln
+        curl -fsSL "$base/$FASTVULN_VERSION/install.sh" | sh
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+    - name: Scan
+      run: fastvuln scan --strict --sync --json . > fastvuln.json
+    # actions/upload-artifact v4.6.2
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      if: always()
+      with:
+        name: fastvuln-report
+        path: fastvuln.json
 ```
 
 Run it on pull requests and on a schedule, and make the job a required status check: a gate nobody is required to pass protects nothing. Pin `FASTVULN_VERSION` to a release: the install script and the binary then both come from that tag, and the script checks the binary against the `checksums.txt` of the release.

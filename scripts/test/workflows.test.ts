@@ -31,9 +31,9 @@ describe("the workflows", () => {
     const loose: string[] = [];
     for (const l of lines) {
       const setup = l.text.match(/\b(?:node|python)-version:\s*"?([^"\s]+)"?/);
-      if (setup && !exact.test(setup[1])) loose.push(`${l.at} ${l.text.trim()}`);
+      if (setup && !exact.test(setup[1] ?? "")) loose.push(`${l.at} ${l.text.trim()}`);
       for (const m of l.text.matchAll(/\bnpm install -g (\S+)|\bpipx install (\S+)/g)) {
-        const spec = m[1] ?? m[2];
+        const spec = m[1] ?? m[2] ?? "";
         const version = spec.split(/@|==/).at(-1) ?? "";
         if (!/@|==/.test(spec.slice(1)) || !exact.test(version)) loose.push(`${l.at} ${spec}`);
       }
