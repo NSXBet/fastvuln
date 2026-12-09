@@ -43,7 +43,8 @@ func TestPnpmBlocksFeedV1WithoutOSVLink(t *testing.T) {
 	const js = `
 const { EventEmitter } = require("node:events");
 const { PassThrough } = require("node:stream");
-const hello = { schema_version: 1, database: { status: "fresh" }, results: [] };
+const mode = process.argv[2];
+const hello = { schema_version: 1, database: { status: mode === "missing" ? "missing" : "fresh" }, results: [] };
 const finding = { ids: ["AIKIDO-MALWARE"], kind: "malware", severity: "unknown" };
 const emit = (out, report) => out.write(JSON.stringify(report) + "\n");
 require("node:child_process").spawn = () => {
@@ -55,6 +56,7 @@ require("node:child_process").spawn = () => {
   setImmediate(() => emit(child.stdout, hello));
   child.stdin.once("data", () => {
     const result = { ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable", findings: [finding] };
+    if (mode !== "fresh") result.reason = "no_database";
     emit(child.stdout, { ...hello, results: [result] });
   });
   return child;
@@ -63,7 +65,9 @@ const { hooks } = require(process.argv[1]);
 hooks.readPackage({ name: "fixture", version: "1.0.0", dist: {} }).then(
   () => { process.exitCode = 1; },
   (err) => {
-    if (!err.message.includes("AIKIDO-MALWARE") || err.message.includes("osv.dev")) {
+    const finding = err.message.indexOf("AIKIDO-MALWARE");
+    const refusal = mode === "missing" ? "no local database" : "no npm data";
+    if (finding < 0 || err.message.includes("osv.dev") || (mode !== "fresh" && err.message.indexOf(refusal) <= finding)) {
       console.error(err);
       process.exitCode = 1;
     } else {
@@ -76,10 +80,50 @@ hooks.readPackage({ name: "fixture", version: "1.0.0", dist: {} }).then(
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, mode := range []string{"fresh", "coverage", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), node, "-e", js, path, mode)
+			cmd.Env = append(os.Environ(), "FASTVULN_HOOK=1", "FASTVULN_FATAL_SEVERITY=none")
+			out, err := cmd.CombinedOutput()
+			if err != nil || !strings.Contains(string(out), "feed finding refused") {
+				t.Fatalf("pnpm hook: %v: %s", err, out)
+			}
+		})
+	}
+}
+
+func TestPnpmInheritsSuppressionNotice(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node not installed")
+	}
+	const js = `
+const subprocess = require("node:child_process");
+const spawn = subprocess.spawn;
+subprocess.spawn = (_bin, _args, opts) => spawn(process.execPath, ["-e", [
+  'const hello = { schema_version: 1, database: { status: "fresh" }, results: [] };',
+  'console.log(JSON.stringify(hello));',
+  'process.stdin.once("data", () => {',
+  '  console.error(\'fastvuln: suppressed "AIKIDO-MALWARE" for "npm" "fixture"@"1.0.0"\');',
+  '  console.log(JSON.stringify(hello));',
+  '  process.stdin.pause();',
+  '});',
+].join("\n")], opts);
+const { hooks } = require(process.argv[1]);
+hooks.readPackage({ name: "fixture", version: "1.0.0", dist: {} }).then(
+  () => console.log("install allowed"),
+  (err) => { console.error(err); process.exitCode = 1; },
+);
+`
+	path, err := filepath.Abs("hooks/pnpmfile.cjs")
+	if err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.CommandContext(t.Context(), node, "-e", js, path)
-	cmd.Env = append(os.Environ(), "FASTVULN_HOOK=1", "FASTVULN_FATAL_SEVERITY=none")
+	cmd.Env = append(os.Environ(), "FASTVULN_HOOK=1")
 	out, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "feed finding refused") {
+	if err != nil || !strings.Contains(string(out), "install allowed") ||
+		strings.Count(string(out), `fastvuln: suppressed "AIKIDO-MALWARE"`) != 1 {
 		t.Fatalf("pnpm hook: %v: %s", err, out)
 	}
 }
@@ -100,20 +144,36 @@ plugin = ModuleType("poetry.plugins.application_plugin")
 plugin.ApplicationPlugin = object
 sys.modules[plugin.__name__] = plugin
 hook = runpy.run_path(sys.argv[1])
+mode = sys.argv[2]
 finding = {"ids": ["AIKIDO-MALWARE"], "kind": "malware", "severity": "unknown"}
 result = {"ecosystem": "PyPI", "name": "fixture", "version": "1.0", "verdict": "vulnerable", "findings": [finding]}
-report = {"schema_version": 1, "database": {"status": "fresh"}, "results": [result]}
-subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(a, 1, json.dumps(report), "")
+report = {"schema_version": 1, "database": {"status": "missing" if mode == "missing" else "fresh"}, "results": [result]}
+if mode in ("coverage", "missing"):
+    result["reason"] = "no_database"
+notice = 'fastvuln: suppressed "AIKIDO-MALWARE" for "PyPI" "fixture"@"1.0"'
+if mode == "suppressed":
+    result.update(verdict="not_vulnerable", findings=[])
+subprocess.run = lambda *a, **kw: subprocess.CompletedProcess(a, 0 if mode == "suppressed" else 1, json.dumps(report), "unrelated\n" + notice + "\n" if mode == "suppressed" else "")
+warnings = []
 try:
-    hook["check"]([], print)
+    hook["check"]([], warnings.append)
 except hook["FastvulnBlocked"] as err:
+    assert mode != "suppressed", err
     assert "AIKIDO-MALWARE" in str(err) and "osv.dev" not in str(err), err
+    if mode in ("coverage", "missing"):
+        refusal = "no local database" if mode == "missing" else "no PyPI data"
+        assert str(err).find(refusal) > str(err).find("AIKIDO-MALWARE"), err
 else:
-    raise AssertionError("Poetry hook did not refuse feed finding")
+    assert mode == "suppressed", "Poetry hook did not refuse feed finding"
+    assert warnings == [notice], warnings
 `
-	cmd := exec.CommandContext(t.Context(), python, "-B", "-c", py, "hooks/poetry/fastvuln_poetry.py")
-	cmd.Env = append(os.Environ(), "FASTVULN_FATAL_SEVERITY=none")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("Poetry hook: %v: %s", err, out)
+	for _, mode := range []string{"fresh", "coverage", "missing", "suppressed"} {
+		t.Run(mode, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), python, "-B", "-c", py, "hooks/poetry/fastvuln_poetry.py", mode)
+			cmd.Env = append(os.Environ(), "FASTVULN_FATAL_SEVERITY=none")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("Poetry hook: %v: %s", err, out)
+			}
+		})
 	}
 }

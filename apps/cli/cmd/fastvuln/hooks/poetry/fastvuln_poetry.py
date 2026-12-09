@@ -76,14 +76,13 @@ def check(qs: list[dict], warn) -> None:
         raise FastvulnBlocked(f"fastvuln check failed (exit {proc.returncode}): {proc.stderr.strip()[:300]}")
 
     for line in proc.stderr.splitlines():
-        if line.startswith(("fastvuln: aikido ", "aikido: sync failed:")):
+        if line.startswith(("fastvuln: suppressed ", "fastvuln: aikido ", "aikido: sync failed:")):
             warn(line)
     sync = report.get("sync") or {}
     if sync.get("error"):
         warn(f"fastvuln: sync failed ({sync['error']}); checking against the installed database")
     db = report["database"]
-    if db["status"] == "missing":
-        raise FastvulnBlocked("fastvuln: no local database; run `fastvuln sync`")
+    missing_osv = "fastvuln: no local database; run `fastvuln sync`" if db["status"] == "missing" else ""
     if db["status"] == "stale":
         age = db.get("age_seconds")
         msg = f"fastvuln: vulnerability database is stale (verified {round(age / 3600) if age is not None else '?'}h ago); run `fastvuln sync`"
@@ -94,8 +93,8 @@ def check(qs: list[dict], warn) -> None:
     threshold = os.environ.get("FASTVULN_FATAL_SEVERITY") or "high"
     blocked = []
     for r in report["results"]:
-        if r.get("reason") == "no_database":
-            raise FastvulnBlocked("fastvuln: the local database has no PyPI data; sync from a stream that publishes PyPI")
+        if not missing_osv and r.get("reason") == "no_database":
+            missing_osv = "fastvuln: the local database has no PyPI data; sync from a stream that publishes PyPI"
         for f in r.get("findings") or []:
             fatal = f["kind"] == "malware" or (threshold != "none" and RANK.get(f["severity"], 0) >= RANK.get(threshold, 3))
             kind = "malicious package" if f["kind"] == "malware" else f"{f['severity']} vulnerability"
@@ -107,7 +106,10 @@ def check(qs: list[dict], warn) -> None:
             else:
                 warn(f"fastvuln: {what}")
     if blocked:
-        raise FastvulnBlocked("fastvuln blocked the install:\n  " + "\n  ".join(blocked))
+        findings = "fastvuln blocked the install:\n  " + "\n  ".join(blocked)
+        raise FastvulnBlocked(findings + "\n" + missing_osv if missing_osv else findings)
+    if missing_osv:
+        raise FastvulnBlocked(missing_osv)
 
 
 def _warn(msg: str) -> None:

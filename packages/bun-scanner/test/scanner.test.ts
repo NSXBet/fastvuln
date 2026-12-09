@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Report, Runner } from "fastvuln-client";
+import { DatabaseMissingError, type Report, type Runner } from "fastvuln-client";
 import { isRegistryVersion, optionsFromEnv, scan } from "../src/scanner.ts";
 import { scanner } from "../src/index.ts";
 
@@ -214,6 +214,27 @@ describe("scan", () => {
       summary: { queries: packages.length, vulnerable: 0, malware: 0, unknown: packages.length },
     });
     expect(scan(packages, { runner: fake(noNpm, 2).runner })).rejects.toThrow("no npm data");
+  });
+
+  test.each(["fresh", "missing"] as const)("shows Aikido malware before refusing missing OSV coverage (%s)", async (status) => {
+    const answer = report({
+      database: { status, max_age_seconds: 7200 },
+      results: [{
+        ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable", reason: "no_database",
+        findings: [{ ids: ["AIKIDO-MALWARE"], kind: "malware", severity: "unknown" }],
+      }],
+      summary: { queries: 1, vulnerable: 1, malware: 1, unknown: 0 },
+    });
+    const diagnostics: string[] = [];
+    await expect(scan([pkg("fixture", "1.0.0")], {
+      runner: fake(answer, 1).runner, fatalSeverity: "none", warn: (m) => diagnostics.push(m),
+    }).catch((err: unknown) => {
+      if (err instanceof Error) diagnostics.push(err.message);
+      throw err;
+    })).rejects.toBeInstanceOf(DatabaseMissingError);
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics[0]).toBe("fastvuln: Malicious package in fixture@1.0.0: AIKIDO-MALWARE");
+    expect(diagnostics[1]).toContain(status === "fresh" ? "no npm data" : "no local vulnerability database");
   });
 
   test("a stale database stops the install; the break-glass warns and reports findings", async () => {

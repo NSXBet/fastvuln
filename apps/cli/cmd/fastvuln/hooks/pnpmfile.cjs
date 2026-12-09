@@ -129,18 +129,23 @@ async function check(queries, log) {
   const hello = await server.ready;
   if (hello.sync && hello.sync.error) warnOnce(log, `fastvuln: sync failed (${hello.sync.error}); checking against the installed database`);
   const db = hello.database;
-  if (db.status === "missing") throw new FastvulnError("fastvuln: no local database; run `fastvuln sync`");
+  let missingOSV = db.status === "missing" ? "fastvuln: no local database; run `fastvuln sync`" : "";
   if (db.status === "stale") {
     const age = db.age_seconds !== undefined ? `${Math.round(db.age_seconds / 3600)}h` : "unknown";
     const msg = `fastvuln: vulnerability database is stale (verified ${age} ago); run \`fastvuln sync\``;
     if (!on(process.env.FASTVULN_ALLOW_STALE)) throw new FastvulnError(msg);
     warnOnce(log, `${msg} (FASTVULN_ALLOW_STALE is set)`);
   }
-  if (queries.length === 0) return;
+  if (queries.length === 0) {
+    if (missingOSV) throw new FastvulnError(missingOSV);
+    return;
+  }
   const report = await server.ask(queries);
   const blocked = [];
   for (const r of report.results) {
-    if (r.reason === "no_database") throw new FastvulnError("fastvuln: the local database has no npm data; sync from a stream that publishes npm");
+    if (!missingOSV && r.reason === "no_database") {
+      missingOSV = "fastvuln: the local database has no npm data; sync from a stream that publishes npm";
+    }
     for (const f of r.findings || []) {
       const fatal = f.kind === "malware" || (fatalSeverity !== "none" && RANK[f.severity] >= (RANK[fatalSeverity] ?? 3));
       const id = f.ids[0];
@@ -150,7 +155,11 @@ async function check(queries, log) {
       else warnOnce(log, `fastvuln: ${what}`);
     }
   }
-  if (blocked.length) throw new FastvulnError(`fastvuln blocked the install:\n  ${blocked.join("\n  ")}`);
+  if (blocked.length) {
+    const findings = `fastvuln blocked the install:\n  ${blocked.join("\n  ")}`;
+    throw new FastvulnError(missingOSV ? `${findings}\n${missingOSV}` : findings);
+  }
+  if (missingOSV) throw new FastvulnError(missingOSV);
 }
 
 function warnOnce(log, msg) {

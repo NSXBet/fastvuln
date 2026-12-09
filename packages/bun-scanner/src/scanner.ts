@@ -1,7 +1,7 @@
 // Maps the packages Bun is about to install onto fastvuln queries, and the
 // findings onto Bun security advisories.
 
-import { Client, type ClientOptions, DatabaseStaleError, type Query, type Severity, requireDatabase } from "fastvuln-client";
+import { Client, type ClientOptions, DatabaseMissingError, DatabaseStaleError, type Finding, type Query, type Result, type Severity, requireDatabase } from "fastvuln-client";
 
 export interface Options extends ClientOptions {
   /** `--max-age` for check, e.g. "2h"; default fastvuln's. */
@@ -64,6 +64,14 @@ export function isRegistryVersion(p: Bun.Security.Package): boolean {
   return /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]*)?$/.test(p.version);
 }
 
+function describeFinding(r: Result, f: Finding): string {
+  const others = [...f.ids.slice(1), ...(f.aliases ?? [])];
+  return (
+    `${f.kind === "malware" ? "Malicious package" : `Vulnerability (${f.severity})`} in ${r.name}@${r.version}: ${f.ids[0] ?? "unknown"}` +
+    (others.length ? ` (also ${others.join(", ")})` : "")
+  );
+}
+
 export async function scan(packages: Bun.Security.Package[], opts: Options = {}): Promise<Bun.Security.Advisory[]> {
   const warn = opts.warn ?? ((m: string) => console.warn(m));
   const seen = new Set<string>();
@@ -99,7 +107,20 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
   });
   if (report.sync?.error) warn(`fastvuln: sync failed (${report.sync.error}); checked against the installed database`);
   const failOnStale = opts.failOnStale ?? true;
-  requireDatabase(report, { failOnStale });
+  try {
+    requireDatabase(report, { failOnStale });
+  } catch (err) {
+    if (err instanceof DatabaseMissingError) {
+      // Bun cannot display advisories from a rejected scan. Report the
+      // feed hits before returning the same mandatory OSV failure.
+      for (const r of report.results) {
+        for (const f of r.findings ?? []) {
+          if (f.ids[0] === "AIKIDO-MALWARE") warn(`fastvuln: ${describeFinding(r, f)}`);
+        }
+      }
+    }
+    throw err;
+  }
   if (report.database.status === "stale") warn(`${new DatabaseStaleError(report.database.age_seconds).message} (FASTVULN_ALLOW_STALE is set)`);
 
   const unknown = (pkg: string, reason: string) => {
@@ -118,11 +139,8 @@ export async function scan(packages: Bun.Security.Package[], opts: Options = {})
     for (const f of r.findings ?? []) {
       const fatal = f.kind === "malware" || (threshold !== "none" && rank[f.severity] >= rank[threshold]);
       const primary = f.ids[0] ?? "unknown";
-      const others = [...f.ids.slice(1), ...(f.aliases ?? [])];
       const url = primary === "AIKIDO-MALWARE" ? null : `https://osv.dev/vulnerability/${encodeURIComponent(primary)}`;
-      const description =
-        `${f.kind === "malware" ? "Malicious package" : `Vulnerability (${f.severity})`} in ${r.name}@${r.version}: ${primary}` +
-        (others.length ? ` (also ${others.join(", ")})` : "");
+      const description = describeFinding(r, f);
       if (!fatal && opts.interactive === false) {
         warn(`fastvuln: ${description}${url ? ` ${url}` : ""}`);
         continue;
