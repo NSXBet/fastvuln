@@ -162,8 +162,8 @@ func uvProbeOutput(args []string) []string {
 	})
 }
 
-func uvWorkspaceDir(bin, project string) (string, error) {
-	cmd := exec.Command(bin, "workspace", "dir", "--offline")
+func uvWorkspaceDir(bin, project string, opts ...string) (string, error) {
+	cmd := exec.Command(bin, append([]string{"workspace", "dir", "--offline"}, opts...)...)
 	cmd.Dir = project
 	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(value string) bool {
 		return strings.HasPrefix(value, "UV_WORKING_DIR=") || strings.HasPrefix(value, "UV_PROJECT=")

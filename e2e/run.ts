@@ -644,6 +644,52 @@ for (const m of managers) {
         ms: unchanged.ms, out: unchanged.out, detail: `exit ${unchanged.code}${blocked ? "" : `\n${indent(unchanged.out)}`}`,
       });
 
+      for (const [label, remove, remaining, proxy] of [
+        ["cached vulnerability refused without proxy", PACKAGES.clean, PACKAGES.vuln, false],
+        ["cached vulnerability refused with proxy", PACKAGES.clean, PACKAGES.vuln, true],
+        ["removing the vulnerability leaves a clean environment", PACKAGES.vuln, PACKAGES.clean, false],
+      ] as const) {
+        const dir = join(WORK, "cases", `uv-remove-${label.replaceAll(" ", "-")}`);
+        mkdirSync(dir, { recursive: true });
+        pyproject(dir, "", [`${remove}==${VERSION}`, `${remaining}==${VERSION}`]);
+        const removeEnv = { ...uvEnv, UV_CACHE_DIR: join(dir, "cache") };
+        await must("uv: seed the remove case cache", run(["uv", "sync"], { cwd: dir, env: removeEnv }));
+        rmSync(join(dir, ".venv"), { recursive: true });
+        const snapshot = (file: string) => readFileSync(join(dir, file), "utf8");
+        const manifest = snapshot("pyproject.toml"), lock = snapshot("uv.lock");
+        const before = server.served().length;
+        const r = await run(["fastvuln", "uv", "remove", "--offline", remove], {
+          cwd: dir, env: { ...removeEnv, FASTVULN_PROXY: proxy ? "1" : "0",
+            FASTVULN_PROXY_HOSTS: `pypi=${new URL(server.url).host}` },
+        });
+        const ok = server.served().length === before && (remaining === PACKAGES.vuln
+          ? r.code === 1 && r.out.includes(`high vulnerability in ${remaining}@${VERSION}`) &&
+            !m.installed(dir, remaining) && manifest === snapshot("pyproject.toml") && lock === snapshot("uv.lock")
+          : r.code === 0 && m.installed(dir, remaining) && !m.installed(dir, remove) &&
+            !snapshot("pyproject.toml").includes(remove) && !snapshot("uv.lock").includes(remove));
+        if (!ok) failed = true;
+        results.push({ manager: m.name, case: `uv remove: ${label}`, ok, ms: r.ms, out: r.out,
+          detail: `exit ${r.code}${ok ? "" : `\n${indent(r.out)}`}` });
+      }
+
+      const workspace = join(WORK, "cases", "uv-remove-workspace");
+      const member = join(workspace, "members", "member");
+      mkdirSync(member, { recursive: true });
+      pyproject(workspace, '\n[tool.uv.workspace]\nmembers = ["members/*"]\n');
+      const memberManifest = join(member, "pyproject.toml");
+      writeFileSync(memberManifest, `[project]\nname = "member"\nversion = "0.1.0"\nrequires-python = ">=3.10"\ndependencies = ["${PACKAGES.clean}==${VERSION}", "${PACKAGES.vuln}==${VERSION}"]\n`);
+      await must("uv: seed the workspace remove lock", run(["uv", "lock"], { cwd: workspace, env: uvEnv }));
+      const workspaceLock = join(workspace, "uv.lock");
+      const manifestBefore = readFileSync(memberManifest, "utf8"), lockBefore = readFileSync(workspaceLock, "utf8");
+      const memberRemove = await run(["fastvuln", "uv", "remove", "--package", "member", PACKAGES.clean], { cwd: workspace, env: uvEnv });
+      const memberOK = memberRemove.code === 1 && memberRemove.out.includes(`high vulnerability in ${PACKAGES.vuln}@${VERSION}`) &&
+        !m.installed(workspace, PACKAGES.vuln) && readFileSync(memberManifest, "utf8") === manifestBefore &&
+        readFileSync(workspaceLock, "utf8") === lockBefore;
+      if (!memberOK) failed = true;
+      results.push({ manager: m.name, case: "uv remove: refusal restores the selected workspace member",
+        ok: memberOK, ms: memberRemove.ms, out: memberRemove.out,
+        detail: `exit ${memberRemove.code}${memberOK ? "" : `\n${indent(memberRemove.out)}`}` });
+
       const runDir = join(WORK, "cases", "uv-stale-run");
       mkdirSync(runDir, { recursive: true });
       pyproject(runDir);
@@ -831,6 +877,16 @@ const proxyCases: ProxyCase[] = [
   // pip: download is not an install command either.
   { tool: "pip", name: "proxy, cold cache: pip download of malware refused", pkg: "evil",
     cmd: (pkg) => ["fastvuln", "pip", "download", "--no-deps", "-d", "out", `${pkg}==${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), served: false },
+  { tool: "pip", name: "proxy: pip download refuses explicit --proxy", pkg: "clean",
+    cmd: (pkg) => ["fastvuln", "pip", "download", "--proxy", userProxyURL, "--no-deps", "-d", "out", `${pkg}==${VERSION}`],
+    want: "refused", says: () => /pip --proxy would override the install proxy.*PIP_PROXY/, served: false },
+  { tool: "pip", name: "proxy-only: pip install refuses explicit --proxy", pkg: "clean",
+    env: () => ({ FASTVULN_HOOK: "0" }),
+    cmd: (pkg) => ["fastvuln", "pip", `--proxy=${userProxyURL}`, "install", "--target", "site", `${pkg}==${VERSION}`],
+    want: "refused", says: () => /pip --proxy would override the install proxy.*PIP_PROXY/, served: false },
+  { tool: "pip", name: "proxy: pip download refuses abbreviated --proxy", pkg: "clean",
+    cmd: (pkg) => ["fastvuln", "pip", "download", `--prox=${userProxyURL}`, "--no-deps", "-d", "out", `${pkg}==${VERSION}`],
+    want: "refused", says: () => /pip --proxy would override the install proxy.*PIP_PROXY/, served: false },
   // A proxy of the user in pip.conf wins over the environment for pip. It
   // must not send pip around the install proxy, and it stays the way out:
   // the install proxy sends its own requests through it.
@@ -845,6 +901,16 @@ const proxyCases: ProxyCase[] = [
   { tool: "pip", name: "proxy: pip preview and staging each download through it", pkg: "clean",
     cmd: (pkg) => ["fastvuln", "pip", "install", "--no-cache-dir", "--target", "site", `${pkg}==${VERSION}`],
     want: "ok", says: proxyAllowedTwice, served: true },
+  { tool: "pip", name: "proxy: pip install uses its own upstream through staging", pkg: "clean",
+    project: (dir) => writeFileSync(join(dir, "pip.conf"), `[global]\nproxy = http://127.0.0.1:1\n[install]\nproxy = ${userProxyURL}\n[download]\nproxy = http://127.0.0.1:1\n`),
+    env: (dir) => ({ PIP_CONFIG_FILE: join(dir, "pip.conf") }),
+    cmd: (pkg) => ["fastvuln", "pip", "install", "--no-cache-dir", "--target", "site", `${pkg}==${VERSION}`],
+    want: "ok", says: proxyAllowedTwice, served: true, via: true },
+  { tool: "pip", name: "proxy: pip download uses its own upstream", pkg: "clean",
+    project: (dir) => writeFileSync(join(dir, "pip.conf"), `[install]\nproxy = http://127.0.0.1:1\n[download]\nproxy = ${userProxyURL}\n`),
+    env: (dir) => ({ PIP_CONFIG_FILE: join(dir, "pip.conf") }),
+    cmd: (pkg) => ["fastvuln", "pip", "download", "--no-deps", "-d", "out", `${pkg}==${VERSION}`],
+    want: "ok", says: proxyAllowed, served: true, via: true },
   { tool: "pip", name: "proxy, warm cache: the pre-install check still refuses", pkg: "evil",
     warm: (pkg) => ["pip", "download", "--no-deps", "-d", "warm", `${pkg}==${VERSION}`],
     cmd: (pkg) => ["fastvuln", "pip", "install", "--target", "site", `${pkg}==${VERSION}`], want: "refused", says: blockedBy("MAL-2026-e2e"), silent: proxyRefused, served: false },

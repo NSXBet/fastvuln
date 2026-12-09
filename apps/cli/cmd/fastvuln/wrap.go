@@ -83,6 +83,14 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 	}
 	handoff := func() { l.finish(&code) }
 	precheck, useProxy := !off(os.Getenv("FASTVULN_HOOK")), proxyWanted()
+	// An explicit pip proxy beats the proxy in the child environment. This
+	// also applies to commands with no precheck and to nested wrappers.
+	if tool == "pip" && on(os.Getenv("FASTVULN_PROXY")) && pipHasProxyFlag(args) {
+		err := errors.New("pip --proxy would override the install proxy; configure your upstream via PIP_PROXY or pip.conf")
+		fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+		l.ev.Proxy = events.ProxyNoAnswer
+		return l.fail(err)
+	}
 	if !precheck && !useProxy {
 		return execTool(bin, name, args, packageManagerEnv(), stdin, stdout, stderr, handoff)
 	}
@@ -124,13 +132,6 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 			return session.finish(l, l.fail(err), false, stderr)
 		}
 		if plan != nil {
-			if plan.pip != nil && on(os.Getenv("FASTVULN_PROXY")) && slices.ContainsFunc(plan.pip.args, func(arg string) bool {
-				return arg == "--proxy" || strings.HasPrefix(arg, "--proxy=")
-			}) {
-				err := errors.New("pip --proxy would override the install proxy; configure your upstream via PIP_PROXY or pip.conf")
-				fmt.Fprintf(stderr, "fastvuln: %v\n", err)
-				return session.finish(l, l.fail(err), false, stderr)
-			}
 			plan.policyFile = policyFile
 			if code := checkInstallWithProxy(l, plan, db, env, session.through(stderr), session); code != 0 {
 				return session.finish(l, code, false, stderr)
@@ -642,7 +643,9 @@ func planUv(bin string, args []string) (*installPlan, error) {
 			}
 			return uvProbe(ctx, bin, env, python.args, len(args)-len(prest), python, false)
 		}}, nil
-	case "lock", "remove", "tree", "export", "check", "audit", "version", "build":
+	case "remove":
+		return planUvRemove(bin, args, rest)
+	case "lock", "tree", "export", "check", "audit", "version", "build":
 		return planUvResolution(args, rest)
 	case "tool", "workspace":
 		child, childArgs, err := uvSubcommand(rest)

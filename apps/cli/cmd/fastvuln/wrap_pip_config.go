@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -15,14 +16,52 @@ type pipConfig map[string]map[string]string
 func readPipConfig(ctx context.Context, bin string, pre, env []string) (pipConfig, error) {
 	// Ask the same interpreter and isolation mode that will run the install.
 	// Never print config values, which can include credentials.
+	out, err := pipConfigList(ctx, bin, pre, env)
+	if err != nil {
+		return nil, pythonWrapperRefusal(fmt.Sprintf("cannot read pip configuration: %v", err))
+	}
+	return parsePipConfig(out)
+}
+
+func pipConfigList(ctx context.Context, bin string, pre, env []string) (string, error) {
 	cmd := resolutionCommand(ctx, bin, append(slices.Clone(pre), "config", "list")...)
 	cmd.Env = resolutionEnv(env)
 	cmd.Stderr = &bytes.Buffer{}
 	out, err := cmd.Output()
+	return string(out), err
+}
+
+// readPipUpstream uses the selected pip's native file discovery and merges
+// only the proxy keys. Unlike the install planner, proxy-only commands do
+// not restrict unrelated pip configuration options.
+func readPipUpstream(ctx context.Context, bin, sub string, env []string) (string, error) {
+	out, err := pipConfigList(ctx, bin, []string{"--disable-pip-version-check"}, env)
 	if err != nil {
-		return nil, pythonWrapperRefusal(fmt.Sprintf("cannot read pip configuration: %v", err))
+		return "", errors.New("cannot read the effective pip proxy configuration")
 	}
-	return parsePipConfig(string(out))
+	settings := make(map[string]string)
+	for line := range strings.SplitSeq(out, "\n") {
+		key, raw, _ := strings.Cut(strings.TrimSuffix(line, "\r"), "=")
+		if key != "global.proxy" && key != sub+".proxy" && key != ":env:.proxy" {
+			continue
+		}
+		if len(raw) < 2 || (raw[0] != '\'' && raw[0] != '"') || raw[len(raw)-1] != raw[0] {
+			return "", errors.New("cannot interpret the effective pip proxy configuration")
+		}
+		value, err := pipConfigValue(raw)
+		if err != nil {
+			return "", errors.New("cannot interpret the effective pip proxy configuration")
+		}
+		settings[key] = value
+	}
+	// pip applies [global], then the command section, then the environment.
+	// It ignores empty values after merging the files in each section.
+	for _, key := range []string{":env:.proxy", sub + ".proxy", "global.proxy"} {
+		if settings[key] != "" {
+			return settings[key], nil
+		}
+	}
+	return "", nil
 }
 
 func parsePipConfig(out string) (pipConfig, error) {

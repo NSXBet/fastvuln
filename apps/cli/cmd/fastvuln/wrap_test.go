@@ -213,7 +213,8 @@ func TestUvDryRunOutput(t *testing.T) {
 func TestUvResolutionOnlyUsesNoBuild(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, args := range [][]string{
-		{"lock"}, {"add", "--no-sync", "demo"}, {"remove", "demo"}, {"tree"}, {"export"},
+		{"lock"}, {"add", "--no-sync", "demo"}, {"remove", "--no-sync", "demo"},
+		{"remove", "--frozen", "demo"}, {"remove", "--script", "task.py", "demo"}, {"tree"}, {"export"},
 		{"check"}, {"audit"}, {"version", "--bump", "patch"}, {"build"},
 		{"pip", "compile", "requirements.in"}, {"workspace", "metadata"}, {"tool", "install", "demo"},
 	} {
@@ -224,6 +225,20 @@ func TestUvResolutionOnlyUsesNoBuild(t *testing.T) {
 				t.Errorf("%v with source opt-in %s: plan %+v, error %v", args, optIn, p, err)
 			}
 		}
+	}
+}
+
+func TestUvRemoveNoSyncEnv(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("UV_FROZEN", "0")
+	t.Setenv("UV_NO_SYNC", "On")
+	args := []string{"remove", "demo"}
+	if p, err := planUv("uv", args); err != nil || p == nil || p.resolve != nil {
+		t.Fatalf("UV_NO_SYNC=On: plan %+v, error %v", p, err)
+	}
+	t.Setenv("UV_NO_SYNC", "sometimes")
+	if p, err := planUv("uv", args); p != nil || err == nil || !strings.Contains(err.Error(), "UV_NO_SYNC") {
+		t.Fatalf("invalid UV_NO_SYNC: plan %+v, error %v", p, err)
 	}
 }
 

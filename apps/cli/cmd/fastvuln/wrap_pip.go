@@ -269,6 +269,22 @@ func pipSubcommand(args []string) (string, []string) {
 	return "", nil
 }
 
+func pipHasProxyFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		flag, _, _ := strings.Cut(arg, "=")
+		// pip's optparse accepts unique long-option abbreviations. --p
+		// is always ambiguous with --python, a global pip option.
+		switch flag {
+		case "--pr", "--pro", "--prox", "--proxy":
+			return true
+		}
+	}
+	return false
+}
+
 // pipArgs separates resolver inputs from the options that still apply to the
 // pinned install. Never pass original requirements or constraints to replay.
 func pipArgs(args []string, global, allowSource bool, inputs *pipInputs) (probe, replay []string, err error) {

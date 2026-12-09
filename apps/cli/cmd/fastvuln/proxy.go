@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/NSXBet/fastvuln/apps/cli/internal/installproxy"
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
@@ -88,6 +89,15 @@ func startProxySession(tool, bin string, args []string, db *installDB, stderr io
 	}
 	if err := validateProxyTrust(tool, args, env, user.For(tool)); err != nil {
 		return nil, err
+	}
+	if tool == "pip" {
+		sub, _ := pipSubcommand(args)
+		ctx, cancel := context.WithTimeout(db.ctx, 5*time.Second)
+		user.Pip.Proxy, err = readPipUpstream(ctx, bin, sub, env)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
 	}
 	upstream, err := installproxy.UpstreamProxy(env, user.For(tool))
 	if err != nil {
