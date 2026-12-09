@@ -35,11 +35,14 @@ import (
 // proxyWanted reports FASTVULN_PROXY=1, unless this command already runs
 // behind the proxy of a wrapper above it (npm running a script that calls
 // npx): that proxy sees its downloads too.
-func proxyWanted() bool {
+func proxyWanted(tool string) bool {
 	if !on(os.Getenv("FASTVULN_PROXY")) {
 		return false
 	}
 	outer := os.Getenv(installproxy.ActiveEnv)
+	if tool == "yarn" {
+		return outer == "" || outer != os.Getenv("YARN_HTTPS_PROXY")
+	}
 	return outer == "" || outer != os.Getenv("HTTPS_PROXY")
 }
 
@@ -77,6 +80,12 @@ func startProxySession(tool, bin string, args []string, db *installDB, stderr io
 		return arg == "-g" || arg == "--global" || arg == "--global=true"
 	})
 	user := installproxy.ReadSettings(env, dir, npmGlobal)
+	if nativeCheckTool(tool) {
+		user.Manager, err = installproxy.ReadManagerSettings(db.ctx, env, dir, bin, tool, args)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if tool == "npm" || tool == "npx" {
 		npm := bin
 		if tool == "npx" {
@@ -100,6 +109,10 @@ func startProxySession(tool, bin string, args []string, db *installDB, stderr io
 		}
 	}
 	upstream, err := installproxy.UpstreamProxy(env, user.For(tool))
+	if err != nil {
+		return nil, err
+	}
+	user.DefaultRoots, err = installproxy.ReadDefaultRoots(db.ctx, env, dir, bin, tool, args, user)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +159,7 @@ func validateProxyTrust(tool string, args []string, env installproxy.Env, config
 	unsupported := config.UnsupportedTrust
 	var flags []string
 	switch tool {
-	case "npm", "npx":
+	case "npm", "npx", "pnpm", "yarn":
 		flags = []string{"--ca", "--cafile", "--userconfig", "--globalconfig", "--prefix", "-C", "--strict-ssl", "--no-strict-ssl"}
 		if config.CAFile == "" && (env.Get("SSL_CERT_FILE") != "" || env.Get("SSL_CERT_DIR") != "") {
 			for _, option := range []string{"--use-openssl-ca", "--use-system-ca"} {
@@ -174,6 +187,9 @@ func validateProxyTrust(tool string, args []string, env installproxy.Env, config
 			unsupported = flag
 			break
 		}
+	}
+	if nativeCheckTool(tool) && (env.Get("NODE_TLS_REJECT_UNAUTHORIZED") == "0" || env.Get("GIT_SSL_NO_VERIFY") == "1") {
+		unsupported = "TLS verification disabled in the environment"
 	}
 	if unsupported != "" {
 		return fmt.Errorf("cannot preserve registry TLS trust with %s", unsupported)

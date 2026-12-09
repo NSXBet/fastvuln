@@ -31,7 +31,8 @@ func TestProxyInterruptDuringPreflight(t *testing.T) {
 	t.Setenv(child, "1")
 	script := `#!/bin/sh
 case "$*" in
-  "config list "*) printf '%s\n' '{"cafile":null,"ca":null,"strict-ssl":true,"proxy":null,"https-proxy":null}'; exit 0 ;;
+  "config list --json "*) printf '%s\n' '{"cafile":null,"ca":null,"strict-ssl":true,"proxy":null,"https-proxy":null}'; exit 0 ;;
+  "config list "*) printf '; node bin location = %s/node\n' "$PATH"; exit 0 ;;
   *--package-lock-only*) ;;
   *) printf 'install started' > installed; exit 0 ;;
 esac

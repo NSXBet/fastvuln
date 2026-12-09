@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -68,9 +69,14 @@ func (e Env) noProxy(tool string) string {
 			}
 		}
 		return ""
-	case "pip":
-		// Requests prefers a nonempty lowercase value, then uppercase.
+	case "pip", "poetry", "bun":
+		// Requests and Bun prefer a nonempty lowercase value.
 		return e.first("no_proxy", "NO_PROXY")
+	case "pnpm":
+		if v, ok := e.lookup("no_proxy"); ok {
+			return v
+		}
+		return e.Get("NO_PROXY")
 	case "uv", "uvx":
 		if v, ok := e.lookup("NO_PROXY"); ok {
 			return v
@@ -99,9 +105,8 @@ func (e Env) first(keys ...string) string {
 // So a bundle of the user (a company root, the root of a private registry)
 // stays what its tool trusts, and is not widened to the system roots.
 //
-// A tool that brings its own roots when nothing is set (certifi in Python,
-// webpki-roots in uv) gets the system roots instead while it runs behind
-// the proxy: its variable cannot add to a list, only replace it.
+// For Poetry, the unset Requests variable uses its interpreter's bundle.
+// The phase 1 pip/uv replacement variables still fall back to system roots.
 var replacedTrust = []struct {
 	name     string
 	fallback []string // other variables the tool reads when name is unset
@@ -133,6 +138,10 @@ func WriteTrust(env Env, user Settings, tool string, caPEM []byte) (*Trust, erro
 	// variable; "" stands for the system roots.
 	base := map[string]string{}
 	for _, v := range replacedTrust {
+		if tool == "yarn" || v.name == "SSL_CERT_FILE" &&
+			(tool == "bun" || env.Get("NODE_USE_SYSTEM_CA") == "1" || strings.Contains(env.Get("NODE_OPTIONS"), "--use-system-ca")) {
+			continue
+		}
 		candidates := []string{env.Get(v.name)}
 		if v.name == "PIP_CERT" {
 			candidates = append(candidates, user.Pip.CAFile)
@@ -145,8 +154,24 @@ func WriteTrust(env Env, user Settings, tool string, caPEM []byte) (*Trust, erro
 		}
 		base[v.name] = firstReadable(candidates)
 	}
-	if f := firstReadable([]string{user.Npm.CAFile}); f != "" {
+	if f := firstReadable([]string{user.Npm.CAFile}); f != "" && tool != "pnpm" && tool != "yarn" {
 		base["npm_config_cafile"] = f
+	}
+	if user.Manager.CAFile != "" {
+		switch tool {
+		case "pnpm":
+			base["npm_config_cafile"] = user.Manager.CAFile
+		case "yarn":
+			base["YARN_HTTPS_CA_FILE_PATH"] = user.Manager.CAFile
+		}
+	}
+	if tool == "poetry" {
+		// Requests uses certifi by default. Do not substitute an unrelated
+		// SSL_CERT_FILE for an unset REQUESTS_CA_BUNDLE.
+		base["REQUESTS_CA_BUNDLE"] = env.first("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE")
+		if base["REQUESTS_CA_BUNDLE"] == "" && len(user.DefaultRoots) == 0 {
+			return nil, errors.New("cannot reproduce Poetry's default Requests trust")
+		}
 	}
 
 	dir, err := os.MkdirTemp("", "fastvuln-proxy-")
@@ -167,17 +192,25 @@ func WriteTrust(env Env, user Settings, tool string, caPEM []byte) (*Trust, erro
 	}
 	// One file per distinct base: most often a single one, the system
 	// roots.
-	written := map[string]string{}
+	type rootBase struct {
+		path    string
+		bundled bool
+	}
+	written := map[rootBase]string{}
 	for _, name := range slices.Sorted(maps.Keys(base)) {
-		from := base[name]
+		from := rootBase{path: base[name], bundled: name == "REQUESTS_CA_BUNDLE" && tool == "poetry" && base[name] == ""}
 		path, ok := written[from]
 		if !ok {
 			var roots []byte
-			if from == "" {
-				if roots, err = systemRootsPEM(); err != nil {
-					return fail(err)
-				}
-			} else if roots, err = readBundle(from); err != nil {
+			switch {
+			case from.bundled:
+				roots = user.DefaultRoots
+			case from.path == "":
+				roots, err = systemRootsPEM()
+			default:
+				roots, err = readBundle(from.path)
+			}
+			if err != nil {
 				return fail(err)
 			}
 			path = filepath.Join(dir, fmt.Sprintf("roots-%d.pem", len(written)))
@@ -241,11 +274,10 @@ func RootPool(env Env, user Settings, tool string) (*x509.CertPool, error) {
 		}
 		return nil
 	}
-	var path, setting, extra string
+	var path, setting string
 	switch tool {
 	case "npm", "npx":
 		path, setting = user.Npm.CAFile, "npm cafile"
-		extra = env.Get("NODE_EXTRA_CA_CERTS")
 	case "pip":
 		// Requests applies its environment to each request, ahead of the
 		// verify path pip put on the session.
@@ -260,9 +292,20 @@ func RootPool(env Env, user Settings, tool string) (*x509.CertPool, error) {
 		}
 	case "uv", "uvx":
 		path, setting = env.Get("SSL_CERT_FILE"), "SSL_CERT_FILE"
+	case "pnpm", "yarn":
+		path, setting = user.Manager.CAFile, tool+" cafile"
+	case "poetry":
+		path, setting = env.first("REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"), "Requests CA bundle"
 	}
 	if path != "" {
 		return pool, add(path, setting)
+	}
+	switch tool {
+	case "npm", "npx", "pnpm", "yarn", "bun", "poetry":
+		if !pool.AppendCertsFromPEM(user.DefaultRoots) {
+			return nil, fmt.Errorf("cannot reproduce %s default TLS roots", tool)
+		}
+		return pool, nil
 	}
 	// x509.SystemCertPool also reads SSL_CERT_FILE and SSL_CERT_DIR from
 	// our process. They must not leak into another tool's default trust.
@@ -272,9 +315,6 @@ func RootPool(env Env, user Settings, tool string) (*x509.CertPool, error) {
 	}
 	if !pool.AppendCertsFromPEM(system) {
 		return nil, errors.New("no PEM certificates in the system root bundle")
-	}
-	if extra != "" {
-		return pool, add(extra, "NODE_EXTRA_CA_CERTS")
 	}
 	return pool, nil
 }
@@ -317,6 +357,16 @@ func ChildEnv(env Env, proxyURL string, trust *Trust, hosts []Host, user Setting
 			out = setEnv(out, k, value)
 		}
 	}
+	if user.Manager.noProxyTool == "yarn" {
+		// Yarn's Git subprocess does not use Yarn's proxy settings.
+		// Leave the user's generic routing and trust settings alone.
+		set(proxyURL, "YARN_HTTP_PROXY", "YARN_HTTPS_PROXY", ActiveEnv)
+		set(trust.CA, "NODE_EXTRA_CA_CERTS")
+		if path := trust.Files["YARN_HTTPS_CA_FILE_PATH"]; path != "" {
+			set(path, "YARN_HTTPS_CA_FILE_PATH")
+		}
+		return out
+	}
 	set(proxyURL, "HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy",
 		"npm_config_proxy", "npm_config_https_proxy", "YARN_HTTP_PROXY", "YARN_HTTPS_PROXY", "PIP_PROXY", ActiveEnv)
 	// Preserve each spelling for descendants, which need not be the same
@@ -324,7 +374,15 @@ func ChildEnv(env Env, proxyURL string, trust *Trust, hosts []Host, user Setting
 	for i, kv := range out {
 		key, value, _ := strings.Cut(kv, "=")
 		if strings.EqualFold(key, "no_proxy") {
-			kept := RewriteNoProxy(value, hosts)
+			var kept string
+			if user.Manager.noProxyTool == "bun" {
+				entries := strings.Join(bunNoProxyEntries(value), ",")
+				kept = rewriteNoProxy(entries, hosts, func(entry string, host Host) bool {
+					return bunNoProxyCovers(entry, host.Name, host.Port)
+				})
+			} else {
+				kept = RewriteNoProxy(value, hosts)
+			}
 			if kept == "" && value != "" {
 				// Removing every entry must not activate a different list.
 				kept = noProxyNothing
@@ -335,9 +393,13 @@ func ChildEnv(env Env, proxyURL string, trust *Trust, hosts []Host, user Setting
 	// npm reads noproxy from its own configuration first. It skips a
 	// configuration variable that is empty, and a noproxy in .npmrc naming
 	// the registry would then stand: give it a value that names no host.
-	npmNoProxy := env.noProxy("npm")
-	if user.Npm.NoProxySet {
-		npmNoProxy = user.Npm.NoProxy
+	npmPolicy, npmConfig := "npm", user.Npm
+	if user.Manager.noProxyTool == "pnpm" {
+		npmPolicy, npmConfig = "pnpm", user.Manager
+	}
+	npmNoProxy := env.noProxy(npmPolicy)
+	if npmConfig.NoProxySet {
+		npmNoProxy = npmConfig.NoProxy
 	}
 	if npmNoProxy = rewriteNoProxy(npmNoProxy, hosts, func(entry string, host Host) bool {
 		return npmNoProxyCovers(entry, host.Name)
@@ -345,6 +407,9 @@ func ChildEnv(env Env, proxyURL string, trust *Trust, hosts []Host, user Setting
 		npmNoProxy = noProxyNothing
 	}
 	set(npmNoProxy, "npm_config_noproxy")
+	if npmPolicy == "pnpm" {
+		set(npmNoProxy, "npm_config_no_proxy")
+	}
 	set("1", "NODE_USE_ENV_PROXY")
 	set(trust.CA, "NODE_EXTRA_CA_CERTS")
 	for _, name := range slices.Sorted(maps.Keys(trust.Files)) {
@@ -463,6 +528,42 @@ func uvNoProxyCovers(entry, host string) bool {
 	return entry == "*" || hostSuffix(strings.ToLower(host), strings.TrimPrefix(strings.ToLower(entry), "."))
 }
 
+// Bun splits on commas and ASCII whitespace. IP literals match only exact
+// IPs or CIDRs, not suffixes. A port is a numeric comparison.
+func bunNoProxyEntries(list string) []string {
+	return strings.FieldsFunc(list, func(r rune) bool { return strings.ContainsRune(", \t\r\n", r) })
+}
+
+func bunNoProxyCovers(entry, host, port string) bool {
+	if entry == "*" {
+		return true
+	}
+	addr, ipErr := netip.ParseAddr(strings.Trim(host, "[]"))
+	if subnet, err := netip.ParsePrefix(entry); err == nil {
+		if ipErr != nil {
+			return false
+		}
+		if subnet.Addr().Is4In6() && subnet.Bits() >= 96 {
+			subnet = netip.PrefixFrom(subnet.Addr().Unmap(), subnet.Bits()-96)
+		}
+		return subnet.Contains(addr.Unmap())
+	}
+	if name, token, err := net.SplitHostPort(entry); err == nil {
+		p, err := strconv.ParseUint(token, 10, 16)
+		if err != nil || port != "" && strconv.FormatUint(p, 10) != port {
+			return false
+		}
+		entry = name
+	}
+	entry = strings.TrimPrefix(strings.TrimPrefix(entry, "*."), ".")
+	entry = normalizeHost(strings.Trim(entry, "[]"))
+	if ipErr == nil {
+		ip, err := netip.ParseAddr(entry)
+		return err == nil && addr.Unmap() == ip.Unmap()
+	}
+	return hostSuffix(normalizeHost(host), entry)
+}
+
 // UpstreamProxy is the proxy the user already had: the install proxy
 // reaches every host through it, the intercepted ones and the tunnelled
 // ones, so it keeps its meaning. tool is the configuration of the wrapped
@@ -488,12 +589,41 @@ func UpstreamProxy(env Env, tool ToolConfig) (func(scheme, authority string) *ur
 		}
 		return u, nil
 	}
-	httpsProxy, err1 := parse("HTTPS_PROXY", env.first("HTTPS_PROXY", "https_proxy"))
-	httpProxy, err2 := parse("HTTP_PROXY", env.first("HTTP_PROXY", "http_proxy"))
+	httpsValue := env.first("HTTPS_PROXY", "https_proxy")
+	httpValue := env.first("HTTP_PROXY", "http_proxy")
 	if tool.Proxy != "" {
-		httpsProxy, err1 = parse("the proxy setting of the tool", tool.Proxy)
-		httpProxy, err2 = httpsProxy, nil
+		httpsValue, httpValue = tool.Proxy, tool.Proxy
 	}
+	switch tool.noProxyTool {
+	case "pnpm":
+		httpsValue = env.first("https_proxy", "HTTPS_PROXY")
+		if tool.Proxy != "" {
+			httpsValue = tool.Proxy
+		}
+		httpValue = httpsValue
+		if httpValue == "" {
+			httpValue = env.first("http_proxy", "HTTP_PROXY", "proxy", "PROXY")
+		}
+	case "yarn":
+		// Yarn's HTTP client uses its own proxy settings, not the
+		// common proxy variables (including NO_PROXY).
+		httpsValue, httpValue = tool.Proxy, tool.HTTPProxy
+	case "bun":
+		httpsValue = env.first("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+		httpValue = env.first("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY")
+	case "poetry":
+		httpsValue = env.first("https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+		httpValue = env.first("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY")
+	}
+	if tool.HTTPProxy != "" {
+		httpValue = tool.HTTPProxy
+	}
+	httpsSetting, httpSetting := "HTTPS_PROXY", "HTTP_PROXY"
+	if tool.Proxy != "" {
+		httpsSetting, httpSetting = "the proxy setting of the tool", "the proxy setting of the tool"
+	}
+	httpsProxy, err1 := parse(httpsSetting, httpsValue)
+	httpProxy, err2 := parse(httpSetting, httpValue)
 	if err := errors.Join(err1, err2); err != nil {
 		return nil, err
 	}
@@ -507,6 +637,9 @@ func UpstreamProxy(env Env, tool ToolConfig) (func(scheme, authority string) *ur
 		list = tool.NoProxy
 	}
 	noProxy := strings.Split(list, ",")
+	if tool.noProxyTool == "bun" {
+		noProxy = bunNoProxyEntries(list)
+	}
 	return func(scheme, authority string) *url.URL {
 		host, port, err := net.SplitHostPort(authority)
 		if err != nil {
@@ -514,10 +647,17 @@ func UpstreamProxy(env Env, tool ToolConfig) (func(scheme, authority string) *ur
 		}
 		if slices.ContainsFunc(noProxy, func(e string) bool {
 			switch tool.noProxyTool {
-			case "npm", "npx":
+			case "npm", "npx", "pnpm":
 				return npmNoProxyCovers(e, host)
-			case "pip":
+			case "pip", "poetry":
 				return list == "*" || pipNoProxyCovers(e, host, port)
+			case "yarn":
+				return false
+			case "bun":
+				if port == "" {
+					port = defaultPort(scheme)
+				}
+				return bunNoProxyCovers(e, host, port)
 			case "uv", "uvx":
 				return uvNoProxyCovers(e, host)
 			default:

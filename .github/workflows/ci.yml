@@ -50,7 +50,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.13.17"
-      - run: npm install -g pnpm@10.34.9 && pipx install uv==0.13.12 && pipx install poetry==2.5.3
+      - run: npm install -g pnpm@10.34.9 @yarnpkg/cli-dist@4.12.0 && pipx install uv==0.13.12 && pipx install poetry==2.5.3
       - run: mise run bootstrap
       # Poetry self add resolves conditional requirements for other
       # platforms as well as this runner's.

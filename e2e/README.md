@@ -118,8 +118,8 @@ A case passes on four things: the exit code, the reason in the output, what
 must not be in the output, and whether the registry served the package
 file. The registry is plain HTTP here, so these cases do not exercise the
 certificates; `mise run e2e` ends with the Go test that does, against the
-real clients (`TestClientsEnforceTheNameConstraints`): npm, Node, pip and
-uv each have to refuse a certificate for a host outside the name
+real clients (`TestClientsEnforceTheNameConstraints`): npm, Node, pip, uv,
+pnpm, Yarn, Bun and Poetry each have to refuse a certificate for a host outside the name
 constraints of the proxy's authority.
 
 ## Isolation
@@ -150,3 +150,15 @@ E2E_POETRY_WHEELHOUSE=/tmp/fv-poetry-wheels mise run e2e
 
 `E2E_REQUIRE=1` requires every tool and the Poetry installer smoke.
 `E2E_KEEP=1` keeps the work directory.
+
+### Coverage matrix
+
+The E2E also exercises the PATH shims against loopback HTTPS registries
+and a Git fixture. It tests the proxy and native check separately.
+Set `E2E_COVERAGE_OUT` to save the measured table. Run with
+`E2E_UPDATE_COVERAGE=1` on a full run with the wheelhouse configured
+to refresh the sections in the docs and ADR. A partial run cannot update them.
+The full run fails when either published table differs from the generated
+result. The matrix requires OpenSSL, Git and a preinstalled Yarn 4 (CI
+pins 4.12.0). Corepack downloads are disabled for all fixture commands.
+The tagged Go proxy refuses non-loopback dials before resolving a name.

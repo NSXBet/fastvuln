@@ -19,7 +19,8 @@ import (
 type ToolConfig struct {
 	// Proxy is the tool's proxy for every request, "" when it has none of
 	// its own and uses the environment's.
-	Proxy string
+	Proxy     string
+	HTTPProxy string // explicit HTTP proxy for a tool with separate settings
 	// NoProxy is the tool's own list of hosts reached directly;
 	// NoProxySet says it has one.
 	NoProxy    string
@@ -34,8 +35,10 @@ type ToolConfig struct {
 
 // Settings is what the user had configured for the tools the proxy knows.
 type Settings struct {
-	Npm ToolConfig // npm and npx: .npmrc and npm_config_*
-	Pip ToolConfig // pip: pip.conf, PIP_PROXY and PIP_CERT
+	Npm          ToolConfig // npm and npx: .npmrc and npm_config_*
+	Pip          ToolConfig // pip: pip.conf, PIP_PROXY and PIP_CERT
+	Manager      ToolConfig // effective settings of a phase 2 manager
+	DefaultRoots []byte     // the actual runtime bundle, including any additive roots
 }
 
 // For returns the configuration of a wrapped tool; the zero value for a
@@ -47,6 +50,8 @@ func (s Settings) For(tool string) ToolConfig {
 		c = s.Npm
 	case "pip":
 		c = s.Pip
+	case "pnpm", "yarn", "bun", "poetry":
+		c = s.Manager
 	}
 	c.noProxyTool = tool
 	return c
@@ -319,6 +324,10 @@ func readINISections(path, delimiters string) map[string]map[string]string {
 	if err != nil || path == "" {
 		return nil
 	}
+	return parseINISections(data, delimiters)
+}
+
+func parseINISections(data []byte, delimiters string) map[string]map[string]string {
 	sections := map[string]map[string]string{}
 	current := ""
 	for _, line := range strings.Split(string(data), "\n") {

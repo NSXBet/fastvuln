@@ -1,0 +1,198 @@
+package installproxy
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestPnpmCafileMatchesEffectiveCA(t *testing.T) {
+	ca := pemOf("private-root")
+	dir := writeFiles(t, map[string]string{"roots.pem": ca})
+	for _, tc := range []struct {
+		name, effective string
+		supported       bool
+	}{
+		{"loaded from cafile", ca[:len(ca)-1], true},
+		{"mismatched inline CA", pemOf("different-root"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := json.Marshal(map[string]any{"cafile": "roots.pem", "ca": []string{tc.effective}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := parsePnpmSettings(out, nil, dir)
+			if err != nil || (cfg.UnsupportedTrust == "") != tc.supported || cfg.CAFile != filepath.Join(dir, "roots.pem") {
+				t.Errorf("config = %+v, err = %v", cfg, err)
+			}
+		})
+	}
+}
+
+func TestManagerUpstreamProxy(t *testing.T) {
+	env := Env{
+		"NO_PROXY=bare.test", "no_proxy=registry.test other.test:0443,10.0.0.0/8",
+		"HTTPS_PROXY=http://upper.test:8080", "https_proxy=http://lower.test:8080",
+		"ALL_PROXY=http://all.test:8080",
+	}
+	tests := []struct {
+		name, scheme, authority, want string
+		config                        ToolConfig
+	}{
+		{"Bun lowercase and space", "https", "registry.test", "", ToolConfig{noProxyTool: "bun"}},
+		{"Bun numeric port", "https", "other.test:443", "", ToolConfig{noProxyTool: "bun"}},
+		{"Bun skips other port", "https", "other.test:1443", "lower.test:8080", ToolConfig{noProxyTool: "bun"}},
+		{"Bun CIDR", "https", "10.0.1.5:443", "", ToolConfig{noProxyTool: "bun"}},
+		{"Bun ALL_PROXY", "http", "other.test", "all.test:8080", ToolConfig{noProxyTool: "bun"}},
+		{"Yarn ignores generic env", "https", "other.test", "", ToolConfig{noProxyTool: "yarn"}},
+		{"Yarn ignores NO_PROXY", "https", "bare.test", "explicit.test:8080",
+			ToolConfig{noProxyTool: "yarn", Proxy: "http://explicit.test:8080"}},
+		{"pnpm defaults HTTP to HTTPS", "http", "bare.test", "lower.test:8080", ToolConfig{noProxyTool: "pnpm"}},
+		{"pnpm config bypass", "http", "registry.test:123", "", ToolConfig{
+			noProxyTool: "pnpm", NoProxy: "registry.test", NoProxySet: true,
+		}},
+		{"Poetry lowercase proxy", "https", "bare.test", "lower.test:8080", ToolConfig{noProxyTool: "poetry"}},
+		{"Poetry CIDR", "http", "10.0.1.5:80", "", ToolConfig{noProxyTool: "poetry"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			get, err := UpstreamProxy(env, tc.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if u := get(tc.scheme, tc.authority); u != nil {
+				got = u.Host
+			}
+			if got != tc.want {
+				t.Errorf("upstream = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBunChildRewritesSpaceSeparatedNoProxy(t *testing.T) {
+	env := Env{"no_proxy=registry.test other.test:443 registry.test:8443"}
+	user := Settings{Manager: ToolConfig{noProxyTool: "bun"}}
+	trust := &Trust{CA: "ca.pem"}
+	got := Env(ChildEnv(env, "http://localhost:1234", trust, []Host{{Name: "registry.test", Port: "443"}}, user))
+	if value := got.Get("no_proxy"); value != "other.test:443,registry.test:8443" {
+		t.Errorf("no_proxy = %q", value)
+	}
+}
+
+func TestUnsupportedManagerTLSSettingsStopSetup(t *testing.T) {
+	tests := []struct {
+		tool string
+		file string
+		data string
+		env  Env
+		args []string
+	}{
+		{"bun", "bunfig.toml", "[install]\ncafile = 'custom.pem'\n", nil, nil},
+		{"bun", ".npmrc", "ca[] = some-pem\n", nil, nil},
+		{"bun", "user.toml", "cafile = 'custom.pem'\n", Env{"NPM_CONFIG_USERCONFIG=user.toml"}, nil},
+		{"bun", "", "", nil, []string{"install", "--config=other.toml"}},
+		{"poetry", "poetry.toml", "[certificates.private]\ncert = 'custom.pem'\n", nil, nil},
+		{"poetry", "config/auth.toml", "[certificates.private]\nclient-cert = 'cert.pem'\n", nil, nil},
+		{"poetry", "", "", Env{"POETRY_CERTIFICATES_TEST_CERT=custom.pem"}, nil},
+		{"poetry", "", "", nil, []string{"-Pelsewhere", "install"}},
+		{"pnpm", "", "", nil, []string{"--config.noproxy=registry.test", "install"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.tool+"/"+tc.file, func(t *testing.T) {
+			files := map[string]string{}
+			if tc.file != "" {
+				files[tc.file] = tc.data
+			}
+			dir := writeFiles(t, files)
+			env := append(tc.env, "POETRY_CONFIG_DIR="+filepath.Join(dir, "config"))
+			if _, err := ReadManagerSettings(t.Context(), env, dir, "", tc.tool, tc.args); err == nil {
+				t.Fatal("accepted an unsupported setting")
+			}
+		})
+	}
+}
+
+func TestPnpmProbeDisablesProjectStartup(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in")
+	}
+	dir := writeFiles(t, map[string]string{
+		"pnpm": `#!/bin/sh
+printf '%s\n' "$COREPACK_ENABLE_NETWORK" "$@" >probe
+printf '%s\n' '{"offline":true,"ignore-pnpmfile":true,"manage-package-manager-versions":false,"config-dependencies":""}'
+`,
+	})
+	bin := filepath.Join(dir, "pnpm")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadManagerSettings(t.Context(), nil, dir, bin, "pnpm", []string{"install"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "probe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(data), "\n")
+	if lines[0] != "0" {
+		t.Error("Corepack networking was not disabled")
+	}
+	for _, arg := range []string{"--config.offline=true", "--config.ignore-pnpmfile=true", "--config.manage-package-manager-versions=false", "--config.config-dependencies="} {
+		if !slices.Contains(lines, arg) {
+			t.Errorf("probe is missing %s", arg)
+		}
+	}
+	probe := filepath.Join(dir, "probe")
+	if err := os.Remove(probe); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadManagerSettings(t.Context(), nil, dir, bin, "pnpm", []string{"--ignore-workspace", "install"}); err == nil {
+		t.Fatal("accepted --ignore-workspace without applying it to the probe")
+	}
+	if _, err := os.Stat(probe); !os.IsNotExist(err) {
+		t.Fatalf("the rejected option still started pnpm: %v", err)
+	}
+}
+
+func TestBunRefusesDotenvNetworkSettings(t *testing.T) {
+	dir := writeFiles(t, map[string]string{".env.local": "https_proxy=http://local.test:1234\n"})
+	for _, args := range [][]string{{"install"}, {"run", "script", "--no-env-file"}} {
+		if _, err := ReadManagerSettings(t.Context(), nil, dir, "", "bun", args); err == nil {
+			t.Fatalf("accepted Bun dotenv network settings with %v", args)
+		}
+	}
+	if _, err := ReadManagerSettings(t.Context(), nil, dir, "", "bun", []string{"--no-env-file", "install"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestYarnLeavesSubprocessProxyAlone(t *testing.T) {
+	env := Env{
+		"HTTP_PROXY=http://upper.test:1", "http_proxy=http://lower.test:2",
+		"HTTPS_PROXY=http://upper.test:3", "https_proxy=http://lower.test:4",
+		"ALL_PROXY=http://all.test:5", "NO_PROXY=registry.test", "no_proxy=other.test",
+		"npm_config_https_proxy=http://npm.test:6", "NODE_USE_ENV_PROXY=0",
+		"YARN_HTTP_PROXY=http://yarn.test:7",
+	}
+	const proxy = "http://127.0.0.1:1234"
+	user := Settings{Manager: ToolConfig{noProxyTool: "yarn"}}
+	got := Env(ChildEnv(env, proxy, &Trust{CA: "ca.pem"}, []Host{{Name: "registry.test"}}, user))
+	for _, entry := range env {
+		key, want, _ := strings.Cut(entry, "=")
+		if strings.HasPrefix(key, "YARN_") {
+			want = proxy
+		}
+		if got.Get(key) != want {
+			t.Errorf("%s = %q, want %q", key, got.Get(key), want)
+		}
+	}
+	if got.Get("YARN_HTTPS_PROXY") != proxy {
+		t.Fatal("Yarn HTTPS is not proxied")
+	}
+}

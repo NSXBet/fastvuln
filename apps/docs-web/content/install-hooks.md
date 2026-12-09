@@ -142,9 +142,9 @@ fastvuln shims install
 export PATH="$HOME/.config/fastvuln/shims:$PATH"
 ```
 
-`fastvuln shims install` links `npm`, `npx`, `pip`, `pip3`, `uv` and `uvx` in that directory to the fastvuln binary. Run as one of them, fastvuln checks, then runs the real tool found further down `PATH`. `fastvuln shims uninstall` removes the links, and `fastvuln shims print` shows the directory and the snippets. To set it up for a whole project, see [Use it with mise](mise.md). Not on Windows yet.
+`fastvuln shims install` links `npm`, `npx`, `pip`, `pip3`, `uv`, `uvx`, `pnpm`, `yarn`, `bun` and `poetry` to the fastvuln binary. Each shim finds the real tool further down `PATH`. The checks it adds depend on the tool and whether the proxy is enabled. `fastvuln shims uninstall` removes the links, and `fastvuln shims print` shows the directory and the snippets. To set it up for a whole project, see [Use it with mise](mise.md). Not on Windows yet.
 
-If the directory already has an `npx` or `uvx` entry that fastvuln does not own, installation skips that entry and updates the other shims. Move the existing entry aside and rerun the install command to replace it.
+If the directory already has an `npx`, `uvx`, `pnpm`, `yarn`, `bun` or `poetry` entry that fastvuln does not own, installation skips that entry and updates the other shims. Move the existing entry aside and rerun the install command to replace it.
 
 It is built to cost almost nothing:
 
@@ -294,11 +294,15 @@ When the wrapper has a pre-install check, it still runs before the install. `FAS
 - **Which requests.** On those hosts, a request for a package file: an npm tarball, a wheel or a source distribution, read from the file name in the URL. Every other request (package metadata, index pages, the registry's API) is forwarded. A package file whose name or version cannot be read is refused.
 - **Certificates.** The proxy answers for a registry with a certificate from an authority made for that one command. The authority has a root, whose key signs one intermediate and is dropped at once, and that intermediate, whose key stays in memory. The intermediate carries X.509 name constraints for the hosts above, so a tool that trusts the root accepts it for those hosts and for no other. Only public certificates are written, to a directory of your user that is removed when the command exits. npm 11, Node 26, pip 26.2 and uv 0.13 were each run against a certificate from this authority for another host, and each refused it; `mise run e2e` repeats that.
 - **Who can use it.** Only the command it was started for. The proxy URL in the command's environment holds a random secret, and a request without it gets a `407`.
-- **Your settings.** A proxy you already use (`HTTPS_PROXY`, `proxy` in `.npmrc` or in `pip.conf`) stays the way out. For pip, the proxy uses `PIP_PROXY`, then the wrapped command's section (such as `[install]` or `[download]`), then `[global]`. A checked install uses its install settings for staging too. The wrapper refuses pip's `--proxy` flag whenever the install proxy is enabled, even if the pre-check is off. Use `PIP_PROXY` or `pip.conf` instead. `NO_PROXY` follows the wrapped tool's rules. pip ignores it when an explicit upstream is configured in `PIP_PROXY` or `pip.conf`. For intercepted TLS, the proxy uses the wrapped tool's configured CA bundle, or the system roots if none is set. For npm and npx without a `cafile`, `NODE_EXTRA_CA_CERTS` adds roots instead of replacing them. The proxy refuses to start if it cannot reproduce a configured trust policy, including when npm hides a protected proxy setting. The [reference](reference.md#behind-the-install-proxy) lists the variables changed for the child.
+- **Your proxy settings.** A proxy you already use (`HTTPS_PROXY`, `proxy` in `.npmrc` or in `pip.conf`) stays the way out. If npm hides a protected proxy setting, fastvuln stops without printing the value or connecting directly. `NO_PROXY` follows the wrapped tool's rules.
+- **Pip upstreams.** The proxy uses `PIP_PROXY`, then the wrapped command's section (such as `[install]` or `[download]`), then `[global]`. A checked install uses its install settings for staging too. Pip ignores `NO_PROXY` when an explicit upstream is configured in `PIP_PROXY` or `pip.conf`. The wrapper refuses pip's `--proxy` flag whenever the install proxy is enabled, even if the pre-check is off. Use `PIP_PROXY` or `pip.conf` instead.
+- **Your TLS trust.** The proxy respects explicit CA bundles. For npm, npx, pnpm, Yarn, Bun and Poetry, it reads the selected runtime's default roots when no bundle is configured. It refuses to start if it cannot identify those roots. For Node and Bun, `NODE_EXTRA_CA_CERTS` adds roots instead of replacing them. The [reference](reference.md#behind-the-install-proxy) lists the variables changed for the child.
 - **Idle connections.** Uploads, response bodies, tunnels and upgraded connections close after 30 seconds without progress. An idle tunnel alone does not make the install fail.
 - **Startup.** npm, npx and pip need one local configuration query before the proxy starts. The query does not contact a registry.
 
-Checked with real npm, npx, pip, uv and uvx against the public registries and in `mise run e2e`. Not on Windows yet.
+The proxy also runs `fastvuln pnpm`, `fastvuln yarn`, `fastvuln bun` and `fastvuln poetry`, or their PATH shims. With the proxy off, these commands run unchanged. The pnpm and Poetry hooks and the Bun scanner remain separate. Installing their shims does not install their hooks or scanner.
+
+Loopback tests cover pnpm 10, Yarn 4, Bun 1.4 and Poetry 2.5. Yarn Classic is not supported. pnpm reads its effective settings offline without running pnpmfiles, installing config dependencies or bootstrapping a pinned version. A standalone pnpm with an unidentified embedded Node needs an explicit `cafile`. Yarn's Git subprocess keeps the user's general proxy variables. Bun uses its own roots and any explicitly requested system roots. When Bun would load dotenv files, run `bun --no-env-file` with the flag before the subcommand to use only the process environment. Poetry uses Requests' configured bundle or its certifi default. The wrapper refuses Bun's install CA override, Yarn's per-host network settings and Poetry's per-repository TLS overrides. The shims are not available on Windows.
 
 ### What the proxy does not see
 
@@ -317,7 +321,7 @@ Registries that are not on the list. Only the four public hosts and the ones in 
 :::
 
 ::: warning Gap
-Tools started without the wrapper. The proxy exists only inside `fastvuln npm`, `npx`, `pip`, `uv` and `uvx`, and their shims. `python -m pip`, `corepack`, Yarn and a tool run by its full path do not start it. Bun, pnpm and Poetry have their own hooks and do not use it.
+Tools started without the wrapper. The proxy starts only inside a fastvuln wrapper or shim. `python -m pip`, a direct `corepack` invocation and a tool run by its full path do not start it.
 :::
 
 ::: warning Gap
@@ -329,6 +333,106 @@ Three more limits follow from how the proxy decides:
 - **Paths that are not package file names.** A registry that serves package files under a path that does not end in the file's name is not judged: the proxy forwards such a path as metadata.
 - **The name, not the bytes.** The decision is on the name and version in the URL. The proxy does not open the file.
 - **Redirects.** A judged package request can redirect only to a recognized package path on a listed host. The proxy forwards redirects from unjudged requests and reports an unlisted destination as `fastvuln: not checked: … redirects to …`.
+
+### Measured coverage
+
+These results come from loopback installs on Linux using a synthetic blocked version.
+The tests run the proxy alone and the pre-check or hook alone, so both
+columns can say yes. “Input refused” means the default pip or uv wrapper
+stops the command before it checks a package version. The proxy-only run
+does not use that input restriction. The redirect stays on the declared host. The IP
+case reaches the same registry at an address not on the host list. The
+`NO_PROXY` case starts with the declared registry in the bypass list.
+Yarn's HTTP client does not use that list. Git uses a local repository. These results do not cover arbitrary scripts
+or registry configurations.
+
+<!-- proxy-coverage:start -->
+
+| Manager | Case | Checked by proxy | Checked by pre-check or hook | Not checked |
+| --- | --- | --- | --- | --- |
+| npm | Warm cache | — | Yes | — |
+| npm | Redirect | Yes | Yes | — |
+| npm | Private registry declared | Yes | Yes | — |
+| npm | Private registry not declared | — | Yes | — |
+| npm | Direct tarball / wheel URL | Yes | Yes | — |
+| npm | Registry by IP | — | Yes | — |
+| npm | Git dependency | — | Yes | — |
+| npm | Lockfile install | Yes | Yes | — |
+| npm | NO_PROXY bypass | Yes | Yes | — |
+| npx | Warm cache | — | — | Yes |
+| npx | Redirect | Yes | — | — |
+| npx | Private registry declared | Yes | — | — |
+| npx | Private registry not declared | — | — | Yes |
+| npx | Direct tarball / wheel URL | Yes | — | — |
+| npx | Registry by IP | — | — | Yes |
+| npx | Git dependency | — | — | Yes |
+| npx | Lockfile install | — | — | No lockfile install command |
+| npx | NO_PROXY bypass | Yes | — | — |
+| pip | Warm cache | — | Yes | — |
+| pip | Redirect | Yes | Yes | — |
+| pip | Private registry declared | Yes | Yes | — |
+| pip | Private registry not declared | — | Yes | — |
+| pip | Direct tarball / wheel URL | Yes | Input refused | — |
+| pip | Registry by IP | — | Yes | — |
+| pip | Git dependency | — | Input refused | Yes |
+| pip | Lockfile install | Yes | Yes | — |
+| pip | NO_PROXY bypass | Yes | Yes | — |
+| uv | Warm cache | — | Yes | — |
+| uv | Redirect | Yes | Yes | — |
+| uv | Private registry declared | Yes | Yes | — |
+| uv | Private registry not declared | — | Yes | — |
+| uv | Direct tarball / wheel URL | Yes | Input refused | — |
+| uv | Registry by IP | — | Yes | — |
+| uv | Git dependency | — | Input refused | Yes |
+| uv | Lockfile install | Yes | Yes | — |
+| uv | NO_PROXY bypass | Yes | Yes | — |
+| uvx | Warm cache | — | — | Yes |
+| uvx | Redirect | Yes | — | — |
+| uvx | Private registry declared | Yes | — | — |
+| uvx | Private registry not declared | — | — | Yes |
+| uvx | Direct tarball / wheel URL | Yes | — | — |
+| uvx | Registry by IP | — | — | Yes |
+| uvx | Git dependency | — | — | Yes |
+| uvx | Lockfile install | — | — | No lockfile install command |
+| uvx | NO_PROXY bypass | Yes | — | — |
+| pnpm | Warm cache | — | Yes | — |
+| pnpm | Redirect | Yes | Yes | — |
+| pnpm | Private registry declared | Yes | Yes | — |
+| pnpm | Private registry not declared | — | Yes | — |
+| pnpm | Direct tarball / wheel URL | Yes | — | — |
+| pnpm | Registry by IP | — | Yes | — |
+| pnpm | Git dependency | — | — | Yes |
+| pnpm | Lockfile install | Yes | Yes | — |
+| pnpm | NO_PROXY bypass | Yes | Yes | — |
+| yarn | Warm cache | — | — | Yes |
+| yarn | Redirect | Yes | — | — |
+| yarn | Private registry declared | Yes | — | — |
+| yarn | Private registry not declared | — | — | Yes |
+| yarn | Direct tarball / wheel URL | Yes | — | — |
+| yarn | Registry by IP | — | — | Yes |
+| yarn | Git dependency | — | — | Yes |
+| yarn | Lockfile install | Yes | — | — |
+| yarn | NO_PROXY bypass | — | — | Not applicable (Yarn ignores NO_PROXY) |
+| bun | Warm cache | — | Yes | — |
+| bun | Redirect | Yes | Yes | — |
+| bun | Private registry declared | Yes | Yes | — |
+| bun | Private registry not declared | — | Yes | — |
+| bun | Direct tarball / wheel URL | Yes | — | — |
+| bun | Registry by IP | — | Yes | — |
+| bun | Git dependency | — | — | Yes |
+| bun | Lockfile install | Yes | Yes | — |
+| bun | NO_PROXY bypass | Yes | Yes | — |
+| poetry | Warm cache | — | Yes | — |
+| poetry | Redirect | Yes | Yes | — |
+| poetry | Private registry declared | Yes | Yes | — |
+| poetry | Private registry not declared | — | Yes | — |
+| poetry | Direct tarball / wheel URL | Yes | — | — |
+| poetry | Registry by IP | — | Yes | — |
+| poetry | Git dependency | — | — | Yes |
+| poetry | Lockfile install | Yes | Yes | — |
+| poetry | NO_PROXY bypass | Yes | Yes | — |
+
+<!-- proxy-coverage:end -->
 
 ## Poetry
 
@@ -351,7 +455,7 @@ The hooks, the wrappers and the Bun scanner read the same variables.
 | `FASTVULN_SYNC` | on | `0` skips the sync in front of the check |
 | `FASTVULN_SYNC_TIMEOUT` | `20s` | give up a slow sync and answer from the installed database |
 | `FASTVULN_HOOK` | on | `0` skips the hook or wrapper pre-check, not an enabled install proxy |
-| `FASTVULN_PROXY` | off | `1` runs npm, npx, pip, uv and uvx behind the [install proxy](#the-install-proxy) |
+| `FASTVULN_PROXY` | off | `1` runs supported package managers behind the [install proxy](#the-install-proxy) |
 | `FASTVULN_PROXY_HOSTS` | | extra `npm=host[:port]` or `pypi=host[:port]` entries, comma-separated |
 | `FASTVULN_BIN` | the binary that installed the hook | the `fastvuln` the hook runs |
 | `FASTVULN_CACHE_DIR`, `FASTVULN_OCI_REPO` | | where the database lives, and the stream it syncs from |

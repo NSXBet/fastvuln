@@ -205,6 +205,8 @@ type Proxy struct {
 	idle      chan struct{} // closed when deciding reaches zero after Close
 }
 
+var defaultProxyDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+
 // Start listens on a loopback port and serves until Close.
 func Start(cfg Config) (*Proxy, error) {
 	if cfg.Decide == nil {
@@ -229,7 +231,7 @@ func Start(cfg Config) (*Proxy, error) {
 		cfg.upstreamTimeout = 30 * time.Second
 	}
 	if cfg.dial == nil {
-		cfg.dial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+		cfg.dial = defaultProxyDial
 	}
 	authority := cfg.authority
 	if authority == nil {

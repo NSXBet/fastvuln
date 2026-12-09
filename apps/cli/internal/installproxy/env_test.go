@@ -43,7 +43,7 @@ func withSystemRoots(t *testing.T, file string) {
 func TestRootPoolUsesOnlyActiveToolTrust(t *testing.T) {
 	files := map[string]string{}
 	certs := map[string]*x509.Certificate{}
-	for _, name := range []string{"system", "npm", "pip", "requests", "ssl", "node"} {
+	for _, name := range []string{"system", "bundled", "npm", "pip", "requests", "ssl", "node"} {
 		ca, err := NewAuthority([]string{"registry.example"})
 		if err != nil {
 			t.Fatal(err)
@@ -68,12 +68,20 @@ func TestRootPoolUsesOnlyActiveToolTrust(t *testing.T) {
 		want       []string // nil when setup must fail
 	}{
 		{"npm replacement", "npm", Env{"NODE_EXTRA_CA_CERTS=" + in("node")}, user, []string{"npm"}},
-		{"node extra is additive", "npx", Env{"NODE_EXTRA_CA_CERTS=" + in("node")}, Settings{}, []string{"system", "node"}},
+		{"Node runtime roots and extra", "npx", Env{"NODE_EXTRA_CA_CERTS=" + in("node")}, Settings{
+			DefaultRoots: joinPEM([]byte(files["bundled"]), []byte(files["node"])),
+		}, []string{"bundled", "node"}},
 		{"pip cert", "pip", Env{"SSL_CERT_FILE=" + in("ssl")}, user, []string{"pip"}},
 		{"requests bundle wins over pip cert", "pip", Env{"REQUESTS_CA_BUNDLE=" + in("requests"), "CURL_CA_BUNDLE=" + in("ssl")}, user, []string{"requests"}},
 		{"curl bundle is requests fallback", "pip", Env{"CURL_CA_BUNDLE=" + in("requests")}, user, []string{"requests"}},
+		{"pnpm replacement", "pnpm", Env{"NODE_EXTRA_CA_CERTS=" + in("node")}, Settings{Manager: ToolConfig{CAFile: in("npm")}}, []string{"npm"}},
+		{"Yarn replacement", "yarn", Env{"NODE_EXTRA_CA_CERTS=" + in("node")}, Settings{Manager: ToolConfig{CAFile: in("npm")}}, []string{"npm"}},
+		{"Bun runtime roots and extra", "bun", Env{"NODE_EXTRA_CA_CERTS=" + in("node")}, Settings{
+			DefaultRoots: joinPEM([]byte(files["bundled"]), []byte(files["node"])),
+		}, []string{"bundled", "node"}},
+		{"Poetry Requests replacement", "poetry", Env{"REQUESTS_CA_BUNDLE=" + in("requests"), "SSL_CERT_FILE=" + in("ssl")}, user, []string{"requests"}},
 		{"uv replacement", "uv", Env{"SSL_CERT_FILE=" + in("ssl"), "REQUESTS_CA_BUNDLE=" + in("requests")}, user, []string{"ssl"}},
-		{"default ignores process overrides", "npm", Env{}, Settings{}, []string{"system"}},
+		{"npm default ignores system and process overrides", "npm", Env{}, Settings{DefaultRoots: []byte(files["bundled"])}, []string{"bundled"}},
 		{"invalid configured bundle", "uvx", Env{"SSL_CERT_FILE=" + in("invalid")}, user, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -521,5 +529,26 @@ func TestUpstreamNoProxyUsesToolHostMatching(t *testing.T) {
 				t.Errorf("bypass = %v, want %v", direct, tc.direct)
 			}
 		})
+	}
+}
+
+func TestBundledToolsRefuseUnknownDefaultRoots(t *testing.T) {
+	ca, err := NewAuthority([]string{"registry.test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := writeFiles(t, map[string]string{"system.pem": string(ca.CertPEM())})
+	withSystemRoots(t, filepath.Join(dir, "system.pem"))
+	for _, tool := range []string{"npm", "npx", "pnpm", "yarn", "bun", "poetry"} {
+		t.Run(tool, func(t *testing.T) {
+			if _, err := RootPool(nil, Settings{}, tool); err == nil {
+				t.Fatalf("%s silently accepted the system root instead of its own roots", tool)
+			}
+		})
+	}
+	trust, err := WriteTrust(nil, Settings{}, "poetry", ca.CertPEM())
+	if err == nil {
+		_ = trust.Remove()
+		t.Fatal("Poetry child silently accepted a substitute for Requests' roots")
 	}
 }

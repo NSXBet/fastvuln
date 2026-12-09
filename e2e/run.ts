@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { childEnvironment } from "./child-env";
 import { POETRY_VERSION, startWheelIndex } from "./poetry";
+import { proxyCoverage } from "./proxy-coverage";
 import { BUILD_MARKER, DEFERRED_BUILD, EDITABLE, editableProject, HASH_PIN, MARKER_ENV, PACKAGES, PRIVATE_WHEEL, ROLLOVER, SOURCE_ONLY, startPipTLS, startServer, SUBPROJECT, VERSION } from "./server";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -29,9 +30,9 @@ type Run = { code: number; out: string; stdout: string; ms: number };
 
 // run is async: the fixture server lives in this process and must keep
 // answering while a child runs.
-async function run(cmd: string[], opts: { cwd?: string; env?: Record<string, string | undefined>; timeoutMs?: number } = {}): Promise<Run> {
+async function run(cmd: string[], opts: { cwd?: string; env?: Record<string, string | undefined>; timeoutMs?: number; input?: string } = {}): Promise<Run> {
   const start = performance.now();
-  const p = Bun.spawn(cmd, { cwd: opts.cwd ?? WORK, env: opts.env ?? childBase, stdout: "pipe", stderr: "pipe", timeout: opts.timeoutMs ?? 180_000 });
+  const p = Bun.spawn(cmd, { cwd: opts.cwd ?? WORK, env: opts.env ?? childBase, stdout: "pipe", stderr: "pipe", stdin: opts.input ? Buffer.from(opts.input) : "ignore", timeout: opts.timeoutMs ?? 180_000 });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   if (existsSync(networkViolation) || (out + err).includes("test network guard blocked a non-loopback request")) {
     throw new Error(`network guard fired in ${cmd[0]}:\n${out}${err}`);
@@ -212,6 +213,7 @@ const pyproject = (dir: string, extra = "", dependencies: string[] = []) =>
 
 const BUN_TEMPLATE = join(WORK, "bun-template");
 const POETRY_PLUGIN = join(WORK, "poetry-plugin");
+const poetryPythonPath = [pythonGuard, POETRY_PLUGIN].join(delimiter);
 const poetrySource = (url: string) =>
   `\n[[tool.poetry.source]]\nname = "e2e"\nurl = "${url}"\npriority = "primary"\n`;
 const poetryProject = (dir: string) =>
@@ -416,7 +418,7 @@ for (const m of managers) {
       ...env,
       FASTVULN_CACHE_DIR: cache,
       FASTVULN_OCI_REPO: c.stream === "up" ? STREAM : DOWN,
-      ...(m.name === "poetry" ? { PYTHONPATH: [pythonGuard, POETRY_PLUGIN].join(delimiter) } : {}),
+      ...(m.name === "poetry" ? { PYTHONPATH: poetryPythonPath } : {}),
       ...(c.feed === "off" ? { FASTVULN_SOURCES: "osv" } : {}),
       ...(c.db === "stale" ? { FASTVULN_MAX_AGE: "1s" } : {}),
       ...c.env,
@@ -1021,6 +1023,14 @@ for (const tool of ["npm", "npx", "pip", "uv", "uvx"] as const) {
     if (!ok) failed = true;
     results.push({ manager: tool, case: c.name, ok, detail: ok ? (c.want === "ok" ? "ran" : "refused") : `${problems.join("; ")}\n${indent(r.out)}`, ms: r.ms, code: r.code, out: r.out });
   }
+}
+
+try {
+  await proxyCoverage({ root: ROOT, work: WORK, env, db: FRESH, bunTemplate: BUN_TEMPLATE,
+    only, poetryPythonPath: existsSync(POETRY_PLUGIN) ? poetryPythonPath : undefined, extraNpm, run });
+} catch (err) {
+  failed = true;
+  console.error(err);
 }
 
 server.stop();

@@ -36,14 +36,13 @@ commands:
   trace     the phases of the last commands (--last 1, --kind check|sync, --json|--otlp)
   service   install, uninstall or print the background sync (systemd user timer, launchd agent)
   hook      install, uninstall or print a package manager's native install hook (pnpm, poetry)
-  shims     install, uninstall or print a directory of npm, npx, uv, uvx, pip and
-            pip3 shims that check first; put it on PATH (or in mise.toml)
-            instead of aliases
+  shims     install, uninstall or print a directory of package manager shims
+            for PATH (or mise.toml) instead of aliases
   npm, uv, pip
             run the package manager, checking what it installs first:
             fastvuln npm install, fastvuln uv sync, fastvuln pip install -r …
-  npx, uvx  run the tool behind the install proxy when FASTVULN_PROXY=1
-            (it refuses the download of a blocked version); else unchanged
+  npx, uvx, pnpm, yarn, bun, poetry
+            run behind the install proxy when FASTVULN_PROXY=1; else unchanged
   version   print the version (--json)
 
 exit codes of check and scan:
@@ -85,7 +84,7 @@ func main() {
 		os.Exit(hook(os.Args[2:], os.Stdout, os.Stderr))
 	case "shims":
 		os.Exit(shims(os.Args[2:], os.Stdout, os.Stderr))
-	case "npm", "pip", "uv", "npx", "uvx":
+	case "npm", "pip", "uv", "npx", "uvx", "pnpm", "yarn", "bun", "poetry":
 		os.Exit(wrap(os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
 	case "version", "--version":
 		if len(os.Args) > 2 && os.Args[2] == "--json" {

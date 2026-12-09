@@ -36,6 +36,15 @@ test("Aikido source notes do not imply documented permission", () => {
   }
 });
 
+test("the guide and ADR show the same measured install coverage", () => {
+  const table = (path: string) => readFileSync(path, "utf8")
+    .split("<!-- proxy-coverage:start -->")[1]?.split("<!-- proxy-coverage:end -->")[0]?.trim();
+  const guide = table(join(root, "content", "install-hooks.md"));
+  const adr = table(join(repoRoot, "docs", "adr", "0017-install-proxy.md"));
+  expect(guide).toBe(adr);
+  expect(guide?.split("\n").slice(2)).toHaveLength(81);
+});
+
 /** `vitepress build` with DOCS_BASE (and DOCS_OUT) set, into its own folder. */
 function build(base: string, out: string) {
   const run = Bun.spawnSync(["bun", "--bun", "vitepress", "build"], {

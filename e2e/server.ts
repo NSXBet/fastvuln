@@ -11,6 +11,7 @@
 // Nothing reaches the internet: every package the managers install, and the
 // database itself, comes from here.
 import { createHash } from "node:crypto";
+import { join } from "node:path";
 import { tgz, zip } from "./archive";
 
 // The packages under test, the same in npm and PyPI.
@@ -68,7 +69,7 @@ function npmTarball(name: string): Uint8Array {
   ]);
 }
 
-function wheel(name: string, version = VERSION, dependencies: string[] = []): { file: string; data: Uint8Array } {
+export function wheel(name: string, version = VERSION, dependencies: string[] = []): { file: string; data: Uint8Array } {
   const mod = name.replaceAll("-", "_");
   const info = `${mod}-${version}.dist-info`;
   const files: Record<string, string> = {
@@ -200,6 +201,8 @@ export type Server = {
   feedRequests: () => number;
   // Package files actually handed out by the fixture registry.
   served: () => string[];
+  redirects: () => number;
+  redirectMetadata: (enabled: boolean) => void;
 };
 
 // A per-test certificate is trusted by pip through its config, never installed
@@ -227,7 +230,7 @@ export function startPipTLS(cert: Uint8Array, key: Uint8Array): { index: string;
 
 // startServer serves the fixtures; extraNpm adds packed tarballs (the Bun
 // scanner and its client), keyed by package name.
-export function startServer(extraNpm: Record<string, { version: string; tarball: Uint8Array; dependencies?: Record<string, string> }> = {}): Server {
+export function startServer(extraNpm: Record<string, { version: string; tarball: Uint8Array; dependencies?: Record<string, string> }> = {}, tls?: { cert: string; key: string; git?: string }): Server {
   const osv = { npm: zip(osvRecords("npm").map((r) => ({ name: `${r.id}.json`, data: JSON.stringify(r) }))), PyPI: zip(osvRecords("PyPI").map((r) => ({ name: `${r.id}.json`, data: JSON.stringify(r) }))) };
   const npm = new Map<string, Map<string, NpmVersion>>();
   for (const name of Object.values(PACKAGES)) {
@@ -275,14 +278,32 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
   let feed304s = 0;
   let feedRequests = 0;
   const served: string[] = [];
+  let redirects = 0;
+  let redirectMetadata = false;
 
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    tls: tls ? { cert: Bun.file(tls.cert), key: Bun.file(tls.key) } : undefined,
     async fetch(req) {
       const url = new URL(req.url);
-      const path = decodeURIComponent(url.pathname);
-      const base = `http://${url.host}`;
+      const path = decodeURIComponent(url.pathname)
+        .replace(/^\/redirected\//, "/")
+        .replace(/^(\/fv-[^/]+\/-\/)/, "/npm$1");
+      const base = url.origin;
+      const git = path.match(/^\/git\/dependency\.git\/(HEAD|info\/refs|objects\/(?:info\/packs|[a-f0-9]{2}\/[a-f0-9]{38}|pack\/pack-[a-f0-9]{40}\.(?:pack|idx)))$/);
+      if (tls?.git && git?.[1]) {
+        const file = Bun.file(join(tls.git, git[1]));
+        if (await file.exists()) return new Response(file);
+      }
+      if (redirectMetadata && !url.pathname.startsWith("/redirected/") &&
+          (/^\/npm\/[^/]+\/?$/.test(path) || /^\/simple\/[^/]+\/?$/.test(path))) {
+        redirects++;
+        return new Response(null, {
+          status: 302,
+          headers: { Location: base + "/redirected" + path },
+        });
+      }
       if (path.startsWith("/private/simple/")) {
         if (req.headers.get("authorization") !== `Basic ${btoa("fixture:local-only")}`) {
           return new Response("authentication required", { status: 401, headers: { "WWW-Authenticate": 'Basic realm="fixture"' } });
@@ -397,7 +418,7 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     },
   });
   return {
-    url: `http://127.0.0.1:${server.port}`,
+    url: `${tls ? "https" : "http"}://127.0.0.1:${server.port}`,
     feedDown: (down) => { feedDown = down; },
     feed304s: () => feed304s,
     feedRequests: () => feedRequests,
@@ -405,7 +426,9 @@ export function startServer(extraNpm: Record<string, { version: string; tarball:
     sourceRequests: () => ({ ...sourceRequests }),
     served: () => [...served],
     userHash: sha("sha256", pinned.data, "hex"),
-    subprojectLink: `http://127.0.0.1:${server.port}/files/${subproject.file}#subdirectory=${subdirectory}&sha256=${sha("sha256", subproject.data, "hex")}`,
+    subprojectLink: `${server.url.origin}/files/${subproject.file}#subdirectory=${subdirectory}&sha256=${sha("sha256", subproject.data, "hex")}`,
+    redirects: () => redirects,
+    redirectMetadata: (enabled) => { redirectMetadata = enabled; },
   };
 }
 

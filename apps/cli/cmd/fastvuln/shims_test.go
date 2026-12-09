@@ -23,7 +23,10 @@ func TestShimTool(t *testing.T) {
 		{"fastvuln.test", "", ""},
 		{"npx", "npx", "npx"},
 		{"/shims/uvx", "uvx", "uvx"},
-		{"pnpm", "", ""},
+		{"pnpm", "pnpm", "pnpm"},
+		{"yarn", "yarn", "yarn"},
+		{"bun", "bun", "bun"},
+		{"poetry", "poetry", "poetry"},
 	} {
 		name, tool := shimTool(tc.argv0)
 		if name != tc.name || tool != tc.tool {
@@ -175,7 +178,7 @@ func TestShimsInstallSkipsForeignProxyShims(t *testing.T) {
 		t.Skip("symlinks")
 	}
 	t.Setenv("FASTVULN_PROXY", "")
-	for _, foreign := range []string{"npx", "uvx"} {
+	for _, foreign := range []string{"npx", "uvx", "pnpm", "yarn", "bun", "poetry"} {
 		t.Run(foreign, func(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("HOME", root)
@@ -204,12 +207,7 @@ func TestShimsInstallSkipsForeignProxyShims(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &result); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"npm", "pip", "pip3", "uv"}
-			if foreign == "npx" {
-				want = append(want, "uvx")
-			} else {
-				want = slices.Insert(want, 1, "npx")
-			}
+			want := slices.DeleteFunc(slices.Clone(shimOrder), func(name string) bool { return name == foreign })
 			if !slices.Equal(result.Shims, want) || result.Bin == "" || result.Bin == old {
 				t.Fatalf("install result %+v, want installed shims %v pointing at the new binary", result, want)
 			}

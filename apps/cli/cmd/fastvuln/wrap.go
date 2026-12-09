@@ -65,6 +65,16 @@ func wrap(tool string, args []string, stdin io.Reader, stdout, stderr io.Writer)
 // runs the real pip3 with the pip policy): name is what is looked up on PATH,
 // tool is the policy, and shim is argv[0] for a shim invocation.
 func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+	// These tools already have their own install behavior. With no
+	// proxy, hand off before reading policy or recording a second check.
+	if nativeCheckTool(tool) && !proxyWanted(tool) {
+		bin, err := realTool(name)
+		if err != nil {
+			fmt.Fprintf(stderr, "fastvuln: %v\n", err)
+			return 127
+		}
+		return execTool(bin, name, args, packageManagerEnv(), stdin, stdout, stderr, func() {})
+	}
 	l := startCommand(events.KindCheck, "install:"+tool, stderr)
 	defer l.finish(&code)
 	var policyFile string
@@ -83,7 +93,7 @@ func wrapAs(name, tool, shim string, args []string, stdin io.Reader, stdout, std
 		return 127
 	}
 	handoff := func() { l.finish(&code) }
-	precheck, useProxy := !off(os.Getenv("FASTVULN_HOOK")), proxyWanted()
+	precheck, useProxy := !off(os.Getenv("FASTVULN_HOOK")), proxyWanted(tool)
 	// An explicit pip proxy beats the proxy in the child environment. This
 	// also applies to commands with no precheck and to nested wrappers.
 	if tool == "pip" && on(os.Getenv("FASTVULN_PROXY")) && pipHasProxyFlag(args) {

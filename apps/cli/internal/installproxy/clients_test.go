@@ -73,6 +73,68 @@ var realClients = []realClient{
 		},
 	},
 	{
+		name: "pnpm",
+		asks: "/clean",
+		setup: func(t *testing.T, _ string) func(string) []string {
+			pnpm := need(t, "pnpm")
+			return func(base string) []string {
+				return []string{pnpm, "add", "clean@1.0.0", "--registry", base + "/", "--fetch-retries=0", "--ignore-scripts"}
+			}
+		},
+	},
+	{
+		name: "yarn",
+		asks: "/clean",
+		setup: func(t *testing.T, dir string) func(string) []string {
+			yarn := need(t, "yarn")
+			if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"probe"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return func(base string) []string {
+				return []string{yarn, "npm", "info", "clean", "--fields", "version"}
+			}
+		},
+	},
+	{
+		name: "bun",
+		asks: "/clean",
+		setup: func(t *testing.T, dir string) func(string) []string {
+			bun := need(t, "bun")
+			if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"probe","dependencies":{"clean":"1.0.0"}}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return func(base string) []string {
+				return []string{bun, "install", "--registry", base + "/", "--ignore-scripts", "--no-cache"}
+			}
+		},
+	},
+
+	{
+		name: "poetry",
+		asks: "/simple/clean/",
+		setup: func(t *testing.T, dir string) func(string) []string {
+			poetry := need(t, "poetry")
+			return func(base string) []string {
+				project := `[project]
+name = "probe"
+version = "1.0.0"
+requires-python = ">=3.9"
+dependencies = ["clean==1.0.0"]
+
+[[tool.poetry.source]]
+name = "fixture"
+url = "` + base + `/simple/"
+priority = "primary"
+`
+				if err := os.WriteFile(filepath.Join(dir, "pyproject.toml"), []byte(project), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return []string{poetry, "--no-plugins", "lock"}
+			}
+		},
+	},
+
+	{
 		name: "uv",
 		asks: "/simple/clean/",
 		setup: func(t *testing.T, dir string) func(string) []string {
@@ -167,21 +229,25 @@ func TestClientsEnforceTheNameConstraints(t *testing.T) {
 				"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + dir, "LANG=C",
 				"npm_config_cache=" + filepath.Join(dir, "npm-cache"), "npm_config_userconfig=" + filepath.Join(dir, "npmrc"),
 				"npm_config_update_notifier=false",
-				"PIP_CONFIG_FILE=" + os.DevNull, "UV_PYTHON_DOWNLOADS=never", "UV_HTTP_RETRIES=0",
+				"PIP_CONFIG_FILE=" + os.DevNull, "UV_PYTHON_DOWNLOADS=never", "UV_HTTP_RETRIES=0", "COREPACK_ENABLE_NETWORK=0",
 			}
 			trust, err := WriteTrust(base, Settings{}, "", authority.CertPEM())
 			if err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = trust.Remove() })
-			env := ChildEnv(base, p.URL(), trust, p.cfg.Hosts, Settings{})
+			user := Settings{}
+			if client.name == "yarn" {
+				user.Manager.noProxyTool = "yarn"
+			}
+			env := ChildEnv(base, p.URL(), trust, p.cfg.Hosts, user)
 
 			run := func(host string) string {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 				defer cancel()
 				args := command("https://" + host)
 				cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-				cmd.Env, cmd.Dir = env, dir
+				cmd.Env, cmd.Dir = append(slices.Clone(env), "YARN_NPM_REGISTRY_SERVER=https://"+host, "YARN_HTTP_RETRY=0", "YARN_ENABLE_TELEMETRY=0", "NO_TELEMETRY=1", "npm_config_manage_package_manager_versions=false", "POETRY_VIRTUALENVS_CREATE=false"), dir
 				out, _ := cmd.CombinedOutput()
 				return string(out)
 			}

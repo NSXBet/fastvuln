@@ -12,7 +12,7 @@ import (
 	"strings"
 )
 
-// Shims: a directory of symlinks named npm, npx, pip, pip3, uv and uvx that
+// Shims: a directory of symlinks named for package managers that
 // all point at this binary. Started under one of those names the binary
 // behaves as `fastvuln <tool> <args>` (see shimTool), so a directory on PATH
 // covers every way a tool is started: a shell, a script, a mise task, mise
@@ -27,10 +27,12 @@ import (
 // itself and goes on to the real tool.
 
 // shimNames maps each shim to the policy it applies.
-var shimNames = map[string]string{"npm": "npm", "npx": "npx", "pip": "pip", "pip3": "pip", "uv": "uv", "uvx": "uvx"}
+var shimNames = map[string]string{"npm": "npm", "npx": "npx", "pip": "pip", "pip3": "pip", "uv": "uv", "uvx": "uvx",
+	"pnpm": "pnpm", "yarn": "yarn", "bun": "bun", "poetry": "poetry",
+}
 
 // shimOrder lists the shims in a stable order.
-var shimOrder = []string{"npm", "npx", "pip", "pip3", "uv", "uvx"}
+var shimOrder = []string{"npm", "npx", "pip", "pip3", "uv", "uvx", "pnpm", "yarn", "bun", "poetry"}
 
 // shimPolicyFile finds a policy installed beside the shim, not beside
 // the target binary or in the checkout the shim is checking. The action
@@ -238,6 +240,15 @@ func ownedShim(path string) bool {
 	return err == nil && resolved == self
 }
 
+func nativeCheckTool(tool string) bool {
+	switch tool {
+	case "pnpm", "yarn", "bun", "poetry":
+		return true
+	default:
+		return false
+	}
+}
+
 // installShims replaces links it owns and skips foreign entries for the
 // proxy-only shims. A conflict with an original shim still stops installation
 // before any links are changed.
@@ -246,7 +257,7 @@ func installShims(dir, bin string, stderr io.Writer) ([]string, error) {
 	for _, name := range shimOrder {
 		path := filepath.Join(dir, name)
 		if _, err := os.Lstat(path); err == nil && !ownedShim(path) {
-			if name == "npx" || name == "uvx" {
+			if name == "npx" || name == "uvx" || nativeCheckTool(name) {
 				fmt.Fprintf(stderr, "shims: warning: skipping %q because it is not a fastvuln shim; move it away and rerun fastvuln shims install --dir %s\n",
 					path, shellQuote(dir))
 				continue

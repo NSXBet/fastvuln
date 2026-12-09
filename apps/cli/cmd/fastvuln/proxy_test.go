@@ -35,6 +35,16 @@ import (
 // program that does not read the variables does; with FASTVULN_TEST_DUMP it
 // copies there the certificate files it was told to trust.
 func toolMain(urls []string) int {
+	if len(urls) > 0 && urls[0] == "-e" {
+		// The fixture's fake Node runtime reports only the explicit
+		// extra roots, which hold the loopback registry certificate.
+		data, err := os.ReadFile(os.Getenv("NODE_EXTRA_CA_CERTS"))
+		if err != nil {
+			return 93
+		}
+		_, _ = os.Stdout.Write(data)
+		return 0
+	}
 	if len(urls) >= 2 && urls[0] == "config" && urls[1] == "list" {
 		dir, _ := os.Getwd()
 		settings := installproxy.ReadSettings(os.Environ(), dir, slices.Contains(urls, "--global")).Npm
@@ -144,9 +154,12 @@ func newProxyFixture(t *testing.T, cache string) *proxyFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nFASTVULN_TEST_TOOL=1 exec \"" + self + "\" \"$@\"\n"
+	node := "#!/bin/sh\nif [ \"$1\" != -e ]; then shift; fi\nFASTVULN_TEST_TOOL=1 exec \"" + self + "\" \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "node"), []byte(node), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range []string{"npm", "npx"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/usr/bin/env node\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -418,7 +431,8 @@ func loggedExit(code *int) any {
 }
 
 func TestWrapBehindProxyRecordsWrapperExitOnOutputError(t *testing.T) {
-	newProxyFixture(t, t.TempDir())
+	f := newProxyFixture(t, t.TempDir())
+	t.Setenv("FASTVULN_TEST_EFFECTIVE_NPM_CAFILE", f.roots)
 	logs := logEnv(t)
 	if err := os.WriteFile(filepath.Join(os.Getenv("PATH"), "npx"), []byte("#!/bin/sh\nprintf 'once\\n'\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -479,7 +493,7 @@ func TestProxyWanted(t *testing.T) {
 		t.Setenv("FASTVULN_PROXY", tc.proxy)
 		t.Setenv(installproxy.ActiveEnv, tc.active)
 		t.Setenv("HTTPS_PROXY", tc.https)
-		if got := proxyWanted(); got != tc.want {
+		if got := proxyWanted("npx"); got != tc.want {
 			t.Errorf("FASTVULN_PROXY=%q active=%q HTTPS_PROXY=%q: %v; want %v", tc.proxy, tc.active, tc.https, got, tc.want)
 		}
 	}
