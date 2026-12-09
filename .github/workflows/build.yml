@@ -31,6 +31,9 @@ env:
   FASTVULN_OCI_REPO: ${{ vars.FASTVULN_S3_BUCKET == '' && vars.FASTVULN_OCI_REPO || '' }}
   FASTVULN_OCI_SOURCE: ${{ github.server_url }}/${{ github.repository }}
   FASTVULN_S3_PREFIX: ${{ vars.FASTVULN_S3_PREFIX || 'fastvuln/v3' }}
+  # Optional: a Zstandard command line to compress the published files with,
+  # e.g. "zstd -19" (ADR-0016). Empty uses the encoder built into fastvuln-build.
+  FASTVULN_ZSTD: ${{ vars.FASTVULN_ZSTD }}
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
   # Which shards the bundle carries. Deltas update exactly these.
   ECOSYSTEMS: ${{ vars.FASTVULN_ECOSYSTEMS || 'npm,PyPI,Go' }}
@@ -105,6 +108,12 @@ jobs:
             if grep -q "no current.json" fetch.err; then
               echo "_First publish under this prefix — no live chain to compare._" >> "$GITHUB_STEP_SUMMARY"
               echo "result=none" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            # The live stream was published in an older stream format. Not
+            # drift, and it must not block the publish that replaces it.
+            if grep -q "older format" fetch.err; then
+              echo "::warning::live stream is in an older format than this build reads; publishing without a drift check"
+              echo "result=incomparable" >> "$GITHUB_OUTPUT"; exit 0
             fi
             cat fetch.err; exit 1
           fi
