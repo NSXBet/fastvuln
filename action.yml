@@ -95,6 +95,7 @@ runs:
         INPUT_SHIMS: ${{ inputs.shims }}
         INPUT_FATAL_SEVERITY: ${{ inputs.fatal-severity }}
         INPUT_CACHE: ${{ inputs.cache }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
     - id: install
       shell: sh
@@ -107,7 +108,7 @@ runs:
     # Pull requests can also see their base branch's caches. Skip caching
     # when that branch is not the default branch.
     - id: cache
-      if: inputs.cache == 'true' && (github.base_ref == '' || github.base_ref == github.event.repository.default_branch)
+      if: steps.resolve.outputs.origin != ''
       uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ${{ runner.temp }}/fastvuln-db

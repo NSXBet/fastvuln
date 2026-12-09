@@ -128,6 +128,15 @@ describe("resolve.sh", () => {
     expect(first).not.toBe(key(""));
   });
 
+  test("PR cache eligibility compares branch names case-sensitively", () => {
+    const origin = (base: string) =>
+      outputs(resolve({ INPUT_VERSION: "v1.2.3", GITHUB_BASE_REF: base, DEFAULT_BRANCH: "main" })).origin;
+    expect(origin("")).toMatch(/^[0-9a-f]{64}$/);
+    expect(origin("main")).toMatch(/^[0-9a-f]{64}$/);
+    expect(origin("Main")).toBeUndefined();
+    expect(origin("development")).toBeUndefined();
+  });
+
   test("an explicit release is required even for a tag-shaped ref", () => {
     const r = resolve({ ACTION_REF: "v1.2.3", INPUT_VERSION: "v1.2.3" });
     expect(r.code).toBe(0);
@@ -488,7 +497,8 @@ describe("action.yml", () => {
 
   test("cache restore uses an origin-specific key and excludes other PR bases", () => {
     expect(text).not.toContain("restore-keys:");
-    expect(text).toContain("github.base_ref == github.event.repository.default_branch");
+    expect(text).toContain("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}");
+    expect(text).toContain("if: steps.resolve.outputs.origin != ''");
     expect(text).toMatch(/key: fastvuln-db-v2-.*steps\.resolve\.outputs\.origin/);
     expect(text).toContain("RESTORED: ${{ steps.cache.outputs.cache-hit }}");
   });

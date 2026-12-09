@@ -51,6 +51,12 @@ fi
 printf 'version=%s\n' "$version" >>"${GITHUB_OUTPUT:?}"
 printf 'day=%s\n' "$(date -u +%Y-%m-%d)" >>"${GITHUB_OUTPUT:?}"
 
+# Git refs are case-sensitive, unlike Actions expression comparisons.
+[ "${INPUT_CACHE-true}" = true ] || exit 0
+if [ -n "${GITHUB_BASE_REF:-}" ] && [ "$GITHUB_BASE_REF" != "${DEFAULT_BRANCH:-}" ]; then
+  exit 0
+fi
+
 # Hash the configured origin for the cache key, without exposing it in outputs.
 if command -v sha256sum >/dev/null 2>&1; then
   origin=$(printf '%s' "${FASTVULN_OCI_REPO:-}" | sha256sum)
