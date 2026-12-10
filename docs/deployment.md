@@ -100,8 +100,8 @@ S3 stream:
   `FASTVULN_S3_PREFIX` (default `fastvuln/v3`), `AWS_REGION` (default
   `us-east-1`), `FASTVULN_ECOSYSTEMS` (default `npm`; e.g.
   `npm,PyPI,Go,Maven,NuGet`).
-- First run: dispatch `build-full` once; it publishes the first pointer.
-- After merging a bundle **format bump**, dispatch `build-full` right away:
+- First run: dispatch `Database - Full build` once; it publishes the first pointer.
+- After merging a bundle **format bump**, dispatch `Database - Full build` right away:
   until a bundle in the new format is live, build-delta cannot read the live
   one and fails every run. build-full itself is not blocked — `drift` reports
   an unreadable live bundle as incomparable (exit 3) and the publish proceeds.

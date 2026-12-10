@@ -1,4 +1,4 @@
-name: build-full
+name: Database - Full build
 # Ground-truth rebuild from the OSV dumps. Daily, because it is also the drift
 # check for the delta chain: the fresh build is compared advisory by advisory
 # with the live bundle, and any difference fails the run *after* the fresh

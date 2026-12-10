@@ -1,4 +1,4 @@
-name: validate-engine
+name: Database - Validate engine
 # Empirically proves the FST engine works against the real OSV corpus and
 # uploads the report as an artifact. Manual + weekly. The harness exits non-zero
 # on any violation (recall miss, safe-version flagged, oracle disagreement,

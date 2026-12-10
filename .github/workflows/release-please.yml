@@ -1,4 +1,4 @@
-name: release-please
+name: Release - Prepare PR
 # Keeps one release PR open: the next version, worked out from the
 # Conventional Commits since the last release, and its CHANGELOG entry.
 # Merging it tags nothing (skip-github-release): the release commit lives off

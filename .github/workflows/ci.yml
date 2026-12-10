@@ -1,4 +1,4 @@
-name: ci
+name: Checks - Lint and tests
 
 on:
   pull_request:

@@ -1,4 +1,4 @@
-name: pages
+name: Docs - Deploy site
 # Builds the documentation site (apps/docs-web) and deploys it with GitHub's
 # own Pages actions. Manual for now: the push trigger comes once the address
 # is chosen (docs/releasing.md, "Publishing the documentation site").

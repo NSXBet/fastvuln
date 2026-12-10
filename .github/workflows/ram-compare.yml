@@ -1,4 +1,4 @@
-name: ram-compare
+name: Bench - Memory comparison
 
 on:
   workflow_dispatch:

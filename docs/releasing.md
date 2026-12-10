@@ -55,12 +55,12 @@ private again. [GHCR package visibility](https://docs.github.com/en/packages/lea
 
 ### 2. Republish the database stream
 
-Run `build-full` from `main` **before releasing an updated client**.
+Run `Database - Full build` from `main` **before releasing an updated client**.
 [ADR-0016](adr/0016-incremental-compressed-sync.md) changes the
 pointer from format 1 to 2. Old clients cannot read format 2, new clients
 cannot read format 1, and a delta cannot do the migration. Tell anyone using
 pre-release builds to keep their cached database until they can update.
-A first `build-full` was dispatched on this repository on 2026-12-10; check
+A first `Database - Full build` was dispatched on this repository on 2026-12-10; check
 its summary as below before dispatching another. Record the old OCI manifest digest if `current` already exists, using ORAS
 with authorized package access. A 404 only means there is no rollback
 target if the owner confirms that no prior stream exists.
@@ -426,7 +426,7 @@ and its `CHANGELOG.md` entry. With `skip-github-release: true`, merging the
 PR creates no tag and no GitHub release.
 
 1. Review and merge the release PR. A PR opened with `GITHUB_TOKEN` does not
-   trigger the `ci` workflow, so required checks never report on it: push an
+   trigger the `Checks - Lint and tests` workflow, so required checks never report on it: push an
    empty commit to its branch or re-run the checks by hand.
 2. In a clean checkout, make the release commit from the merged `main`:
 

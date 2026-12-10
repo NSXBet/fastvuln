@@ -14,8 +14,8 @@ icon: cloud-upload
 
 | Workflow | When | What it does |
 |---|---|---|
-| `build-full` | daily, 03:00 UTC, and on demand | builds every shard from the OSV dumps, catches up with the change feed, compares with the live chain (drift), publishes |
-| `build-delta` | every 10 minutes | fetches the live bundle, applies the OSV changes since its cursor, publishes if anything changed (only the files that changed are uploaded), else renews `verified_at` (at most every 5 minutes) |
+| `Database - Full build` (`build.yml`) | daily, 03:00 UTC, and on demand | builds every shard from the OSV dumps, catches up with the change feed, compares with the live chain (drift), publishes |
+| `Database - Delta build` (`delta.yml`) | every 10 minutes | fetches the live bundle, applies the OSV changes since its cursor, publishes if anything changed (only the files that changed are uploaded), else renews `verified_at` (at most every 5 minutes) |
 
 Both share the `fastvuln-publish` concurrency group, so only one writes at a time.
 
@@ -52,11 +52,11 @@ A publish reuses a stored file only after the stream confirms it still holds it 
 ## First run
 
 1. Configure the stream variables above.
-2. Dispatch `build-full` once. It publishes the first pointer; until then `build-delta` has nothing to apply to.
+2. Dispatch `Database - Full build` once. It publishes the first pointer; until then `Database - Delta build` has nothing to apply to.
 3. Point consumers at it: `fastvuln sync --oci ghcr.io/your-org/fastvuln-bundle:current`, or `FASTVULN_OCI_REPO`. Private registries take `FASTVULN_OCI_USERNAME` and `FASTVULN_OCI_PASSWORD`.
 4. Alert when `verified_at` is older than about two hours.
 
-After a change of bundle format, dispatch `build-full` right away: `build-delta` cannot read a live bundle in the old format and fails until a new full is published.
+After a change of bundle format, dispatch `Database - Full build` right away: `Database - Delta build` cannot read a live bundle in the old format and fails until a new full is published.
 
 ## Permissions
 

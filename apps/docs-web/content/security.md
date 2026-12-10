@@ -125,7 +125,7 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 - Give the publisher write access and consumers read-only access; on S3 use a role scoped to the prefix (`FASTVULN_AWS_ROLE_ARN`).
 - Keep one writer per stream (the workflows share the `fastvuln-publish` concurrency group): an OCI tag write is not a conditional update.
 - Keep `--max-shrink` at its default (`0.02`): a delta or a full build that drops more than 2% of a shard's ranges is refused. `--force` skips that check and the cursor check; use it only for a deliberate rollback.
-- Dispatch `build-full` once before the 10-minute delta runs, and again after a bundle format change.
+- Dispatch `Database - Full build` once before the 10-minute delta runs, and again after a bundle format change.
 - Alert when `verified_at` stops moving: it should advance on every run, every 10 minutes, and a consumer refuses a database it has not seen move for 2 hours.
 
 ## 10. Know what is not checked
