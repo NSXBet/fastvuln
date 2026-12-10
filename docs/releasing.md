@@ -426,7 +426,7 @@ and its `CHANGELOG.md` entry. With `skip-github-release: true`, merging the
 PR creates no tag and no GitHub release.
 
 1. Review and merge the release PR. A PR opened with `GITHUB_TOKEN` does not
-   trigger the `Checks - Lint and tests` workflow, so required checks never report on it: push an
+   trigger the `CI` workflow, so required checks never report on it: push an
    empty commit to its branch or re-run the checks by hand.
 2. In a clean checkout, make the release commit from the merged `main`:
 
