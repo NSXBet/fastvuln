@@ -11,7 +11,6 @@ import bunMark from "./brands/bun.svg?raw";
 import curlMark from "./brands/curl.svg?raw";
 import actionsMark from "./brands/github-actions.svg?raw";
 import goMark from "./brands/go.svg?raw";
-import brewMark from "./brands/homebrew.svg?raw";
 import miseMark from "./brands/mise.svg?raw";
 import npmMark from "./brands/npm.svg?raw";
 import pipMark from "./brands/pip.svg?raw";
@@ -134,7 +133,6 @@ const installs = [
       "# Linux and macOS: the release binary, checked against its checksum, in ~/.local/bin",
     ],
   },
-  { id: "brew", label: "Homebrew", icon: brewMark, lines: ["brew install nsxbet/tap/fastvuln"] },
   { id: "mise", label: "mise", icon: miseMark, lines: ["mise use -g github:NSXBet/fastvuln"] },
   {
     id: "npm",

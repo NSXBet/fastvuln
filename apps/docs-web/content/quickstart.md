@@ -21,12 +21,6 @@ curl -fsSL \
   https://raw.githubusercontent.com/NSXBet/fastvuln/main/install.sh | sh
 ```
 
-Homebrew:
-
-```sh
-brew install nsxbet/tap/fastvuln
-```
-
 mise (the [mise guide](mise.md) protects a whole project from its `mise.toml`):
 
 ```sh

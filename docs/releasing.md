@@ -19,7 +19,6 @@ below are owner checks. They have not been run against a release.
 ### 1. Settle the prerequisites
 
 - **npm names.** Confirm publishing rights in the npm org for `@nsxbet` and the first publisher for `fastvuln`. The names are in `packages/cli-npm/scripts/build.ts` and the scope is also in `packages/cli-npm/bin/fastvuln.cjs`.
-- **Homebrew.** Confirm the public `NSXBet/homebrew-tap` has a default branch (it had `main` on 2026-12-09). Confirm a fine-grained token with Contents read/write on that tap only, stored in Settings → Secrets and variables → Actions → Secrets as `HOMEBREW_TAP_TOKEN`.
 - **npm token.** In the same Secrets panel, set `NPM_PUBLIC_TOKEN` to a granular token with direct publish and bypass-2FA access to all seven packages. Select the package and scope permissions in npm, not just organization administration.
 - **Docs address.** In Actions → Variables, leave `DOCS_BASE` and `DOCS_DOMAIN` unset for `https://nsxbet.github.io/fastvuln/`, or set `DOCS_BASE=/` and `DOCS_DOMAIN` to the verified hostname. See [Publishing the documentation site](#publishing-the-documentation-site).
 - **Compression.** In Actions → Variables, leave `FASTVULN_ZSTD` unset for the built-in encoder. Set it to `zstd -19` only after `zstd --version` succeeds on the publisher's runner.
@@ -34,7 +33,6 @@ npm view @nsxbet/playwright-orchestrator version --registry="$registry"
 for p in @nsxbet/fastvuln-{linux,darwin,win32}-{x64,arm64}; do
   npm view "$p" version --registry="$registry"
 done
-gh repo view NSXBet/homebrew-tap --json visibility,defaultBranchRef
 gh secret list -R "$repo"
 ```
 
@@ -223,8 +221,8 @@ other than the Pages trigger landed, rebuild the unpublished tags from the
 newly reviewed base.
 
 The two module tags enable the public SDK and `go install`. The root tag
-starts `release.yml`, which publishes the GitHub release, a Homebrew cask and
-seven npm packages. Run the artifact checks in step 6 after pushing the tags.
+starts `release.yml`, which publishes the GitHub release and seven npm
+packages. Run the artifact checks in step 6 after pushing the tags.
 
 ### 5. Enable, test and automate Pages
 
@@ -353,7 +351,7 @@ gh run watch "$release_run" --exit-status -R "$repo"
 
 Verify the artifacts. Use
 a clean environment without GitHub, npm or GHCR credentials for the install
-checks. Run the Homebrew check on macOS.
+checks.
 
 ```sh
 assets=$(mktemp -d)
@@ -367,9 +365,6 @@ for p in fastvuln @nsxbet/fastvuln-{linux,darwin,win32}-{x64,arm64}; do
 done
 npm view "fastvuln@$version" optionalDependencies
 npx --yes "fastvuln@$version" version
-
-brew install nsxbet/tap/fastvuln
-fastvuln version
 
 gobin=$(mktemp -d)
 cli=github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln
@@ -390,8 +385,7 @@ curl -fsSL "$raw/$tag/install.sh" | \
 
 Expect a non-draft release with six CLI and two Linux builder archives, all
 listed in `checksums.txt`. Every install must report `$version`.
-Confirm the cask in `Casks/fastvuln.rb` names this version and its archive
-checksums. Expect seven npm attestations and this version on all seven
+Expect seven npm attestations and this version on all seven
 `latest` tags. On npmjs.com, inspect each provenance link for this
 repository, `release.yml` and `release_sha`. The six optional dependencies
 must all name this version.
@@ -421,9 +415,7 @@ tags immutable and use a fixed patch release. See [A tag that is wrong](#a-tag-t
 If needed, deprecate each affected npm version with
 `npm deprecate "$p@$version" "Use the fixed patch release"`. Point
 `latest` at the fixed version if needed with
-`npm dist-tag add "$p@$fixed_version" latest`. Revert a bad cask through the
-tap's review process. These actions do not recall copies. Remove temporary smoke files and run
-`brew uninstall --cask nsxbet/tap/fastvuln` on the disposable Mac.
+`npm dist-tag add "$p@$fixed_version" latest`. These actions do not recall copies. Remove temporary smoke files.
 
 ### 7. Smoke test as a stranger
 
@@ -453,8 +445,8 @@ the failing surface in step 6 to isolate it. Remove the temporary lockfile
 directory and the installed binary from the disposable account.
 
 A public release uses a `v*` tag and two Go module tags. Pushing the root
-tag builds the binaries, creates the GitHub release, updates the Homebrew tap
-for stable releases and publishes the npm packages.
+tag builds the binaries, creates the GitHub release and publishes the npm
+packages.
 
 ## npm access after publication
 
@@ -480,7 +472,7 @@ A release is three tags on one commit, the release commit:
 | --- | --- |
 | `packages/fastvuln/vX.Y.Z` | the Go SDK: `go get github.com/NSXBet/fastvuln/packages/fastvuln@vX.Y.Z` |
 | `apps/cli/vX.Y.Z` | `go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@vX.Y.Z` |
-| `vX.Y.Z` | the release workflow (GoReleaser, Homebrew, npm) |
+| `vX.Y.Z` | the release workflow (GoReleaser, npm) |
 
 Go finds a module that lives in a subdirectory by the tag
 `<subdirectory>/vX.Y.Z`, so each Go module needs its own tag. `go install` also
@@ -511,8 +503,7 @@ workflow builds a commit that requires `packages/fastvuln v1.2.3`, so that tag
 has to be on GitHub before the `v` tag starts the run.
 
 Use a prerelease version such as `v1.2.3-rc.1` to try the pipeline: the GitHub
-release is marked as a prerelease, the cask is not pushed to the tap, and npm
-gets the dist-tag `next` instead of `latest`.
+release is marked as a prerelease and npm gets the dist-tag `next` instead of `latest`.
 
 Check the result once the public release is up:
 
@@ -562,8 +553,7 @@ as the release archives.
    names the current and previous tag for GoReleaser.
 2. Runs GoReleaser (pinned in the workflow): builds `fastvuln` for
    linux/darwin/windows on amd64/arm64 and `fastvuln-build` for linux,
-   archives them, writes `checksums.txt`, publishes the GitHub release, and
-   pushes the cask to the tap.
+   archives them, writes `checksums.txt`, and publishes the GitHub release.
 3. Builds the seven npm package directories from `dist/` with
    `packages/cli-npm/scripts/build.ts`, the version being the tag without `v`.
 4. Publishes them with `npm publish --access public --provenance`, the six
@@ -574,11 +564,10 @@ as the release archives.
 
 ### Why the release is not a draft
 
-`release.draft` is `false`. The cask downloads the archives from the release
-URL, and the npm packages are built from the same files; a draft release
-serves its assets only to people with write access, so every `brew install`
-would get a 404 in the window between the tap update and someone clicking
-"Publish". If you want a review gate, do it before tagging, not after.
+`release.draft` is `false`. `install.sh` downloads the archives from the
+release URL, and the npm packages are built from the same files; a draft
+release serves its assets only to people with write access, so every
+install would get a 404 until someone clicked "Publish". If you want a review gate, do it before tagging, not after.
 
 ## Dry run locally
 
@@ -590,8 +579,8 @@ bun packages/cli-npm/scripts/build.ts \
   --version 0.0.1 --dist dist --out dist/npm
 ```
 
-Everything lands in `dist/` (git-ignored): archives, `checksums.txt`, the
-generated cask under `dist/homebrew/Casks/`, and the npm directories. Keep the
+Everything lands in `dist/` (git-ignored): archives, `checksums.txt` and the
+npm directories. Keep the
 version in the commands equal to `GORELEASER_VERSION` in the workflow.
 
 ## Publishing the documentation site
@@ -634,11 +623,11 @@ docs-preview` serves it at the root.
 
 ## Distribution limitations
 
-- The macOS binaries are **not signed or notarized**. The cask removes the
-  quarantine attribute after install (`xattr`) so Gatekeeper does not block
-  the binary. This bypasses a macOS protection and Apple may stop honouring
-  it; proper signing and notarization replaces it. Archives downloaded by hand
-  still need `xattr -dr com.apple.quarantine fastvuln`.
+- The macOS binaries are **not signed or notarized**. `install.sh`, mise, npm and
+  `go install` do not set the quarantine attribute, so Gatekeeper does not
+  stop them. Archives downloaded by hand in a browser need
+  `xattr -dr com.apple.quarantine fastvuln`; proper signing and
+  notarization replaces this.
 - No SLSA provenance or signatures for the archives. Only the npm packages
   carry provenance (`--provenance`). `checksums.txt` is not signed.
 - No Windows package manager (Scoop, winget) and no Linux packages.

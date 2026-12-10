@@ -43,7 +43,6 @@ Or use a package manager:
 
 | With | Command |
 |---|---|
-| Homebrew | `brew install nsxbet/tap/fastvuln` |
 | mise | `mise use -g github:NSXBet/fastvuln` |
 | npm | `npm install -g fastvuln` |
 | Go 1.25+ | `go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest` |

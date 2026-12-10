@@ -26,7 +26,7 @@ again after upgrading to refresh the copy.
 
 ## Wrappers
 
-For the `fastvuln npm|pip|uv` wrappers, a native install (Homebrew or the
-release archive) avoids the Node start-up on every command.
+For the `fastvuln npm|pip|uv` wrappers, a native install (the release
+archive) avoids the Node start-up on every command.
 
 More: https://github.com/NSXBet/fastvuln
