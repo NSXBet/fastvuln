@@ -20,7 +20,7 @@ below are owner checks. They have not been run against a release.
 
 - **npm names.** Confirm publishing rights in the npm org for `@nsxbet` and the first publisher for `fastvuln`. The names are in `packages/cli-npm/scripts/build.ts` and the scope is also in `packages/cli-npm/bin/fastvuln.cjs`.
 - **Homebrew.** Confirm the public `NSXBet/homebrew-tap` has a default branch (it had `main` on 2026-12-09). Confirm a fine-grained token with Contents read/write on that tap only, stored in Settings → Secrets and variables → Actions → Secrets as `HOMEBREW_TAP_TOKEN`.
-- **npm token.** In the same Secrets panel, set `NPM_TOKEN` to a granular token with direct publish and bypass-2FA access to all seven packages. Select the package and scope permissions in npm, not just organization administration.
+- **npm token.** In the same Secrets panel, set `NPM_PUBLIC_TOKEN` to a granular token with direct publish and bypass-2FA access to all seven packages. Select the package and scope permissions in npm, not just organization administration.
 - **Docs address.** In Actions → Variables, leave `DOCS_BASE` and `DOCS_DOMAIN` unset for `https://nsxbet.github.io/fastvuln/`, or set `DOCS_BASE=/` and `DOCS_DOMAIN` to the verified hostname. See [Publishing the documentation site](#publishing-the-documentation-site).
 - **Compression.** In Actions → Variables, leave `FASTVULN_ZSTD` unset for the built-in encoder. Set it to `zstd -19` only after `zstd --version` succeeds on the publisher's runner.
 - **GHCR.** In Actions → Variables, set `FASTVULN_OCI_REPO` to `ghcr.io/nsxbet/fastvuln-bundle` and leave `FASTVULN_S3_BUCKET` unset. In the package's settings, grant this repository Actions write access and confirm public visibility is approved. Make it public in step 3 if needed.
@@ -469,7 +469,7 @@ npm access grant read-write nsxbet:developers fastvuln
 Configure npm trusted publishing for all seven packages after they exist.
 Use repository `NSXBet/fastvuln` and workflow `release.yml`. The workflow
 already grants `id-token: write`. Once trusted publishing is confirmed,
-remove `NPM_TOKEN` and revoke the bootstrap token.
+remove `NPM_PUBLIC_TOKEN` and revoke the bootstrap token.
 [Npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
 ## Cutting a release
