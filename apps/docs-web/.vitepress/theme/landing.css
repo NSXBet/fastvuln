@@ -175,6 +175,8 @@
   /* ---------- icons (Lucide) ---------- */
   .fv-icon { display: inline-flex; }
   .fv-icon svg { width: 1em; height: 1em; stroke-width: 1.75; }
+  .fv-icon svg[fill="currentColor"] { width: 1.15em; height: 1.15em; }
+  .fv-icon svg[data-wide] { width: 1.9em; height: 0.76em; }
 
   /* the hero setup: long advisory lines wrap instead of scrolling */
   .tabs--hero pre { white-space: pre-wrap; overflow-wrap: anywhere; }

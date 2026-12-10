@@ -5,21 +5,20 @@
   one dark band.
 -->
 <script setup lang="ts">
-import beer from "lucide-static/icons/beer.svg?raw";
-import boxes from "lucide-static/icons/boxes.svg?raw";
-import braces from "lucide-static/icons/braces.svg?raw";
 import check from "lucide-static/icons/check.svg?raw";
-import codeXml from "lucide-static/icons/code-xml.svg?raw";
 import copy from "lucide-static/icons/copy.svg?raw";
-import croissant from "lucide-static/icons/croissant.svg?raw";
-import feather from "lucide-static/icons/feather.svg?raw";
-import hammer from "lucide-static/icons/hammer.svg?raw";
-import packageOpen from "lucide-static/icons/package-open.svg?raw";
-import pkg from "lucide-static/icons/package.svg?raw";
-import terminal from "lucide-static/icons/terminal.svg?raw";
-import workflow from "lucide-static/icons/workflow.svg?raw";
-import wrench from "lucide-static/icons/wrench.svg?raw";
-import zap from "lucide-static/icons/zap.svg?raw";
+import bunMark from "./brands/bun.svg?raw";
+import curlMark from "./brands/curl.svg?raw";
+import actionsMark from "./brands/github-actions.svg?raw";
+import goMark from "./brands/go.svg?raw";
+import brewMark from "./brands/homebrew.svg?raw";
+import miseMark from "./brands/mise.svg?raw";
+import npmMark from "./brands/npm.svg?raw";
+import pipMark from "./brands/pip.svg?raw";
+import pnpmMark from "./brands/pnpm.svg?raw";
+import poetryMark from "./brands/poetry.svg?raw";
+import tsMark from "./brands/typescript.svg?raw";
+import uvMark from "./brands/uv.svg?raw";
 import { withBase } from "vitepress";
 import { reactive, ref } from "vue";
 import { data as ways } from "./ways.data";
@@ -36,7 +35,7 @@ const setup = [
   {
     id: "bun",
     label: "Bun",
-    icon: croissant,
+    icon: bunMark,
     body: `${P}<span class="c">bun add -d @nsxbet/fastvuln-bun-scanner</span>
 <span class="dim"># bunfig.toml
 [install.security]
@@ -50,7 +49,7 @@ ${P}<span class="c">bun add ua-parser-js@0.7.29</span>
   {
     id: "pnpm",
     label: "pnpm",
-    icon: boxes,
+    icon: pnpmMark,
     body: `${P}<span class="c">fastvuln hook install pnpm</span>
 <span class="dim"># once per machine: a global pnpmfile</span>
 ${P}<span class="c">pnpm add event-stream@3.3.6</span>
@@ -62,7 +61,7 @@ ${P}<span class="c">pnpm add event-stream@3.3.6</span>
   {
     id: "npm",
     label: "npm",
-    icon: pkg,
+    icon: npmMark,
     body: `${SHIMS}
 ${P}<span class="c">npm install minimist@1.2.5</span>
 fastvuln blocked the install:
@@ -72,7 +71,7 @@ fastvuln blocked the install:
   {
     id: "uv",
     label: "uv",
-    icon: zap,
+    icon: uvMark,
     body: `${SHIMS}
 ${P}<span class="c">uv add num2words==0.5.15</span>
 fastvuln blocked the install:
@@ -82,7 +81,7 @@ fastvuln blocked the install:
   {
     id: "poetry",
     label: "Poetry",
-    icon: feather,
+    icon: poetryMark,
     body: `${P}<span class="c">fastvuln hook install poetry</span>
 <span class="dim"># once per machine: a Poetry plugin</span>
 ${P}<span class="c">poetry add wheel==0.37.1</span>
@@ -92,7 +91,7 @@ fastvuln blocked the install:
   {
     id: "pip",
     label: "pip",
-    icon: packageOpen,
+    icon: pipMark,
     body: `${SHIMS}
 ${P}<span class="c">pip install idna==3.6</span>
 fastvuln: medium vulnerability in idna@3.6: GHSA-65pc-fj4g-8rjx
@@ -129,21 +128,21 @@ const installs = [
   {
     id: "curl",
     label: "curl",
-    icon: terminal,
+    icon: curlMark,
     lines: [
       "curl -fsSL https://raw.githubusercontent.com/NSXBet/fastvuln/main/install.sh | sh",
       "# Linux and macOS: the release binary, checked against its checksum, in ~/.local/bin",
     ],
   },
-  { id: "brew", label: "Homebrew", icon: beer, lines: ["brew install nsxbet/tap/fastvuln"] },
-  { id: "mise", label: "mise", icon: wrench, lines: ["mise use -g github:NSXBet/fastvuln"] },
+  { id: "brew", label: "Homebrew", icon: brewMark, lines: ["brew install nsxbet/tap/fastvuln"] },
+  { id: "mise", label: "mise", icon: miseMark, lines: ["mise use -g github:NSXBet/fastvuln"] },
   {
     id: "npm",
     label: "npm",
-    icon: pkg,
+    icon: npmMark,
     lines: ["npm install -g fastvuln", "# or run it without installing: bunx fastvuln ... / npx fastvuln ..."],
   },
-  { id: "go", label: "Go", icon: hammer, lines: ["go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest"] },
+  { id: "go", label: "Go", icon: goMark, lines: ["go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest"] },
 ];
 
 const afterInstall = [
@@ -153,7 +152,7 @@ const afterInstall = [
   "# keeps it fresh in the background",
 ];
 
-const wayIcons: Record<string, string> = { ci: workflow, go: braces, ts: codeXml };
+const wayIcons: Record<string, string> = { ci: actionsMark, go: goMark, ts: tsMark };
 
 const copied = ref("");
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;

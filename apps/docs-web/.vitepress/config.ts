@@ -4,6 +4,7 @@
 // dist/.
 import { copyFileSync, readFileSync, readdirSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { type DefaultTheme, defineConfig } from "vitepress";
 
@@ -27,9 +28,15 @@ export const GROUPS = ["Start", "Guides", "Operate", "Reference"] as const;
 const require = createRequire(import.meta.url);
 const icons = join(dirname(require.resolve("lucide-static/package.json")), "icons");
 
-/** The Lucide icon `name` as inline SVG, for a sidebar entry (their text is HTML). */
+const brands = join(dirname(fileURLToPath(import.meta.url)), "theme", "brands");
+
+/**
+ * The Lucide icon `name` as inline SVG, for a sidebar entry (their text is
+ * HTML). `brand:<tool>` takes the tool's own mark from theme/brands instead.
+ */
 function icon(name: string): string {
-  const svg = readFileSync(join(icons, `${name}.svg`), "utf8")
+  const file = name.startsWith("brand:") ? join(brands, `${name.slice(6)}.svg`) : join(icons, `${name}.svg`);
+  const svg = readFileSync(file, "utf8")
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/\s*\n\s*/g, " ")
     .replace(/ class="[^"]*"/, "")
@@ -43,7 +50,7 @@ export interface PageMeta {
   description: string;
   group: string;
   order: number;
-  /** A Lucide icon name, shown beside the title in the sidebar. */
+  /** A Lucide icon name, or `brand:<tool>`, shown beside the title in the sidebar. */
   icon: string;
 }
 

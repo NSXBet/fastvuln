@@ -136,3 +136,9 @@ code, kbd, pre { font-variant-ligatures: none; }
   .VPNavBar.home .container { max-width: calc(var(--page) - 2 * clamp(1rem, 4vw, 2rem)); padding-inline: 0; }
   .VPNavBar.home .wrapper { padding-inline: clamp(1rem, 4vw, 2rem); }
 }
+
+/* Brand marks are filled glyphs: a touch larger to match the weight of a
+   stroked Lucide icon. The Go mark is a wide wordmark. */
+.fv-icon svg[fill="currentColor"] { width: 1.15em; height: 1.15em; }
+.fv-icon svg[data-wide] { width: 1.9em; height: 0.76em; }
+.fv-icon--nav svg[fill="currentColor"] { width: 1em; height: 1em; }

@@ -3,7 +3,7 @@ title: Bun scanner
 description: Check the registry versions Bun supplies to its security scanner.
 group: Guides
 order: 4
-icon: package
+icon: brand:bun
 ---
 
 # Bun scanner
