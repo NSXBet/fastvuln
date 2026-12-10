@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -101,7 +102,7 @@ func (o PolicyOptions) load(now time.Time, additionalRoots []string) ([]PolicyEx
 	if err != nil {
 		return nil, err
 	}
-	return append(projectEntries, userEntries...), nil
+	return slices.Concat(projectEntries, userEntries), nil
 }
 
 func projectPolicyPath(root string) (string, error) {

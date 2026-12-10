@@ -621,7 +621,7 @@ func (r *replay) report(took time.Duration) {
 	fmt.Println("| Machine | Bytes/day median | p90 | max | 30-day total | Requests/day median | Requests total | Syncs that downloaded |")
 	fmt.Println("|---|---:|---:|---:|---:|---:|---:|---:|")
 	for _, m := range r.machines {
-		var b, q []int64
+		b, q := make([]int64, 0, len(m.day)), make([]int64, 0, len(m.day))
 		var tb, tq, ch int64
 		for _, d := range m.day {
 			b = append(b, d.bytes)

@@ -133,10 +133,10 @@ func NewAuthority(hosts []string) (*Authority, error) {
 	if err != nil {
 		return nil, fmt.Errorf("intermediate certificate: %w", err)
 	}
-	// The one signature of the root is made. Go cannot promise the memory
-	// is wiped, so this only overwrites what it can reach; what matters is
-	// that nothing refers to the key from here on.
-	rootKey.D.SetInt64(0)
+	// The one signature of the root is made. Go offers no way to wipe an
+	// ecdsa key (since Go 1.26 the key lives in internal state that writing
+	// to the deprecated D field does not reach), so what matters is that
+	// nothing refers to the key from here on.
 	rootKey = nil
 
 	inter, err := x509.ParseCertificate(interDER)

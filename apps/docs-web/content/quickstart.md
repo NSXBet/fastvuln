@@ -33,7 +33,7 @@ npm, on every platform including Windows (or run it once with `bunx fastvuln ...
 npm install -g fastvuln
 ```
 
-Go 1.25 or later:
+Go 1.26 or later:
 
 ```sh
 go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest

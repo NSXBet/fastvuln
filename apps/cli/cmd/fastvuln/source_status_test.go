@@ -117,8 +117,7 @@ func TestSourceStatusWithoutMetrics(t *testing.T) {
 	} {
 		t.Run(cmd.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
-			args := []string{"--cache-dir", root}
-			if code := cmd.run(append(args, "--json"), &out, &errOut); code != 0 {
+			if code := cmd.run([]string{"--cache-dir", root, "--json"}, &out, &errOut); code != 0 {
 				t.Fatalf("exit %d: %s", code, &errOut)
 			}
 			var got struct {
@@ -147,7 +146,7 @@ func TestSourceStatusWithoutMetrics(t *testing.T) {
 				t.Fatalf("raw failure leaked: %s", &out)
 			}
 			out.Reset()
-			if code := cmd.run(args, &out, &errOut); code != 0 {
+			if code := cmd.run([]string{"--cache-dir", root}, &out, &errOut); code != 0 {
 				t.Fatalf("exit %d: %s", code, &errOut)
 			}
 			for _, name := range []string{"osv:", "aikido:"} {

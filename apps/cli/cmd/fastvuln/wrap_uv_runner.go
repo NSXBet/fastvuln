@@ -396,7 +396,7 @@ func planUvRunner(uv string, globals, args []string, overlay bool) (*installPlan
 			}
 			return uvRunnerLaunch(bin, venv, args)(ctx, env)
 		}
-		return append(base, queries...), nil
+		return slices.Concat(base, queries), nil
 	}
 	return plan, nil
 }

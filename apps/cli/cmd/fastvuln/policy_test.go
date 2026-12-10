@@ -235,8 +235,8 @@ func TestScanExactLockfilePolicy(t *testing.T) {
 	assertScan := func(want int, flags ...string) {
 		t.Helper()
 		var out, stderr bytes.Buffer
-		args := []string{"--cache-dir", root, "--schema-version", "2", "--lockfile", lockfile}
-		if code := scan(append(args, flags...), &out, &stderr); code != want {
+		args := append([]string{"--cache-dir", root, "--schema-version", "2", "--lockfile", lockfile}, flags...)
+		if code := scan(args, &out, &stderr); code != want {
 			t.Errorf("scan %q: exit %d, want %d: %s", flags, code, want, &stderr)
 		}
 	}

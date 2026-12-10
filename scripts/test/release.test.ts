@@ -5,7 +5,7 @@ const enc = (s: string) => new TextEncoder().encode(s);
 
 const GO_MOD = `module github.com/NSXBet/fastvuln/apps/cli
 
-go 1.25.0
+go 1.26.11
 
 require (
 \t${SDK_MODULE} v0.0.0

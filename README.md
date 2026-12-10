@@ -45,7 +45,7 @@ Or use a package manager:
 |---|---|
 | mise | `mise use -g github:NSXBet/fastvuln` |
 | npm | `npm install -g fastvuln` |
-| Go 1.25+ | `go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest` |
+| Go 1.26+ | `go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest` |
 
 With npm, `npx fastvuln ...` and `bunx fastvuln ...` run it without
 installing, and it works on Windows too. The `fastvuln` package is a small
