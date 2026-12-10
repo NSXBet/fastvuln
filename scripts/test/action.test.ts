@@ -107,9 +107,12 @@ function fakeBin(name: string): string {
   return dir;
 }
 
-const sh = (cmd: string, args: string[], cwd: string) => {
-  const p = Bun.spawnSync([cmd, ...args], { cwd });
-  if (p.exitCode !== 0) throw new Error(`${cmd} ${args.join(" ")}: ${p.stderr.toString()}`);
+const sh = (cmd: string, args: string[], cwd: string, timeout?: number) => {
+  const p = Bun.spawnSync([cmd, ...args], { cwd, timeout });
+  if (p.exitCode !== 0) {
+    const why = p.exitedDueToTimeout ? `did not finish within ${timeout} ms` : `exit ${p.exitCode ?? p.signalCode}`;
+    throw new Error(`${cmd} ${args.join(" ")}: ${why}\n${p.stdout.toString()}${p.stderr.toString()}`);
+  }
 };
 
 /** A local release of v1.2.3 whose fastvuln is the given script. */
@@ -803,15 +806,19 @@ describe("action.yml", () => {
 // the shims it installs and the sync that cannot reach its origin. Needs Go;
 // no network (the origin is an address nothing listens on).
 const hasGo = Bun.spawnSync(["go", "version"]).exitCode === 0;
+const REAL_CLI_BUILD_MS = 600_000;
 describe.skipIf(!hasGo)("with the real CLI", () => {
   let releases: Record<string, string>;
   let binDir = "";
   beforeAll(() => {
     const out = join(work, "real-cli");
     mkdirSync(out, { recursive: true });
-    sh("go", ["build", "-tags", "fastvuln_e2e", "-o", join(out, "fastvuln"), "./cmd/fastvuln"], join(root, "apps", "cli"));
+    // A cold Go build cache on a hosted runner, sharing the machine with
+    // the other packages' tests, can take minutes. The build gets its own
+    // limit, below the hook's, so a slow build fails with its own message.
+    sh("go", ["build", "-tags", "fastvuln_e2e", "-o", join(out, "fastvuln"), "./cmd/fastvuln"], join(root, "apps", "cli"), REAL_CLI_BUILD_MS);
     releases = release("rel-real", readFileSync(join(out, "fastvuln")));
-  }, 120_000);
+  }, REAL_CLI_BUILD_MS + 30_000);
 
   test("install, sync, scan and shims, in the order of the action", () => {
     const install = installRelease(releases);
