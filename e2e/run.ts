@@ -70,6 +70,11 @@ function which(tool: string): string | null {
 // --- setup: binaries, packed scanner, server, database ---
 
 mkdirSync(BIN, { recursive: true });
+// pip runs `rustc --version` for its User-Agent. On hosted runners rustc
+// is a rustup proxy that can go online (macOS reached static.rust-lang.org
+// through the install proxy). No fixture builds Rust, so children get a
+// rustc that fails without starting rustup.
+if (process.platform !== "win32") writeFileSync(join(BIN, "rustc"), "#!/bin/sh\nexit 127\n", { mode: 0o755 });
 const gitPath = await must("locate Git helpers", run(["git", "--exec-path"]));
 const gitNetwork = installGitNetworkGuard(WORK, gitPath.stdout.trim(), networkViolation);
 // Module preparation is separate (mise run bootstrap). Fixture builds
@@ -322,6 +327,14 @@ const managers: Manager[] = [
         const wheel = readdirSync(dist).find((file) => file.endsWith(".whl"));
         if (!wheel) throw new Error("Poetry did not build a plugin wheel");
         await must("poetry: unpack hook wheel", run(["python3", "-m", "zipfile", "-e", join(dist, wheel), POETRY_PLUGIN], { env }));
+        // Fail here, with Poetry's own interpreter in the message, if the
+        // Poetry the matrix runs does not find the plugin on PYTHONPATH.
+        const probeEnv = { ...env, PYTHONPATH: poetryPythonPath, POETRY_CONFIG_DIR: join(WORK, "poetry-probe-config") };
+        const plugins = await run(["poetry", "self", "show", "plugins"], { env: probeEnv });
+        if (plugins.code !== 0 || !plugins.stdout.includes("fastvuln-poetry")) {
+          const info = await run(["poetry", "debug", "info"], { env: probeEnv });
+          throw new Error(`the Poetry on PATH (${which("poetry")}) does not list the plugin on PYTHONPATH:\n${plugins.out}\n${info.out}`);
+        }
         if (index) await poetryInstallerSmoke(index.url);
         else console.log("skip poetry installer smoke (set E2E_POETRY_WHEELHOUSE)");
       } finally {
