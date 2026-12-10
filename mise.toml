@@ -50,6 +50,10 @@ description = "Check commit messages against Conventional Commits (FROM..TO, def
 depends = ["install"]
 run = 'bunx commitlint --from "${FROM:-origin/main}" --to "${TO:-HEAD}" --verbose'
 
+[tasks.release]
+description = "Make the release commit off main for the version in .release-please-manifest.json and print the tag commands"
+run = "bun scripts/release.ts"
+
 [tasks.fmt]
 description = "Format the Go code and tidy both Go modules"
 run = [

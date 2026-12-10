@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addGoSum, checkVersion, moduleHashes, rewriteGoMod, SDK_MODULE, tagCommands } from "../release.ts";
+import { addGoSum, checkVersion, manifestVersion, moduleHashes, rewriteGoMod, SDK_MODULE, tagCommands } from "../release.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -96,5 +96,21 @@ describe("tagCommands", () => {
       "git push origin refs/tags/packages/fastvuln/v1.2.3 refs/tags/apps/cli/v1.2.3",
       "git push origin refs/tags/v1.2.3",
     ]);
+  });
+});
+
+describe("manifestVersion", () => {
+  test("reads the root version from the release-please manifest, with a v", () => {
+    expect(manifestVersion('{".": "0.1.0"}')).toBe("v0.1.0");
+  });
+
+  test("refuses a manifest without a root version or with a bad one", () => {
+    expect(() => manifestVersion("{}")).toThrow(/no version/);
+    expect(() => manifestVersion('{".": "1.2"}')).toThrow(/not a version/);
+  });
+
+  test("the manifest in the repository parses", () => {
+    const src = require("node:fs").readFileSync(require("node:path").join(import.meta.dir, "..", "..", ".release-please-manifest.json"), "utf8");
+    expect(manifestVersion(src)).toMatch(/^v\d+\.\d+\.\d+$/);
   });
 });

@@ -9,6 +9,9 @@
 // download. So the commit that gets tagged is a release commit, made from
 // main but kept off it, that says which SDK version the CLI really uses.
 // See docs/releasing.md.
+//
+// With no argument the version is the one release-please wrote to
+// .release-please-manifest.json when its release PR was merged.
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,6 +30,18 @@ export function checkVersion(version: string): void {
   if (!VERSION.test(version)) {
     throw new Error(`"${version}" is not a version like v1.2.3 or v1.2.3-rc.1`);
   }
+}
+
+export const MANIFEST = ".release-please-manifest.json";
+
+// manifestVersion reads the root package's version from the release-please
+// manifest and returns it with the "v" Go needs.
+export function manifestVersion(src: string): string {
+  const v = (JSON.parse(src) as Record<string, unknown>)["."];
+  if (typeof v !== "string") throw new Error(`${MANIFEST} has no version for "."`);
+  const version = `v${v}`;
+  checkVersion(version);
+  return version;
 }
 
 // rewriteGoMod pins the SDK and drops the replace directive (with the comment
@@ -136,14 +151,15 @@ function sdkFiles(root: string): File[] {
 }
 
 export function main(argv: string[]): number {
-  const [version, ...extra] = argv;
-  if (!version || extra.length > 0) {
-    console.error("usage: bun scripts/release.ts vX.Y.Z");
+  const [arg, ...extra] = argv;
+  if (extra.length > 0) {
+    console.error("usage: bun scripts/release.ts [vX.Y.Z]");
     return 2;
   }
   try {
-    checkVersion(version);
     const root = git("rev-parse", "--show-toplevel").trim();
+    const version = arg ?? manifestVersion(readFileSync(join(root, MANIFEST), "utf8"));
+    checkVersion(version);
     if (Bun.spawnSync(["git", "-C", root, "symbolic-ref", "-q", "HEAD"], { stdout: "ignore" }).exitCode === 0) {
       throw new Error("HEAD is on a branch. Run `git switch --detach origin/main` first: the release commit must stay off main.");
     }
@@ -165,6 +181,9 @@ export function main(argv: string[]): number {
     console.log("Review `git diff`, then:\n");
     console.log(`  git commit -am "chore(release): ${version}"`);
     for (const c of tagCommands(version)) console.log(`  ${c}`);
+    console.log("\nThen mark the merged release PR as tagged, so release-please opens the next one:\n");
+    console.log('  gh pr list --state merged --label "autorelease: pending" --json number --jq ".[].number" |');
+    console.log('    xargs -I{} gh pr edit {} --remove-label "autorelease: pending" --add-label "autorelease: tagged"');
     return 0;
   } catch (err) {
     console.error(`release: ${err instanceof Error ? err.message : err}`);
