@@ -6,11 +6,11 @@
 //   E2E_ONLY=npm,uv bun e2e/run.ts some of them
 //   E2E_SHOW=1 bun e2e/run.ts      print what each tool printed
 //   E2E_REQUIRE=1                  a manager missing from PATH fails the run (CI)
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { childEnvironment } from "./child-env";
 import { checkBlock, checkDefaults, primaryLayers, primaryScenarios, proxyScenarios, recordRows, render, replaceBlock, requiredRows, unproven, type Row } from "./contract";
 import { contractProbes } from "./contract-probes";
@@ -332,8 +332,25 @@ const managers: Manager[] = [
         const probeEnv = { ...env, PYTHONPATH: poetryPythonPath, POETRY_CONFIG_DIR: join(WORK, "poetry-probe-config") };
         const plugins = await run(["poetry", "self", "show", "plugins"], { env: probeEnv });
         if (plugins.code !== 0 || !plugins.stdout.includes("fastvuln-poetry")) {
-          const info = await run(["poetry", "debug", "info"], { env: probeEnv });
-          throw new Error(`the Poetry on PATH (${which("poetry")}) does not list the plugin on PYTHONPATH:\n${plugins.out}\n${info.out}`);
+          // Poetry's own interpreter sits beside the real launcher (pipx and
+          // venv layouts). Ask it what it sees with the same environment.
+          const launcher = which("poetry");
+          const python = launcher ? join(dirname(realpathSync(launcher)), "python" + exe) : "python3";
+          const script = [
+            "import os, sys, importlib.metadata as m",
+            "print('executable', sys.executable, sys.version.split()[0])",
+            "print('flags isolated', sys.flags.isolated, 'ignore_env', sys.flags.ignore_environment, 'safe_path', getattr(sys.flags, 'safe_path', None))",
+            "print('PYTHON env', {k: v for k, v in os.environ.items() if k.startswith('PYTHON')})",
+            "print('sys.path', sys.path)",
+            "print('poetry.application.plugin', [e.name for e in m.entry_points(group='poetry.application.plugin')])",
+            "print('poetry.plugin', [e.name for e in m.entry_points(group='poetry.plugin')])",
+          ].join("\n");
+          const probe = await run([python, "-c", script], { env: probeEnv });
+          const head = existsSync(launcher ?? "") ? readFileSync(realpathSync(launcher!), "utf8").split("\n").slice(0, 3).join(" | ") : "";
+          throw new Error(
+            `the Poetry on PATH (${launcher}) does not list the plugin on PYTHONPATH (exit ${plugins.code}):\n` +
+              `${plugins.out}\nlauncher: ${head}\nprobe with ${python} (exit ${probe.code}):\n${probe.out}`,
+          );
         }
         if (index) await poetryInstallerSmoke(index.url);
         else console.log("skip poetry installer smoke (set E2E_POETRY_WHEELHOUSE)");
