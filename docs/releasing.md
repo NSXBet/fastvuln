@@ -2,16 +2,16 @@
 
 ## First publication
 
-Budget about an hour of owner time once the accounts, approvals and history
-review are in place. Job queues, the full build (45-minute timeout), and DNS
-can extend elapsed time. Stop at a failed check unless an expected result
-is listed. Use Bash in a clean checkout
-with the pinned tools, `gh`, Gitleaks, ORAS and owner credentials.
+Budget about an hour of owner time once the accounts and approvals are in
+place. Job queues, the full build (45-minute timeout), and DNS can extend
+elapsed time. Stop at a failed check unless an expected result is listed.
+Use Bash in a clean checkout with the pinned tools, `gh`, Gitleaks, ORAS
+and owner credentials.
 
-**Release order.** Prepare and tag the release locally in step 4. Push the
-tags in step 6, after the repository is public. The release job always uses
+**Release order.** Merge the release PR and tag locally in step 3. Push the
+tags in step 5, after the repository is public. The release job always uses
 `npm publish --provenance`, and npm requires a public source repository.
-Preflight Pages in step 5 if the plan supports it for private repositories.
+Preflight Pages in step 4 if the plan supports it for private repositories.
 The release workflow, live sync, package installs and Pages deployment
 below are owner checks. They have not been run against a release.
 [Npm provenance requirements](https://docs.npmjs.com/generating-provenance-statements/)
@@ -19,11 +19,16 @@ below are owner checks. They have not been run against a release.
 ### 1. Settle the prerequisites
 
 - **npm names.** Confirm publishing rights in the npm org for `@nsxbet` and the first publisher for `fastvuln`. The names are in `packages/cli-npm/scripts/build.ts` and the scope is also in `packages/cli-npm/bin/fastvuln.cjs`.
-- **npm token.** In the same Secrets panel, set `NPM_PUBLIC_TOKEN` to a granular token with direct publish and bypass-2FA access to all seven packages. Select the package and scope permissions in npm, not just organization administration.
+- **npm token.** In Settings → Secrets and variables → Actions → Secrets, `NPM_PUBLIC_TOKEN` must be a granular token with direct publish and bypass-2FA access to all seven packages. Select the package and scope permissions in npm, not just organization administration. Set on 2026-12-10.
 - **Docs address.** In Actions → Variables, leave `DOCS_BASE` and `DOCS_DOMAIN` unset for `https://nsxbet.github.io/fastvuln/`, or set `DOCS_BASE=/` and `DOCS_DOMAIN` to the verified hostname. See [Publishing the documentation site](#publishing-the-documentation-site).
 - **Compression.** In Actions → Variables, leave `FASTVULN_ZSTD` unset for the built-in encoder. Set it to `zstd -19` only after `zstd --version` succeeds on the publisher's runner.
-- **GHCR.** In Actions → Variables, set `FASTVULN_OCI_REPO` to `ghcr.io/nsxbet/fastvuln-bundle` and leave `FASTVULN_S3_BUCKET` unset. In the package's settings, grant this repository Actions write access and confirm public visibility is approved. Make it public in step 3 if needed.
-- **Copyright.** Confirm the holder in `LICENSE` (`Copyright (c) 2026 NSXBet`). Correct it in the reviewed merge if needed.
+- **GHCR.** In Actions → Variables, `FASTVULN_OCI_REPO` must be `ghcr.io/nsxbet/fastvuln-bundle` (set on 2026-12-10) and `FASTVULN_S3_BUCKET` unset. In the package's settings, grant this repository Actions write access and confirm public visibility is approved. Make it public in step 2 if needed.
+- **Release PRs.** Turn on Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests". release-please opens its PR with `GITHUB_TOKEN`.
+- **Copyright.** Confirm the holder in `LICENSE` (`Copyright (c) 2026 NSXBet`). Correct it through a reviewed PR if needed.
+
+Dependabot alerts from `packages/fastvuln/bench/compare/corpus/` were
+dismissed as not used on 2026-12-10: the corpus is vulnerable on purpose and
+never installed. Dismiss new ones the same way.
 
 ```sh
 repo=NSXBet/fastvuln
@@ -34,79 +39,29 @@ for p in @nsxbet/fastvuln-{linux,darwin,win32}-{x64,arm64}; do
   npm view "$p" version --registry="$registry"
 done
 gh secret list -R "$repo"
+gh variable list -R "$repo"
+gh api "repos/$repo/actions/permissions/workflow"
 ```
 
 On 2026-12-09 the seven target names all returned E404 on the public
 registry. The scoped lookup of an existing public package returned a version,
 so `@nsxbet` already exists. This is a point-in-time check, not a reservation
 or proof of publish access. Resolve a collision before continuing. Secret
-names prove presence, not validity. Check [npm token rules](https://docs.npmjs.com/about-access-tokens/) before tagging. npm lists January 2027 for ending direct granular-token publishes. If it no longer accepts the bootstrap token, stop and update the release workflow for npm staging. GHCR visibility and Pages eligibility could not be confirmed with the available read access. If setup is wrong,
+names prove presence, not validity. Check [npm token rules](https://docs.npmjs.com/about-access-tokens/) before tagging. npm lists January 2027 for ending direct granular-token publishes. If it no longer accepts the bootstrap token, stop and update the release workflow for npm staging. The workflow permissions call must show `can_approve_pull_request_reviews: true`. If setup is wrong,
 restore the saved variable values, revoke or replace the affected token and
 remove its secret if it is no longer used. Do not make a GHCR package public
 until its retained versions are cleared for publication. GitHub cannot make it
 private again. [GHCR package visibility](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility)
 
-### 2. Reorganize and merge PR #8
+### 2. Republish the database stream
 
-PR #8 targets `main`. On 2026-12-09 the local `feat/monorepo` was 16
-commits ahead of the pushed head. Include the reviewed later work and this
-runbook in the local branch first. Reorganize on a separate branch before
-pushing. The squash below preserves the final tree changes without carrying
-the add-then-delete of the compiled binary into the new commits. Do not
-force-push `main`.
-
-```sh
-git fetch origin
-git rev-list --left-right --count origin/feat/monorepo...feat/monorepo
-gh pr view 8 -R "$repo" --json state,baseRefName,headRefName,headRefOid
-old_pr=$(git rev-parse origin/feat/monorepo)
-git switch -c publication/review origin/main
-git merge --squash feat/monorepo
-git diff --cached --stat
-git diff --cached --check
-test -z "$(git ls-files apps/cli/cmd/fastvuln/fastvuln)"
-git commit -m "feat: prepare fastvuln for public release"
-mise run ci
-```
-
-If `git merge --squash` conflicts, resolve it on the review branch before
-committing. If the counts or PR head changed, reconcile incoming work
-before pushing.
-Review the staged tree against the local feature branch and the current
-`main`. If the squash needs changes, fix them on `publication/review`;
-the original branch is untouched. Check the new head does not track
-`apps/cli/cmd/fastvuln/fastvuln`. The owner can then update PR #8 in place:
-
-```sh
-new_pr=$(git rev-parse HEAD)
-remote_ref=refs/heads/feat/monorepo
-git push --force-with-lease="$remote_ref:$old_pr" origin "HEAD:$remote_ref"
-gh pr view 8 -R "$repo" --json headRefOid,reviewDecision
-gh pr checks 8 -R "$repo" --watch
-gh pr merge 8 -R "$repo" --squash --match-head-commit "$new_pr"
-gh pr view 8 -R "$repo" --json state,mergeCommit
-git fetch origin
-```
-
-Use the reviewed whole-branch PR description. Confirm the new SHA, approvals
-and green checks before merging, then confirm `MERGED` and the commit on
-`origin/main`. Before merge, undo a bad PR update with the command below
-only if nobody has advanced the head. If merged, revert the squash through a
-reviewed PR. Do not reset `main`.
-
-```sh
-git push --force-with-lease="$remote_ref:$new_pr" origin \
-  "$old_pr:$remote_ref"
-```
-
-### 3. Republish the database stream
-
-After the merge, run `build-full` from `main` **before releasing an updated
-client**. [ADR-0016](adr/0016-incremental-compressed-sync.md) changes the
+Run `build-full` from `main` **before releasing an updated client**.
+[ADR-0016](adr/0016-incremental-compressed-sync.md) changes the
 pointer from format 1 to 2. Old clients cannot read format 2, new clients
 cannot read format 1, and a delta cannot do the migration. Tell anyone using
 pre-release builds to keep their cached database until they can update.
-Record the old OCI manifest digest if `current` already exists, using ORAS
+A first `build-full` was dispatched on this repository on 2026-12-10; check
+its summary as below before dispatching another. Record the old OCI manifest digest if `current` already exists, using ORAS
 with authorized package access. A 404 only means there is no rollback
 target if the owner confirms that no prior stream exists.
 
@@ -129,12 +84,13 @@ happen **after** a publish, so check the summary and client before retrying.
 An artifact-only run did not republish the stream.
 
 If needed, set visibility to Public in GHCR package settings after approving
-its contents. Build the client from the merged checkout and sync with a fresh
+its contents. Build the client from `origin/main` and sync with a fresh
 cache and no credentials or alternate backend. `sync` must install from the
 default GHCR origin with downloaded files and the configured shards. The
 local verification must exit 0.
 
 ```sh
+git fetch origin
 git switch --detach origin/main
 probe=$(mktemp -d)
 go build -o "$probe/fastvuln" ./apps/cli/cmd/fastvuln
@@ -172,14 +128,16 @@ gh workflow enable delta.yml -R "$repo"
 gh workflow run build.yml --ref main -R "$repo"
 ```
 
-### 4. Prepare the first release tags
+### 3. Merge the release PR and tag 0.1.0
 
-Use `v1.0.0` for the first stable release unless the owner chooses a
-different version. Check that all three tags are absent on GitHub and that
-this version is unused in npm. From a clean, detached `origin/main`:
+`"release-as": "0.1.0"` in `release-please-config.json` forces the first
+version. release-please keeps a PR titled `chore(release): 0.1.0` open with
+the `CHANGELOG.md` entry; dispatch `release-please.yml` if it is missing.
+Check that the three tags are absent on GitHub and the version is unused in
+npm:
 
 ```sh
-tag=v1.0.0
+tag=v0.1.0
 version=${tag#v}
 sdk_tag=packages/fastvuln/$tag
 cli_tag=apps/cli/$tag
@@ -187,50 +145,51 @@ git ls-remote --tags origin "$tag" "$sdk_tag" "$cli_tag"
 for p in fastvuln @nsxbet/fastvuln-{linux,darwin,win32}-{x64,arm64}; do
   npm view "$p@$version" version --registry="$registry"
 done
+gh pr list -R "$repo" --label "autorelease: pending"
 ```
 
 Continue only if the tag lookup returned no refs and all seven npm lookups
-returned E404.
+returned E404. Review the changelog entry and merge the release PR (see
+[Cutting a release](#cutting-a-release) for its CI checks). Then prepare the
+release commit and tags locally:
 
 ```sh
+git fetch origin
 git switch --detach origin/main
-bun scripts/release.ts "$tag"
+mise run release
 git diff --check
 git diff
-git commit -am "chore(release): $tag"
-git tag "$sdk_tag"
-git tag "$cli_tag"
-git tag "$tag"
-release_sha=$(git rev-parse "$tag^{commit}")
-git show --stat "$release_sha"
 ```
 
-Only `apps/cli/go.mod` and `apps/cli/go.sum` should change. Verify and keep
-this commit off branches.
+Run the `git commit` and three `git tag` commands it prints. Hold the pushes
+and the relabel for step 5. Only `apps/cli/go.mod` and `apps/cli/go.sum`
+should change. Verify and keep this commit off branches.
 
 ```sh
+release_sha=$(git rev-parse "$tag^{commit}")
+git show --stat "$release_sha"
 test "$(git rev-parse "$sdk_tag^{commit}")" = "$release_sha"
 test "$(git rev-parse "$cli_tag^{commit}")" = "$release_sha"
 ```
 
-Before pushing anything, undo with `git tag -d "$sdk_tag" "$cli_tag" "$tag"`
-and `git switch publication/review`. If preparation failed before the commit,
-run `git restore -- apps/cli/go.mod apps/cli/go.sum`. After any later PR,
-compare `git diff "$release_sha^" origin/main` after fetching. If changes
-other than the Pages trigger landed, rebuild the unpublished tags from the
-newly reviewed base.
+Before pushing anything, undo with `git tag -d "$sdk_tag" "$cli_tag" "$tag"`.
+If preparation failed before the commit, run
+`git restore -- apps/cli/go.mod apps/cli/go.sum`. If more PRs land on `main`
+before step 5, rebuild the unpublished tags from the new `origin/main` (the
+manifest still names 0.1.0).
 
 The two module tags enable the public SDK and `go install`. The root tag
 starts `release.yml`, which publishes the GitHub release and seven npm
-packages. Run the artifact checks in step 6 after pushing the tags.
+packages.
 
-### 5. Enable, test and automate Pages
+### 4. Enable and deploy Pages
 
+Deploys are manual only: dispatch `pages.yml`; there is no push trigger.
 Use Settings → Pages → Source → GitHub Actions. The API equivalent below
 creates a site if one does not exist. Apply and verify any custom domain
 settings described in [Publishing the documentation site](#publishing-the-documentation-site).
-If the plan does not support Pages on a private repository, perform the
-deployment and trigger change after the visibility check in step 6.
+If the plan does not support Pages on a private repository, deploy after
+the visibility change in step 5.
 A Pages preview may itself be public. Review what it serves before enabling it.
 [Pages plan requirements](https://docs.github.com/en/pages/getting-started-with-github-pages/about-github-pages)
 
@@ -256,55 +215,31 @@ git show origin/main:install.sh > "$download.expected"
 cmp "$download" "$download.expected"
 ```
 
-Once the manual deploy passes, add this under `on:` in
-`.github/workflows/pages.yml`, retaining `workflow_dispatch`:
+Redeploy the same way after doc changes. To take down the site, remove any
+custom DNS entry, then use Settings → Pages → Unpublish site, or
+`gh api --method DELETE "repos/$repo/pages"`.
 
-```yaml
-  push:
-    branches: [main]
-```
+### 5. Audit, make public and publish the prepared release
 
-Create the Pages branch before editing. Commit the trigger only, then open
-a PR for review.
-
-```sh
-git switch -c publication/pages origin/main
-# Edit .github/workflows/pages.yml as shown above.
-git add .github/workflows/pages.yml
-git commit -m "ci(pages): deploy on pushes to main"
-git push -u origin publication/pages
-gh pr create -R "$repo" --base main --head publication/pages --fill
-```
-
-Merge the edit through the reviewed PR. Check that the resulting push to
-`main` appears in `gh run list -w pages.yml -b main -e push -L 3 -R "$repo"`
-and that the site still passes the checks above. Undo a faulty trigger by
-reverting that PR. To take down the site, remove any custom DNS entry,
-then use Settings → Pages → Unpublish site, or
-`gh api --method DELETE "repos/$repo/pages"` to remove the Pages site.
-
-### 6. Audit, make public and publish the prepared release
-
-Before changing visibility, scan both the local history and a fresh remote
-mirror, including PR heads. The scanner flags likely secrets in Git patches;
-also review old PR discussions, workflow logs, artifacts and release drafts.
+Before changing visibility, scan a fresh mirror of this repository,
+including PR heads. Do not scan a local clone that also fetches the old
+`NSXBet/fastvuln-internal` repository. The scanner flags likely secrets in
+Git patches; also review PR discussions, workflow logs, artifacts and
+release drafts.
 
 ```sh
 audit=$(mktemp -d)
 git clone --mirror "https://github.com/$repo" "$audit/repo.git"
 git -C "$audit/repo.git" fetch origin '+refs/pull/*/head:refs/audit/pr/*'
 gitleaks git --redact --log-opts='--all --full-history' "$audit/repo.git"
-gitleaks git --redact --log-opts='--all --full-history' .
-git log --all --full-history -- apps/cli/cmd/fastvuln/fastvuln
+git -C "$audit/repo.git" log --all --full-history --oneline \
+  -- apps/cli/cmd/fastvuln/fastvuln
 ```
 
-The old PR history contains a 20,259,908-byte binary at
-`apps/cli/cmd/fastvuln/fastvuln`. `00cfa05` removes it from the tree, not
-from old refs or PR views. Review the binary separately (a patch scan is not
-a binary audit) and decide explicitly whether the old object may be public.
-If it must not be exposed, stop. Rewriting the branch alone does not remove
-GitHub's cached PR refs. Rotate any real leaked credential, remediate the
-exposure and repeat the audit before making the repository public.
+The rewritten history must not contain the compiled binary at
+`apps/cli/cmd/fastvuln/fastvuln`: the last command must print nothing.
+Rotate any real leaked credential, remediate the exposure and repeat the
+audit before making the repository public.
 [GitHub history cleanup limitations](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/removing-sensitive-data-from-a-repository)
 
 Before switching, confirm a read-only default `GITHUB_TOKEN`, no write
@@ -312,9 +247,8 @@ tokens or secrets for fork PRs, and no privileged checkout of fork code.
 Ensure all jobs that execute fork code, including lint and benchmarks,
 run on GitHub-hosted runners. Make any required workflow changes through a
 reviewed PR before switching. Confirm all pinned actions work with the
-public repository policy. Protect `main` with PR review
-and the required CI checks for the reviewed head. Use the names displayed by
-`gh pr checks 8 -R "$repo"`. Restrict release tag creation and verify the
+public repository policy. Protect `main` with PR review and the required
+CI checks, using the names `gh pr checks` shows on a recent PR. Restrict release tag creation and verify the
 owner can create the three tags.
 
 ```sh
@@ -335,6 +269,7 @@ not recall clones, logs, forks or downloads. Handle any exposure separately.
 [Effects of changing visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility)
 
 Push the Go module tags first. Push the root tag only if both are on GitHub.
+Then run the `gh pr edit` relabel that `mise run release` printed.
 
 ```sh
 git push origin "refs/tags/$sdk_tag" "refs/tags/$cli_tag"
@@ -393,12 +328,12 @@ must all name this version.
 For the Action, use a disposable consumer repository with a checked-in clean
 lockfile. Copy the workflow from the [CI guide](../apps/docs-web/content/ci.md),
 replace its placeholder with the full `release_sha` and set the inputs
-below. Use the chosen tag if it differs from the example.
+below.
 
 ```yaml
 - uses: NSXBet/fastvuln@<full release_sha>
   with:
-    version: v1.0.0
+    version: v0.1.0
     cache: false
 ```
 
@@ -417,7 +352,11 @@ If needed, deprecate each affected npm version with
 `latest` at the fixed version if needed with
 `npm dist-tag add "$p@$fixed_version" latest`. These actions do not recall copies. Remove temporary smoke files.
 
-### 7. Smoke test as a stranger
+Once 0.1.0 is out, remove `"release-as": "0.1.0"` from
+`release-please-config.json` through a reviewed PR, or release-please keeps
+proposing 0.1.0.
+
+### 6. Smoke test as a stranger
 
 On a clean Linux or macOS account, with no repository checkout, credentials
 or existing cache, run the README's install and check commands. The small
@@ -441,12 +380,8 @@ smoke=$(mktemp -d)
 
 Expect exit 0 from install and sync, then exit 1 for both findings. Exit 2
 is no answer, not a pass. If a check fails, stop the announcement and use
-the failing surface in step 6 to isolate it. Remove the temporary lockfile
+the failing surface in step 5 to isolate it. Remove the temporary lockfile
 directory and the installed binary from the disposable account.
-
-A public release uses a `v*` tag and two Go module tags. Pushing the root
-tag builds the binaries, creates the GitHub release and publishes the npm
-packages.
 
 ## npm access after publication
 
@@ -483,27 +418,41 @@ kept off it**. It differs from `main` only in `apps/cli/go.mod` (requires
 `packages/fastvuln vX.Y.Z`, no `replace`) and `apps/cli/go.sum` (the hashes of
 that SDK version, computed from the files before the tag exists).
 
-```sh
-git fetch origin
-git switch --detach origin/main      # the script refuses to run on a branch
-bun scripts/release.ts v1.2.3        # edits go.mod and go.sum
-git diff                             # two files, a few lines
-git commit -am "chore(release): v1.2.3"
-git tag packages/fastvuln/v1.2.3
-git tag apps/cli/v1.2.3
-git tag v1.2.3
-git push origin refs/tags/packages/fastvuln/v1.2.3 refs/tags/apps/cli/v1.2.3
-git push origin refs/tags/v1.2.3     # last: starts release workflow
-git switch main
-```
+The version comes from release-please (`release-please-config.json`,
+`.release-please-manifest.json`, `.github/workflows/release-please.yml`). On
+each push to `main` it updates one PR titled `chore(release): X.Y.Z` with the
+next version, computed from the Conventional Commits since the last release,
+and its `CHANGELOG.md` entry. With `skip-github-release: true`, merging the
+PR creates no tag and no GitHub release.
 
-The script prints the commands from `git commit` on; it does not run them. Do
-not push the commit to a branch and do not merge it. The order matters: the
-workflow builds a commit that requires `packages/fastvuln v1.2.3`, so that tag
-has to be on GitHub before the `v` tag starts the run.
+1. Review and merge the release PR. A PR opened with `GITHUB_TOKEN` does not
+   trigger the `ci` workflow, so required checks never report on it: push an
+   empty commit to its branch or re-run the checks by hand.
+2. In a clean checkout, make the release commit from the merged `main`:
 
-Use a prerelease version such as `v1.2.3-rc.1` to try the pipeline: the GitHub
-release is marked as a prerelease and npm gets the dist-tag `next` instead of `latest`.
+   ```sh
+   git fetch origin
+   git switch --detach origin/main   # the script refuses to run on a branch
+   mise run release                  # version from the manifest; edits go.mod and go.sum
+   git diff                          # two files, a few lines
+   ```
+
+3. Run the commands it prints, in order: the `git commit` (signed, like every
+   commit on this repository), the three
+   `git tag`, the push of the two module tags, the push of the `v` tag (last:
+   it starts `release.yml`), and the `gh pr edit` that moves the merged
+   release PR from `autorelease: pending` to `autorelease: tagged`.
+   release-please opens no new release PR until then.
+4. `git switch main`.
+
+The script prints the commands; it does not run them. Do not push the
+release commit to a branch and do not merge it. The order matters: the
+workflow builds a commit that requires `packages/fastvuln vX.Y.Z`, so that
+tag has to be on GitHub before the `v` tag starts the run.
+
+To try the pipeline, pass a prerelease version by hand:
+`bun scripts/release.ts v1.2.3-rc.1`. The GitHub release is marked as a
+prerelease and npm gets the dist-tag `next` instead of `latest`.
 
 Check the result once the public release is up:
 
@@ -560,7 +509,7 @@ as the release archives.
    platform packages first and `fastvuln` last. A package version that is
    already on the registry is skipped. A job retry starts with GoReleaser,
    which can fail if the GitHub release already exists. Do not publish
-   locally without provenance. Use the recovery guidance in step 6.
+   locally without provenance. Use the recovery guidance in step 5.
 
 ### Why the release is not a draft
 
@@ -585,9 +534,9 @@ version in the commands equal to `GORELEASER_VERSION` in the workflow.
 
 ## Publishing the documentation site
 
-The site in `apps/docs-web` is published by `pages.yml`. Step 5 enables
-GitHub Actions as the Pages source, verifies a manual deployment and adds
-the push trigger for `main`. Keep manual dispatch for recovery.
+The site in `apps/docs-web` is published by `pages.yml`, by manual dispatch
+only (`gh workflow run pages.yml --ref main`); there is no push trigger.
+Pages must use Source = GitHub Actions (step 4).
 
 The site lives at one of two addresses, and each needs one setting, a
 repository variable (Settings, Secrets and variables, Actions, Variables):

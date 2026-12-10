@@ -179,7 +179,7 @@ export function main(argv: string[]): number {
     console.log(`${CLI_DIR}/go.mod now requires ${SDK_MODULE} ${version} and has no replace.`);
     console.log(`${CLI_DIR}/go.sum has its two lines.\n`);
     console.log("Review `git diff`, then:\n");
-    console.log(`  git commit -am "chore(release): ${version}"`);
+    console.log(`  git commit -S -am "chore(release): ${version}"`);
     for (const c of tagCommands(version)) console.log(`  ${c}`);
     console.log("\nThen mark the merged release PR as tagged, so release-please opens the next one:\n");
     console.log('  gh pr list --state merged --label "autorelease: pending" --json number --jq ".[].number" |');
