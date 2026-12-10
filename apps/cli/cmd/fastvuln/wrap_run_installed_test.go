@@ -109,6 +109,55 @@ func TestNpmRunnerRefusesNonstandardModuleSearchRoot(t *testing.T) {
 	}
 }
 
+// npm keys an npx cache lock reached through a symlinked directory (macOS
+// /var -> /private/var) by a walk from the given root to its real path.
+func TestNpmRunnerLockThroughSymlinkedRoot(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory symlink fixture")
+	}
+	base := t.TempDir()
+	real := filepath.Join(base, "private", "var", "cache", "_npx", "hash")
+	if err := os.MkdirAll(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("private", "var"), filepath.Join(base, "var")); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, "var", "cache", "_npx", "hash")
+	registry := &runnerRegistry{origins: map[string]bool{runnerOrigin("https", "registry.example"): true}}
+	entry := `{"version":"1.0.0","resolved":"https://registry.example/demo/-/demo-1.0.0.tgz","integrity":"sha512-AAAA"}`
+	walk := "../../../../private/var/cache/_npx/hash/"
+	for _, tc := range []struct {
+		name, keys string
+		ok         bool
+	}{
+		{"walk to the real root", `"` + walk + `node_modules/demo":` + entry, true},
+		{"plain keys", `"node_modules/demo":` + entry, true},
+		{"walk elsewhere", `"../../../../private/var/cache/_npx/other/node_modules/demo":` + entry, false},
+		{"walk outside node_modules", `"` + walk + `demo":` + entry, false},
+		{"same package twice", `"node_modules/demo":` + entry + `,"` + walk + `node_modules/demo":` + entry, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeRunnerFile(t, filepath.Join(real, "package-lock.json"),
+				`{"lockfileVersion":3,"packages":{"":{},`+tc.keys+`}}`)
+			lock, queries, err := readNpmRunnerLock(root, registry)
+			if !tc.ok {
+				if err == nil {
+					t.Fatalf("accepted %v", lock)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, found := lock["node_modules/demo"]; !found || len(lock) != 1 ||
+				!slices.Equal(queries, []fastvuln.Query{{Ecosystem: "npm", Name: "demo", Version: "1.0.0"}}) {
+				t.Fatalf("lock %v, queries %v", lock, queries)
+			}
+		})
+	}
+}
+
 func uvTestInstalledTool(t *testing.T, root, contents string) (dist, bin string) {
 	t.Helper()
 	dist = filepath.Join(root, "lib", "python3.14", "site-packages", "demo-1.0.0.dist-info")

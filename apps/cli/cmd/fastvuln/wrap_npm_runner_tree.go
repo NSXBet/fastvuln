@@ -47,6 +47,9 @@ func readNpmRunnerLock(root string, registry *runnerRegistry) (map[string]npmRun
 		return nil, nil, runnerRefusal("invalid or empty npm runner lock")
 	}
 	delete(lock.Packages, "")
+	if lock.Packages, err = npmRebaseLockKeys(root, lock.Packages); err != nil {
+		return nil, nil, err
+	}
 	queries := make([]fastvuln.Query, 0, len(lock.Packages))
 	for key, p := range lock.Packages {
 		name := npmTreeName(key)
@@ -64,6 +67,40 @@ func readNpmRunnerLock(root string, registry *runnerRegistry) (map[string]npmRun
 		queries = append(queries, fastvuln.Query{Ecosystem: "npm", Name: name, Version: p.Version})
 	}
 	return lock.Packages, queries, nil
+}
+
+// npm keys a lock by paths relative to the root it was given, but places
+// packages at their real paths. When the root is reached through a symlink
+// (an npx cache under macOS /var/folders, which is /private/var/folders),
+// every key becomes a "../" walk from the given root to its real path, such
+// as "../../private/var/folders/.../_npx/<hash>/node_modules/demo". Rebase
+// only that exact walk to the root; any other key stays as written and is
+// judged by npmTreeName.
+func npmRebaseLockKeys(root string, packages map[string]npmRunPackage) (map[string]npmRunPackage, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, runnerRefusal("cannot resolve the npm runner lock directory")
+	}
+	abs, err := filepath.Abs(root)
+	if err != nil {
+		return nil, runnerRefusal("cannot resolve the npm runner lock directory")
+	}
+	walk, err := filepath.Rel(abs, real)
+	if err != nil || walk == "." {
+		return packages, nil
+	}
+	prefix := filepath.ToSlash(walk) + "/"
+	out := make(map[string]npmRunPackage, len(packages))
+	for key, p := range packages {
+		if rest, ok := strings.CutPrefix(key, prefix); ok && strings.HasPrefix(rest, "node_modules/") {
+			key = rest
+		}
+		if _, duplicate := out[key]; duplicate {
+			return nil, runnerRefusal("the npm runner lock names a package twice")
+		}
+		out[key] = p
+	}
+	return out, nil
 }
 
 func npmTreeName(key string) string {
