@@ -55,7 +55,16 @@ jobs:
         id: python313
         with:
           python-version: "3.13.17"
-      - run: npm install -g pnpm@10.34.9 @yarnpkg/cli-dist@4.12.0 && pipx install uv==0.13.12 && pipx install poetry==2.5.3
+      - run: npm install -g pnpm@10.34.9 @yarnpkg/cli-dist@4.12.0 && pipx install uv==0.13.12
+      # Not pipx: its launchers run Python with -E, which drops the
+      # PYTHONPATH the E2E matrix loads the Poetry plugin from.
+      - run: |
+          python -m venv "$RUNNER_TEMP/poetry"
+          "$RUNNER_TEMP/poetry/bin/python" -m pip install poetry==2.5.3
+          # Only poetry on PATH, not the venv's python and pip.
+          mkdir "$RUNNER_TEMP/poetry-bin"
+          ln -s "$RUNNER_TEMP/poetry/bin/poetry" "$RUNNER_TEMP/poetry-bin/poetry"
+          echo "$RUNNER_TEMP/poetry-bin" >> "$GITHUB_PATH"
       - run: mise run bootstrap
       # Poetry self add resolves conditional requirements for other
       # platforms as well as this runner's.
