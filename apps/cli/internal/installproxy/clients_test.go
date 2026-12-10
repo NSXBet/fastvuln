@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -87,6 +88,10 @@ var realClients = []realClient{
 		asks: "/clean",
 		setup: func(t *testing.T, dir string) func(string) []string {
 			yarn := need(t, "yarn")
+			// "yarn npm" exists from Yarn 2 on; a runner may ship Yarn 1.
+			if out, err := exec.Command(yarn, "--version").Output(); err != nil || strings.HasPrefix(string(out), "1.") {
+				missing(t, "yarn", fmt.Sprintf("needs Yarn 2 or later, found %q (%v)", strings.TrimSpace(string(out)), err))
+			}
 			if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(`{"name":"probe"}`), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -282,7 +287,12 @@ func TestClientsEnforceTheNameConstraints(t *testing.T) {
 					t.Fatalf("%s accepted a certificate for a host outside the name constraints and sent %s:\n%s", client.name, asked, out)
 				}
 			}
-			if handshakeErrors(outsideHost) == 0 {
+			// On macOS pip trusts through the system (truststore): the TLS
+			// handshake completes and the chain is judged after it, so the
+			// proxy sees no failed handshake. The refusal is in the output.
+			postHandshake := runtime.GOOS == "darwin" && client.name == "pip" &&
+				strings.Contains(out, "problem confirming the ssl certificate")
+			if handshakeErrors(outsideHost) == 0 && !postHandshake {
 				mu.Lock()
 				defer mu.Unlock()
 				t.Fatalf("%s made no request to the outside host, but not for its certificate; the proxy logged:\n%s\nand the client said:\n%s", client.name, strings.Join(log, "\n"), out)

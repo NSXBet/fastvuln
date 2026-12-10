@@ -176,8 +176,8 @@ and its build dependencies. Include the conditional wheels below because
 # Prepare dependencies before the fixtures run.
 python -m pip download --only-binary=:all: \
   --dest /tmp/fv-poetry-wheels poetry==2.5.3 \
-  colorama==0.4.6 httpx2-jsfetch==0.1.0 pywin32-ctypes==0.2.3 \
-  SecretStorage==3.5.0 jeepney==0.9.0 xattr==1.1.0
+  colorama==0.4.6 httpx2-jsfetch==1.0 pywin32-ctypes==0.2.3 \
+  SecretStorage==3.5.0 jeepney==0.9.0 xattr==1.3.1
 E2E_POETRY_WHEELHOUSE=/tmp/fv-poetry-wheels mise run e2e
 ```
 
