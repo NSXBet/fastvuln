@@ -1,7 +1,7 @@
 ---
 title: Security guide
 description: How to adopt fastvuln so that it protects you, and where it stops.
-group: Guides
+group: How-to guides
 order: 1
 icon: shield-check
 ---

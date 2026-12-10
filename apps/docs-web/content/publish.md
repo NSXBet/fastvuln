@@ -1,8 +1,8 @@
 ---
 title: Run the publisher
 description: Build the database from OSV and publish it to a registry or bucket only your team can write.
-group: Operate
-order: 2
+group: How-to guides
+order: 8
 icon: cloud-upload
 ---
 

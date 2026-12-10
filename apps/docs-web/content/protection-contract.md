@@ -1,8 +1,8 @@
 ---
 title: Protection contract
 description: What fastvuln checks before package code runs, and where the check stops.
-group: Guides
-order: 6
+group: Reference
+order: 2
 icon: shield-check
 ---
 

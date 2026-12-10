@@ -1,7 +1,7 @@
 ---
 title: Install hooks
 description: Check packages before bun, pnpm, npm, uv, Poetry or pip installs them, and what each hook does not cover.
-group: Guides
+group: How-to guides
 order: 3
 icon: package-check
 ---

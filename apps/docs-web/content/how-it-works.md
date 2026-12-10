@@ -1,8 +1,8 @@
 ---
 title: How it works
 description: From the OSV dumps to a lookup in memory, and what each step guarantees.
-group: Reference
-order: 2
+group: Explanation
+order: 1
 icon: cog
 ---
 

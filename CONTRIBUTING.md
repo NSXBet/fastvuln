@@ -50,6 +50,9 @@ will go green.
   landing page in `src/landing.ts`, built to `dist/` by `bun run build.ts`
   (`--serve` for a local preview on port 4321). Its tests check every
   internal link, the CSP and that nothing loads from another origin.
+  Pages follow [Diátaxis](https://diataxis.fr): each one is a tutorial, a
+  how-to guide, reference or explanation (`group` in its front matter), and
+  does only that job.
 
 ## Style
 

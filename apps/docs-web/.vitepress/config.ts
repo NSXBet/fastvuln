@@ -24,7 +24,10 @@ export function siteBase(value = process.env.DOCS_BASE): string {
 
 const base = siteBase();
 
-export const GROUPS = ["Start", "Guides", "Operate", "Reference"] as const;
+// Diátaxis (https://diataxis.fr): a page is a tutorial (learn by doing), a
+// how-to guide (reach one goal), reference (look a fact up) or explanation
+// (understand why). Each page's front matter names one.
+export const GROUPS = ["Tutorial", "How-to guides", "Reference", "Explanation"] as const;
 
 const require = createRequire(import.meta.url);
 const icons = join(dirname(require.resolve("lucide-static/package.json")), "icons");

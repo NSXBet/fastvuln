@@ -1,7 +1,7 @@
 ---
 title: Use it with mise
 description: Protect every project that lists bun, pnpm, npm, uv or Poetry in mise.toml, with no per-developer setup.
-group: Guides
+group: How-to guides
 order: 5
 icon: brand:mise
 ---

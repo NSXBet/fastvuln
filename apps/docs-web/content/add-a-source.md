@@ -1,8 +1,8 @@
 ---
 title: How to add a source
 description: Implement and test a local feed against the Go SDK source contract.
-group: Reference
-order: 3
+group: How-to guides
+order: 9
 icon: file-code
 ---
 

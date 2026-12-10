@@ -1,7 +1,7 @@
 ---
 title: CI gate
 description: Scan the selected lockfiles before the dependency install step.
-group: Guides
+group: How-to guides
 order: 2
 icon: brand:github-actions
 ---

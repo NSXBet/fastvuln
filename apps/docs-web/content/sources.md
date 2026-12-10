@@ -1,7 +1,7 @@
 ---
 title: Sources
 description: Where fastvuln gets advisories and how to check each source's health.
-group: Operate
+group: Reference
 order: 3
 icon: database
 ---

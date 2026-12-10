@@ -1,8 +1,8 @@
 ---
 title: Keep the database fresh
 description: How old the database may be, how it stays current without anyone running sync, and how to watch it.
-group: Operate
-order: 1
+group: How-to guides
+order: 7
 icon: refresh-cw
 ---
 
