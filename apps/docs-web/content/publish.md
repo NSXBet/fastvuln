@@ -19,7 +19,7 @@ icon: cloud-upload
 
 Both share the `fastvuln-publish` concurrency group, so only one writes at a time.
 
-The workflows run on GitHub-hosted `ubuntu-26.04` runners and pin every action by commit.
+The workflows run on GitHub-hosted `ubuntu-26.04` runners and pin every action by commit. Third-party actions come from the `nsx-actions` organisation, public mirrors at the same commits as upstream, because the NSXBet organisation only allows actions from its own organisations. In a fork, point the `uses:` lines at the upstream actions at the same commits.
 
 ## Where it publishes
 
