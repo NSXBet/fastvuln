@@ -81,7 +81,7 @@ export function llmsTxt(site: LlmsSite, pages: LlmsPage[], groups: readonly stri
     "",
     `> ${site.description}`,
     "",
-    `fastvuln is a CLI, a Go SDK and install hooks that check exact package versions (npm, PyPI, Go) against a local copy of the OSV advisory database. \`fastvuln sync\` downloads the database; \`fastvuln check\` and \`fastvuln scan\` then answer offline. Each link below is the plain markdown of one page; every page in one file is [llms-full.txt](${base}llms-full.txt).`,
+    `fastvuln is a CLI, a Go SDK and install hooks that check exact package versions (npm, PyPI, Go) against local databases: OSV advisories (vulnerabilities and malware) and, on by default, the Aikido malware list for npm and PyPI. \`fastvuln sync\` downloads them; \`fastvuln check\` and \`fastvuln scan\` then answer offline. Each link below is the plain markdown of one page; every page in one file is [llms-full.txt](${base}llms-full.txt).`,
   ];
   const ordered = inSidebarOrder(pages, groups);
   for (const group of groups) {

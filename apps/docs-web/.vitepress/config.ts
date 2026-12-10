@@ -84,7 +84,7 @@ export function pages(): PageMeta[] {
 
 const site = {
   title: "fastvuln",
-  description: "Check exact package versions and lockfiles against OSV, offline, before they install.",
+  description: "Check exact package versions and lockfiles against OSV and a malware list, offline, before they install.",
 };
 
 const source = (slug: string) => readFileSync(join(content, `${slug}.md`), "utf8");
