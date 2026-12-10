@@ -19,9 +19,7 @@ icon: cloud-upload
 
 Both share the `fastvuln-publish` concurrency group, so only one writes at a time.
 
-::: warning Gap
-The workflows run on `self-hosted-amd64` runners and pin actions from the `nsx-actions` mirror organisation. In a fork, point `runs-on` at your runners and the `uses:` lines at the upstream actions, pinned by commit.
-:::
+The workflows run on GitHub-hosted `ubuntu-26.04` runners and pin every action by commit.
 
 ## Where it publishes
 

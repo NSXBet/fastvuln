@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   ram-compare:
-    runs-on: self-hosted-amd64
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       RAMCOMPARE_ECO: ${{ inputs.ecosystem || 'npm' }}
@@ -61,7 +61,7 @@ jobs:
           echo "=== after: space ==="; df -h /
           echo "=== after: inodes ==="; df -i /
 
-      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      - uses: jdx/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
 
       - run: mise run bootstrap
 
