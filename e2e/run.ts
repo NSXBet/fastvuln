@@ -572,15 +572,33 @@ for (const m of managers) {
       const pipEnv = { ...env, FASTVULN_CACHE_DIR: FRESH, PIP_NO_INPUT: "1" };
       const tlsDir = join(WORK, "cases", "pip-install-tls-config");
       mkdirSync(tlsDir, { recursive: true });
+      // pip trusts "fixture CA.pem"; the server presents a separate leaf.
+      // macOS (pip's truststore uses Security.framework) refuses a CA:TRUE
+      // certificate without serverAuth as a TLS server certificate.
       const cert = join(tlsDir, "fixture CA.pem");
+      const caKey = join(tlsDir, "fixture-ca-key.pem");
+      const leaf = join(tlsDir, "fixture-leaf.pem");
+      const csr = join(tlsDir, "fixture-leaf.csr");
       const key = join(tlsDir, "fixture-key.pem");
       const opensslConfig = join(tlsDir, "openssl.cnf");
-      writeFileSync(opensslConfig, `[req]\nprompt = no\ndistinguished_name = subject\nx509_extensions = cert_ext\n[subject]\nCN = fastvuln loopback\n[cert_ext]\nsubjectAltName = IP:127.0.0.1\nbasicConstraints = critical,CA:TRUE\n`);
-      await must("pip: generate a temporary loopback TLS certificate", run([
-        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-config", opensslConfig,
-        "-keyout", key, "-out", cert,
-      ], { cwd: tlsDir, env: pipEnv }));
-      const tls = startPipTLS(readFileSync(cert), readFileSync(key));
+      writeFileSync(opensslConfig, [
+        "[req]", "prompt = no", "distinguished_name = subject", "x509_extensions = ca_ext",
+        "[subject]", "CN = fastvuln loopback",
+        "[ca_ext]", "basicConstraints = critical,CA:TRUE", "keyUsage = critical,keyCertSign", "subjectKeyIdentifier = hash",
+        "[leaf_ext]", "basicConstraints = critical,CA:FALSE", "subjectAltName = IP:127.0.0.1",
+        "authorityKeyIdentifier = keyid:always", "subjectKeyIdentifier = hash",
+        "keyUsage = critical,digitalSignature,keyEncipherment", "extendedKeyUsage = serverAuth", "",
+      ].join("\n"));
+      for (const [step, args] of [
+        ["CA", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-config", opensslConfig,
+          "-subj", "/CN=fastvuln loopback CA", "-keyout", caKey, "-out", cert]],
+        ["leaf request", ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-config", opensslConfig, "-keyout", key, "-out", csr]],
+        ["leaf", ["x509", "-req", "-days", "1", "-in", csr, "-CA", cert, "-CAkey", caKey, "-set_serial", "1",
+          "-extfile", opensslConfig, "-extensions", "leaf_ext", "-out", leaf]],
+      ] as const) {
+        await must(`pip: generate the temporary loopback TLS ${step}`, run(["openssl", ...args], { cwd: tlsDir, env: pipEnv }));
+      }
+      const tls = startPipTLS(readFileSync(leaf), readFileSync(key));
       try {
         const config = join(tlsDir, "pip.conf");
         writeFileSync(config, `[install]\ncert = ${cert}\nindex-url = ${tls.index}\n[download]\ncert = ${join(tlsDir, "wrong.pem")}\n`);
@@ -636,8 +654,12 @@ for (const m of managers) {
         });
         const info = join(dir, "site", `${pyMod(EDITABLE)}-${VERSION}.dist-info`, "direct_url.json");
         const edited = existsSync(info) && JSON.parse(readFileSync(info, "utf8")).dir_info?.editable === true;
+        // pip writes the real path: Python's getcwd resolves symlinks
+        // (macOS /var/folders is /private/var/folders).
+        const pth = join(dir, "site", "fv_editable.pth");
+        const linked = existsSync(pth) && readFileSync(pth, "utf8").trim() === realpathSync(checkout);
         const ok = dependency === PACKAGES.clean
-          ? wrapped.code === 0 && edited && m.installed(dir, dependency) && readFileSync(join(dir, "site", "fv_editable.pth"), "utf8").trim() === checkout
+          ? wrapped.code === 0 && edited && m.installed(dir, dependency) && linked
           : wrapped.code === 1 && !edited && !m.installed(dir, dependency) && wrapped.out.includes(`high vulnerability in ${dependency}@${VERSION}`);
         if (!ok) failed = true;
         results.push({ manager: m.name, case: `pip: local editable with ${dependency}`, ok, ms: wrapped.ms, out: wrapped.out,
