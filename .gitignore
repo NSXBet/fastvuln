@@ -40,3 +40,6 @@ node_modules/
 /ramcompare
 /lsmsecondary
 /apps/docs-web/.vitepress/cache/
+
+# Local agent worktrees and settings
+.claude/
