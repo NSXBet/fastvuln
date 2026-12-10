@@ -99,7 +99,7 @@ describe(label, () => {
         const [path, anchor] = href.split("#");
         let target = path === "" ? name : (path!.startsWith(base) ? path!.slice(base.length) : path!).replace(/^\.?\//, "");
         if (target === "") target = "index.html";
-        if (target.startsWith("diagrams/")) {
+        if (target.startsWith("diagrams/") || /\.(txt|md)$/.test(target)) {
           if (!existsSync(join(dist, target))) broken.push(`${name}: ${href}`);
           continue;
         }
@@ -196,6 +196,24 @@ describe(label, () => {
 
   test("serves the install script of the repository, byte for byte", () => {
     expect(readFileSync(join(dist, "install.sh"))).toEqual(readFileSync(join(repoRoot, "install.sh")));
+  });
+
+  test("serves llms.txt, llms-full.txt and every page's markdown, under the base", () => {
+    const txt = readFileSync(join(dist, "llms.txt"), "utf8");
+    expect(txt.startsWith("# fastvuln\n")).toBe(true);
+    const links = [...txt.matchAll(/\]\(([^)]+)\)/g)].map((m) => m[1]!);
+    expect(links.length).toBe(docs().length + 1);
+    for (const href of links) {
+      expect(href.startsWith(base), href).toBe(true);
+      expect(existsSync(join(dist, href.slice(base.length))), href).toBe(true);
+    }
+    const full = readFileSync(join(dist, "llms-full.txt"), "utf8");
+    for (const p of docs()) {
+      expect(txt).toContain(`(${base}${p.slug}.md): ${p.description}`);
+      expect(full).toContain(`Source: ${base}${p.slug}.html`);
+      expect(readFileSync(join(dist, `${p.slug}.md`), "utf8")).toStartWith(`# ${p.title}`);
+    }
+    expect(pages["index.html"]).toContain(`href="${base}llms.txt"`);
   });
 
   test("no private infrastructure", () => {

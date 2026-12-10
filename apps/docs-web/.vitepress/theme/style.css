@@ -142,3 +142,29 @@ code, kbd, pre { font-variant-ligatures: none; }
 .fv-icon svg[fill="currentColor"] { width: 1.15em; height: 1.15em; }
 .fv-icon svg[data-wide] { width: 1.9em; height: 0.76em; }
 .fv-icon--nav svg[fill="currentColor"] { width: 1em; height: 1em; }
+/* AgentActions.vue: copy a setup prompt or the page for an AI agent, and
+   the link to llms.txt. Above a docs page, and by the landing's install. */
+.fv-agent {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs);
+  margin-bottom: var(--space-lg); font: 400 var(--text-sm)/1.2 var(--font-body);
+}
+.fv-agent--landing { margin: var(--space-lg) 0 0; }
+.fv-agent__btn, .fv-agent__link {
+  display: inline-flex; align-items: center; gap: var(--space-xs); cursor: pointer;
+  padding: var(--space-2xs) var(--space-sm); border: 1px solid var(--color-rule-2);
+  border-radius: var(--radius-sm); background: var(--color-paper); color: var(--color-ink-2);
+  font: inherit; text-decoration: none;
+  transition: color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+.fv-agent__btn:hover, .fv-agent__link:hover { color: var(--color-ink); border-color: var(--color-muted); }
+.fv-agent__btn:focus-visible, .fv-agent__link:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.fv-agent__link {
+  border-color: transparent; background: none; color: var(--color-muted);
+  font-family: var(--font-mono); font-size: var(--text-xs);
+}
+.fv-agent .fv-icon { color: var(--color-muted); }
+.fv-agent__status:not(.is-error) {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+.fv-agent__status.is-error { color: var(--color-bad-ink); }
+@media (pointer: coarse) { .fv-agent__btn, .fv-agent__link { min-height: 2.75rem; } }

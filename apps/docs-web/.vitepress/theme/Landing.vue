@@ -20,6 +20,7 @@ import tsMark from "./brands/typescript.svg?raw";
 import uvMark from "./brands/uv.svg?raw";
 import { withBase } from "vitepress";
 import { reactive, ref } from "vue";
+import AgentActions from "./AgentActions.vue";
 import { data as ways } from "./ways.data";
 
 const P = `<span class="p">$ </span>`;
@@ -321,6 +322,11 @@ function onKey(e: KeyboardEvent, list: keyof typeof tab, count: number) {
           <a :href="withBase('/quickstart')">Quick start</a> goes on from here, and the
           <a :href="withBase('/mise')">mise guide</a> protects a whole project from its <code>mise.toml</code>.
         </p>
+        <p class="install__note">
+          Working with an AI coding agent? Give it the setup prompt: it reads the docs from
+          <code>llms.txt</code>, installs the CLI and the hooks your project needs, and checks the result.
+        </p>
+        <AgentActions landing />
       </div>
     </section>
 

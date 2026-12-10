@@ -184,6 +184,8 @@
   /* VitePress resets links and paragraph margins; the landing sets its own */
   a:not(.btn) { color: var(--color-ink); text-decoration: underline; text-decoration-color: var(--color-rule-2); text-underline-offset: 0.2em; }
   a:not(.btn):hover { text-decoration-color: var(--color-accent); }
+  a.fv-agent__link { color: var(--color-muted); text-decoration: none; }
+  a.fv-agent__link:hover { color: var(--color-ink); }
   .band p { margin: 0 0 var(--space-md); }
   .band a:not(.btn) { color: var(--color-on-graphite); text-decoration-color: var(--color-graphite-rule); }
   code { font-family: var(--font-mono); font-size: 0.9em; }

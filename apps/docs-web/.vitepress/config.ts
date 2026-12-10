@@ -2,11 +2,12 @@
 // core. Pages are content/*.md; their front matter (group, order) builds the
 // sidebar. `bun run dev` serves it with hot reload, `bun run build` writes
 // dist/.
-import { copyFileSync, readFileSync, readdirSync } from "node:fs";
+import { copyFileSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { type DefaultTheme, defineConfig } from "vitepress";
+import { llmsFull, llmsTxt, pageMarkdown } from "./llms.ts";
 
 const REPO = "https://github.com/NSXBet/fastvuln";
 const content = join(import.meta.dirname, "..", "content");
@@ -81,6 +82,27 @@ export function pages(): PageMeta[] {
     });
 }
 
+const site = {
+  title: "fastvuln",
+  description: "Check exact package versions and lockfiles against OSV, offline, before they install.",
+};
+
+const source = (slug: string) => readFileSync(join(content, `${slug}.md`), "utf8");
+
+/**
+ * The files for LLM agents, by path under the base `b`: /llms.txt,
+ * /llms-full.txt and each page's markdown at /<page>.md.
+ */
+export function llmsFiles(b: string): Record<string, string> {
+  const all = pages();
+  const files: Record<string, string> = {
+    "llms.txt": llmsTxt(site, all, GROUPS, b),
+    "llms-full.txt": llmsFull(site, all, GROUPS, b, source),
+  };
+  for (const p of all) files[`${p.slug}.md`] = pageMarkdown(source(p.slug));
+  return files;
+}
+
 function sidebar(): DefaultTheme.SidebarItem[] {
   const all = pages();
   return GROUPS.map((group) => ({
@@ -99,8 +121,8 @@ export default defineConfig({
   outDir: process.env.DOCS_OUT ?? "dist",
   cacheDir: ".vitepress/cache",
   lang: "en-US",
-  title: "fastvuln",
-  description: "Check exact package versions and lockfiles against OSV, offline, before they install.",
+  title: site.title,
+  description: site.description,
   head: [
     ["link", { rel: "icon", href: `${base}favicon.svg`, type: "image/svg+xml" }],
     ["meta", { name: "referrer", content: "no-referrer" }],
@@ -109,6 +131,29 @@ export default defineConfig({
   // the one the docs give); the site serves the same file as /install.sh.
   buildEnd({ outDir }) {
     copyFileSync(join(import.meta.dirname, "..", "..", "..", "install.sh"), join(outDir, "install.sh"));
+    for (const [path, text] of Object.entries(llmsFiles(base))) writeFileSync(join(outDir, path), text);
+  },
+  vite: {
+    plugins: [
+      {
+        // `bun run dev` serves the same files. A page's markdown is answered
+        // only to a request that asks for text/markdown, as the copy button
+        // does: the dev server loads the page itself from the same path.
+        name: "fastvuln-llms-dev",
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            const url = (req.url ?? "").split("?")[0]!;
+            const path = url.startsWith(base) ? url.slice(base.length) : url.replace(/^\//, "");
+            const markdown = (req.headers.accept ?? "").startsWith("text/markdown");
+            if (!/^llms(-full)?\.txt$/.test(path) && !(markdown && /^[a-z0-9-]+\.md$/.test(path))) return next();
+            const text = llmsFiles(base)[path];
+            if (text === undefined) return next();
+            res.setHeader("Content-Type", `${path.endsWith(".md") ? "text/markdown" : "text/plain"}; charset=utf-8`);
+            res.end(text);
+          });
+        },
+      },
+    ],
   },
   // Preload the fonts, so a page is not drawn in a fallback first. The asset
   // paths already carry the base.
@@ -129,7 +174,7 @@ export default defineConfig({
     search: { provider: "local" },
     socialLinks: [{ icon: "github", link: REPO }],
     footer: {
-      message: `Offline vulnerability and malware checks. <a href="${base}sources.html">Advisory sources and terms</a>.`,
+      message: `Offline vulnerability and malware checks. <a href="${base}sources.html">Advisory sources and terms</a>. For AI agents: <a href="${base}llms.txt">llms.txt</a>.`,
       copyright: "MIT licensed",
     },
   },
