@@ -9,8 +9,9 @@ Use Bash in a clean checkout with the pinned tools, `gh`, Gitleaks, ORAS
 and owner credentials.
 
 **Release order.** Merge the release PR and tag locally in step 3. Push the
-tags in step 5, after the repository is public. The release job always uses
-`npm publish --provenance`, and npm requires a public source repository.
+tags in step 5. The release job adds `--provenance` to `npm publish` only
+when the repository is public, because npm requires a public source
+repository for it; from a private repository the packages go out without it.
 Preflight Pages in step 4 if the plan supports it for private repositories.
 The release workflow, live sync, package installs and Pages deployment
 below are owner checks. They have not been run against a release.
@@ -321,8 +322,9 @@ curl -fsSL "$raw/$tag/install.sh" | \
 Expect a non-draft release with six CLI and two Linux builder archives, all
 listed in `checksums.txt`. Every install must report `$version`.
 Expect seven npm attestations and this version on all seven
-`latest` tags. On npmjs.com, inspect each provenance link for this
-repository, `release.yml` and `release_sha`. The six optional dependencies
+`latest` tags. If the repository was public at release time, inspect each
+provenance link on npmjs.com for this repository, `release.yml` and
+`release_sha`. The six optional dependencies
 must all name this version.
 
 For the Action, use a disposable consumer repository with a checked-in clean
@@ -505,7 +507,8 @@ as the release archives.
    archives them, writes `checksums.txt`, and publishes the GitHub release.
 3. Builds the seven npm package directories from `dist/` with
    `packages/cli-npm/scripts/build.ts`, the version being the tag without `v`.
-4. Publishes them with `npm publish --access public --provenance`, the six
+4. Publishes them with `npm publish --access public`, plus `--provenance`
+   when the repository is public, the six
    platform packages first and `fastvuln` last. A package version that is
    already on the registry is skipped. A job retry starts with GoReleaser,
    which can fail if the GitHub release already exists. Do not publish
@@ -578,5 +581,6 @@ docs-preview` serves it at the root.
   `xattr -dr com.apple.quarantine fastvuln`; proper signing and
   notarization replaces this.
 - No SLSA provenance or signatures for the archives. Only the npm packages
-  carry provenance (`--provenance`). `checksums.txt` is not signed.
+  carry provenance (`--provenance`), and only when released from a public
+  repository. `checksums.txt` is not signed.
 - No Windows package manager (Scoop, winget) and no Linux packages.
