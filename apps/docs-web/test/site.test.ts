@@ -216,8 +216,11 @@ describe(label, () => {
     expect(pages["index.html"]).toContain(`href="${base}llms.txt"`);
   });
 
+  // Generic markers only; names of private systems stay out of the repository.
+  // FASTVULN_BANNED_WORDS adds more, comma separated, from the environment.
   test("no private infrastructure", () => {
-    const banned = [/\bvps\b/i, /\.internal\b/i];
+    const extra = (process.env.FASTVULN_BANNED_WORDS ?? "").split(",").map((w) => w.trim()).filter(Boolean);
+    const banned = [/\bvps\b/i, /\.internal\b/i, ...extra.map((w) => new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"))];
     for (const [name, html] of Object.entries(pages)) for (const re of banned) expect(html, name).not.toMatch(re);
   });
 });
