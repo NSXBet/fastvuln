@@ -54,5 +54,9 @@ will go green.
 ## Style
 
 - Go formatted by `gofumpt` (run via `mise run fmt`).
+- Commit messages follow [Conventional Commits](https://www.conventionalcommits.org)
+  (`feat(cli): …`, `fix(sync): …`, `docs: …`); CI checks each new commit with
+  `mise run commitlint` (`commitlint.config.ts`). `feat` and `fix` drive the
+  next version: before 1.0 a breaking change (`feat!:`) bumps the minor.
 - No `Co-Authored-By` trailers on commits.
 - No deps added to the core `go.mod` without a strong reason.

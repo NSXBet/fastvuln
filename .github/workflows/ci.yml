@@ -16,6 +16,32 @@ jobs:
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: mise run lint
 
+  # Conventional Commits on every new commit: the PR's commits, or the
+  # commits a push to main added.
+  commitlint:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      - name: Check commit messages
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            FROM=$PR_BASE TO=$PR_HEAD mise run commitlint
+          elif [ -n "$BEFORE" ] && ! printf %s "$BEFORE" | grep -qx '0*' && git cat-file -e "$BEFORE" 2>/dev/null; then
+            FROM=$BEFORE TO=$AFTER mise run commitlint
+          else
+            # New branch or force push: check the last commit only.
+            FROM=$AFTER~1 TO=$AFTER mise run commitlint
+          fi
+
   test:
     strategy:
       fail-fast: false

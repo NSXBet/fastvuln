@@ -45,6 +45,11 @@ description = "Lint every package, through turbo"
 depends = ["install"]
 run = "bunx turbo run lint"
 
+[tasks.commitlint]
+description = "Check commit messages against Conventional Commits (FROM..TO, default origin/main..HEAD)"
+depends = ["install"]
+run = 'bunx commitlint --from "${FROM:-origin/main}" --to "${TO:-HEAD}" --verbose'
+
 [tasks.fmt]
 description = "Format the Go code and tidy both Go modules"
 run = [

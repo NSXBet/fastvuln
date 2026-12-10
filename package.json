@@ -18,6 +18,8 @@
     "dev:docs": "turbo run dev --filter=docs-web"
   },
   "devDependencies": {
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
     "@types/bun": "1.4.5",
     "turbo": "2.11.13",
     "typescript": "7.0.2"
