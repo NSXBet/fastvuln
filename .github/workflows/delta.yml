@@ -24,6 +24,9 @@ env:
   FASTVULN_OCI_REPO: ${{ vars.FASTVULN_S3_BUCKET == '' && vars.FASTVULN_OCI_REPO || '' }}
   FASTVULN_OCI_SOURCE: ${{ github.server_url }}/${{ github.repository }}
   FASTVULN_S3_PREFIX: ${{ vars.FASTVULN_S3_PREFIX || 'fastvuln/v3' }}
+  # Optional: a Zstandard command line to compress the published files with,
+  # e.g. "zstd -19" (ADR-0016). Empty uses the encoder built into fastvuln-build.
+  FASTVULN_ZSTD: ${{ vars.FASTVULN_ZSTD }}
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
 
 jobs:
@@ -31,9 +34,9 @@ jobs:
     runs-on: self-hosted-amd64
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
-      - run: make bootstrap
+      - run: mise run bootstrap
       - run: go build -o fastvuln-build ./packages/fastvuln/cmd/fastvuln-build
 
       # ---- where the chain continues from ----
@@ -111,7 +114,7 @@ jobs:
       # ---- POC mode ----
       - name: Upload bundle (POC mode, only if changed)
         if: env.STORE == 'artifact' && steps.gate.outputs.any_changes == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fastvuln-bundle
           path: bundle.tar.gz

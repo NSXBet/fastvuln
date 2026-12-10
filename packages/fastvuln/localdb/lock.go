@@ -18,6 +18,10 @@ const lockPoll = 25 * time.Millisecond
 // errLocked is tryLock's "another process holds it".
 var errLocked = errors.New("locked")
 
+// ErrBusy is Lock giving up: another sync held the lock until the context
+// was done. The error also wraps the context's error.
+var ErrBusy = errors.New("waiting for another sync")
+
 // Lock takes the database's sync lock, waiting until ctx is done. Unlock
 // with the returned function. The lock is advisory: readers never take it,
 // an install stays atomic without it; it keeps two processes (a background
@@ -45,7 +49,7 @@ func (d *DB) Lock(ctx context.Context) (func(), error) {
 		select {
 		case <-ctx.Done():
 			_ = f.Close()
-			return nil, fmt.Errorf("localdb: waiting for another sync: %w", ctx.Err())
+			return nil, fmt.Errorf("localdb: %w: %w", ErrBusy, ctx.Err())
 		case <-t.C:
 		}
 	}

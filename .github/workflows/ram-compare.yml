@@ -29,7 +29,7 @@ jobs:
       TARGET: ${{ inputs.target || 'all' }}
       BENCH_CACHE: ${{ github.workspace }}/.cache/osv
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # The tracked reports must not pass for this run's output when the
       # benchmark fails before writing new ones.
@@ -40,7 +40,7 @@ jobs:
       # disk for every shard, because `fst_ranges_aggregate` re-reads all of them
       # in one process afterwards. Measured peak: 2.71 GB of zips + 18.80 GB
       # extracted (4 KiB blocks; 2.31M small files) = ~21.5 GB. A stock
-      # `ubuntu-latest` gives this repo only 14 GB free, so the run died
+      # GitHub-hosted Ubuntu runner gives this repo only 14 GB free, so the run died
       # mid-download with an opaque `No space left on device` from the runner
       # agent itself (job 108541429641).
       #
@@ -63,7 +63,7 @@ jobs:
 
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
 
-      - run: make bootstrap
+      - run: mise run bootstrap
 
       # No actions/cache step here on purpose. `ensureDataset` keeps zips and
       # extracted copies side by side, so the cacheable path is the whole
@@ -96,9 +96,9 @@ jobs:
 
           set +e
           if [ "$TARGET" = "all" ]; then
-            make ram-compare-all
+            mise run ram-compare-all
           else
-            make ram-compare
+            mise run ram-compare
           fi
           rc=$?
           set -e
@@ -122,7 +122,7 @@ jobs:
 
       - name: Upload artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ram-compare-${{ env.TARGET }}
           path: |

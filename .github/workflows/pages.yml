@@ -1,0 +1,70 @@
+name: pages
+# Builds the documentation site (apps/docs-web) and deploys it with GitHub's
+# own Pages actions. Manual for now: the push trigger comes once the address
+# is chosen (docs/releasing.md, "Publishing the documentation site").
+#
+# Repository variables (Settings, Secrets and variables, Actions, Variables):
+#   DOCS_BASE    where the site lives. Default /fastvuln/, the project
+#                address https://nsxbet.github.io/fastvuln/. Set / for a
+#                custom domain.
+#   DOCS_DOMAIN  optional custom domain, for example docs.example.com. It
+#                is written to the CNAME file of the site.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  MISE_VERSION: v2026.12.3
+  # sha256 of mise-v2026.12.3-linux-x64.tar.gz, from the SHASUMS256.txt of
+  # that release.
+  MISE_SHA256: 6bf81f3b5697e84af967aa94ebce9cc848ef5f1975216f19c1f211c6f476a172
+  DOCS_BASE: ${{ vars.DOCS_BASE || '/fastvuln/' }}
+  DOCS_DOMAIN: ${{ vars.DOCS_DOMAIN }}
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Only GitHub-owned actions are allowed, so mise comes from its release,
+      # checked against the pinned hash.
+      - name: Install mise
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/mise.tar.gz" \
+            "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"
+          echo "${MISE_SHA256}  $RUNNER_TEMP/mise.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/mise.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/mise/bin" >> "$GITHUB_PATH"
+      - run: mise trust && mise install bun
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - run: mise run docs-build
+      - name: Custom domain
+        if: ${{ env.DOCS_DOMAIN != '' }}
+        run: echo "$DOCS_DOMAIN" > apps/docs-web/dist/CNAME
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: apps/docs-web/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

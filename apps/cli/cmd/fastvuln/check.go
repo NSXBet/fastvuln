@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 )
 
@@ -25,39 +26,67 @@ func addDBFlags(fs *flag.FlagSet) dbFlags {
 	}
 }
 
-func (f dbFlags) open() (*fastvuln.DB, error) {
-	return fastvuln.Open(fastvuln.Options{CacheDir: *f.cacheDir, Name: *f.name})
+func (f dbFlags) open() (*localSources, error) {
+	return openSources(*f.cacheDir, *f.name)
+}
+
+// locate is open, recorded as the db.locate span.
+func (f dbFlags) locate(rec *events.Recorder) (*localSources, error) {
+	sp := rec.Start(events.SpanDBLocate)
+	defer rec.End(sp)
+	return f.open()
 }
 
 func runCheck(args []string) {
 	os.Exit(check(args, os.Stdin, os.Stdout, os.Stderr))
 }
 
-func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+func check(args []string, stdin io.Reader, stdout, stderr io.Writer) (code int) {
+	l := startCommand(events.KindCheck, "", stderr)
+	defer l.finish(&code)
+	rec := l.rec
+	sp := rec.Start(events.SpanFlags)
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	dbf := addDBFlags(fs)
 	maxAge := fs.Duration("max-age", fastvuln.DefaultMaxAge, "a database not confirmed current within this is stale: no finding exits 2")
 	strict := fs.Bool("strict", false, "exit 2 when any query is unknown")
 	stdinMode := fs.Bool("stdin", false, `read queries as a JSON array of {"ecosystem","name","version"} from stdin`)
-	jsonOut := fs.Bool("json", false, "print the report as JSON (schema docs/schema/check-output.v1.json); implied by --stdin")
+	jsonOut := fs.Bool("json", false, "print the report as JSON; implied by --stdin")
+	schemaVersion := addSchemaVersionFlag(fs)
+	policy := addPolicyFlags(fs)
 	rf := addRefreshFlags(fs)
 	trigger := addTriggerFlag(fs)
 	serveMode := fs.Bool("serve", false, "answer a JSON array of queries per stdin line with one report per stdout line, until end of input (for install hooks)")
-	if code, ok := parseFlags(fs, args); !ok {
+	code, ok := parseFlags(fs, args)
+	l.ev.Trigger = *trigger
+	if !ok {
+		rec.End(sp)
+		if code != fastvuln.ExitClean {
+			return l.usage()
+		}
 		return code
 	}
+	if !validSchemaVersion(*schemaVersion, stderr) {
+		rec.End(sp)
+		return l.usage()
+	}
+	opts := fastvuln.CheckOptions{
+		MaxAge: *maxAge, Strict: *strict, SchemaVersion: *schemaVersion,
+		PolicyFile: policy.File, NoProjectPolicy: policy.NoProject,
+	}
 	if *serveMode {
+		rec.End(sp)
 		if fs.NArg() != 0 || *stdinMode {
 			fmt.Fprintln(stderr, "check: --serve takes no arguments and no --stdin")
-			return fastvuln.ExitNoAnswer
+			return l.usage()
 		}
-		db, err := dbf.open()
+		db, err := dbf.locate(rec)
 		if err != nil {
 			fmt.Fprintf(stderr, "check: %v\n", err)
-			return fastvuln.ExitNoAnswer
+			return l.fail(err)
 		}
-		return serve(db, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict}, rf, *trigger, stdin, stdout, stderr)
+		return serve(l, db, db.options(opts), rf, stdin, stdout, stderr)
 	}
 
 	var queries []fastvuln.Query
@@ -65,12 +94,12 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case *stdinMode:
 		if fs.NArg() != 0 {
 			fmt.Fprintln(stderr, "check: --stdin takes no arguments")
-			return fastvuln.ExitNoAnswer
+			return l.usage()
 		}
 		var err error
 		if queries, err = readQueries(stdin); err != nil {
 			fmt.Fprintf(stderr, "check: read queries: %v\n", err)
-			return fastvuln.ExitNoAnswer
+			return l.usage()
 		}
 		*jsonOut = true
 	case fs.NArg() == 3:
@@ -80,32 +109,55 @@ func check(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if flagAfterArgs(fs) {
 			fmt.Fprintln(stderr, "check: flags go before the arguments")
 		}
-		return fastvuln.ExitNoAnswer
+		return l.usage()
 	}
+	rec.End(sp)
 
-	db, err := dbf.open()
+	db, err := dbf.locate(rec)
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
-	start := time.Now()
-	synced := rf.run(db, *maxAge, *trigger, stderr)
-	rep, err := db.Check(context.Background(), queries, fastvuln.CheckOptions{MaxAge: *maxAge, Strict: *strict})
+	ctx := events.WithRecorder(context.Background(), rec)
+	synced, syncErr := rf.sync(ctx, l, db, *maxAge, stderr)
+	rep, err := db.Check(ctx, queries, db.options(opts))
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
 	rep.Sync = synced
-	record(db, checkEvent(*trigger, start, rep), stderr)
-	if *jsonOut {
+	l.answered(rep, syncErr)
+	sp = rec.Start(events.SpanReportRender)
+	jsonReport := *jsonOut || *schemaVersion == fastvuln.PolicySchemaVersion
+	if jsonReport {
 		writeJSON(stdout, rep)
 	} else {
 		writeCheckText(stdout, rep.Results)
+		writeSuppressed(stdout, rep)
 	}
+	writeSuppressed(stderr, rep)
+	if rep.SchemaVersion == fastvuln.SchemaVersion {
+		writeExpiredPolicy(stderr, rep.ExpiredPolicy)
+	}
+	warnSources(stderr, rep)
 	if rep.Database.Status != localdb.Fresh {
 		fmt.Fprintln(stderr, databaseWarning(rep.Database))
 	}
+	rec.Set(sp, events.Bool(events.AttrJSON, jsonReport))
+	rec.End(sp)
 	return rep.ExitCode()
+}
+
+func addSchemaVersionFlag(fs *flag.FlagSet) *int {
+	return fs.Int("schema-version", fastvuln.SchemaVersion, "JSON report version (2 includes source coverage and exception details, implies --json)")
+}
+
+func validSchemaVersion(version int, stderr io.Writer) bool {
+	if version == fastvuln.SchemaVersion || version == fastvuln.PolicySchemaVersion {
+		return true
+	}
+	fmt.Fprintf(stderr, "unsupported report schema version %d\n", version)
+	return false
 }
 
 func writeJSON(w io.Writer, v any) {
@@ -116,6 +168,9 @@ func writeJSON(w io.Writer, v any) {
 
 func databaseWarning(d fastvuln.Database) string {
 	if d.Status == localdb.Missing {
+		if d.LastError != "" {
+			return fmt.Sprintf("fastvuln: cannot use the OSV database: %s; run `fastvuln sync`", d.LastError)
+		}
 		return "fastvuln: no local database; run `fastvuln sync`"
 	}
 	age := "unknown"
@@ -136,6 +191,9 @@ func writeCheckText(w io.Writer, results []fastvuln.Result) {
 			line := fmt.Sprintf("  %s %s %s", f.Kind, f.Severity, strings.Join(f.IDs, ", "))
 			if len(f.Aliases) > 0 {
 				line += " (aka " + strings.Join(f.Aliases, ", ") + ")"
+			}
+			if link := f.URL(); link != "" {
+				line += " " + link
 			}
 			fmt.Fprintln(w, line)
 		}

@@ -201,3 +201,36 @@ func TestExitCodeSkipped(t *testing.T) {
 		}
 	}
 }
+
+func TestNpmAliasCheckFindsMixedCaseAdvisory(t *testing.T) {
+	root := t.TempDir()
+	local, err := localdb.Open(root, fastvuln.DefaultName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := localdb.State{Origin: "test", VerifiedAt: c0, CheckedAt: c0}
+	if err := local.Install(fixture.MalwareBundle("@Archive/LegacyName", c0.Add(-time.Hour)), st, "5ba5"); err != nil {
+		t.Fatal(err)
+	}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: root, Now: func() time.Time { return c0 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checker, err := db.NewChecker(fastvuln.CheckOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer checker.Close()
+	queries := []fastvuln.Query{{Ecosystem: "npm", Name: "@archive/legacyname", Version: "1.0.0"}}
+	if result := checker.Check(queries).Results[0]; result.Verdict != fastvuln.VerdictNotVulnerable {
+		t.Fatalf("ordinary check changed: %+v", result)
+	}
+	// Ask for aliases only on the opt-in download path.
+	rep, err := checker.CheckNpmAliases(queries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Results) != 2 || rep.Results[1].Name != "@Archive/LegacyName" || rep.Summary.Malware != 1 {
+		t.Fatalf("results %+v, summary %+v", rep.Results, rep.Summary)
+	}
+}

@@ -8,7 +8,7 @@
   },
   "participants": [
     { "id": "user", "type": "external", "label": "User", "sublabel": "pnpm add pkg" },
-    { "id": "hook", "type": "frontend", "label": "Install hook", "sublabel": "pnpm, poetry, bun, npm" },
+    { "id": "hook", "type": "frontend", "label": "Install hook", "sublabel": "Bun, pnpm, npm, uv" },
     { "id": "check", "type": "backend", "label": "fastvuln check", "sublabel": "check --serve for pnpm" },
     { "id": "stream", "type": "cloud", "label": "Stream", "sublabel": "bundle pointer" },
     { "id": "db", "type": "database", "label": "Local database", "sublabel": "installed bundle" },
@@ -26,7 +26,7 @@
     { "id": "bundle", "from": "stream", "to": "check", "y": 300, "label": "new bundle or same", "variant": "return", "note": "On failure, keeps the installed database" },
     { "id": "lookup", "from": "check", "to": "db", "y": 365, "label": "look up", "variant": "default" },
     { "id": "match", "from": "db", "to": "check", "y": 395, "label": "advisories", "variant": "return" },
-    { "id": "metrics", "from": "check", "to": "db", "y": 425, "label": "append events.jsonl", "variant": "dashed" },
+    { "id": "metrics", "from": "check", "to": "db", "y": 425, "label": "append metrics log", "variant": "dashed" },
     { "id": "verdict", "from": "check", "to": "hook", "y": 480, "label": "verdict", "variant": "return" },
     { "id": "refuse", "from": "hook", "to": "user", "y": 515, "label": "refuse", "variant": "security", "note": "Malware, severity at fatal level, missing or stale database" },
     { "id": "allow", "from": "hook", "to": "pm", "y": 590, "label": "or allow: install", "variant": "emphasis" }

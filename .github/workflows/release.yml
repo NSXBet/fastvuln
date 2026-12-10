@@ -1,0 +1,95 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Two tags pushed together run one after the other, never interleaved.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write # GoReleaser creates the GitHub release
+  id-token: write # GitHub and npm provenance
+  attestations: write
+
+env:
+  GORELEASER_VERSION: v2.20.5
+
+jobs:
+  release:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+
+      # The tagged commit requires a published version of the SDK
+      # (packages/fastvuln/vX.Y.Z), which go has to fetch even in workspace
+      # mode. While the repository is private the Go proxy cannot see it, so go
+      # reads it from GitHub with this run's token. Public: nothing to do.
+      - name: Let go fetch the SDK tag from a private repository
+        if: github.event.repository.private
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/NSXBet/fastvuln".insteadOf "https://github.com/NSXBet/fastvuln"
+          echo "GOPRIVATE=github.com/NSXBet/fastvuln" >> "$GITHUB_ENV"
+
+      # The release commit carries three tags (see docs/releasing.md) and is
+      # not a descendant of the previous release's commit, so GoReleaser cannot
+      # work out the current and the previous tag by itself: say which they are.
+      - name: Name the tags
+        run: |
+          echo "GORELEASER_CURRENT_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          previous="$(git -c versionsort.suffix=- tag --list 'v[0-9]*' --sort=-version:refname | awk -v cur="${GITHUB_REF_NAME}" 'found { print; exit } $0 == cur { found = 1 }')"
+          echo "GORELEASER_PREVIOUS_TAG=${previous}" >> "$GITHUB_ENV"
+
+      - name: GoReleaser
+        run: go run github.com/goreleaser/goreleaser/v2@"${GORELEASER_VERSION}" release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+
+      - name: Attest the CLI archives
+        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+        with:
+          subject-path: |
+            dist/fastvuln_*.tar.gz
+            dist/fastvuln_*.zip
+
+      - name: Build the npm packages
+        id: npm
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          bun packages/cli-npm/scripts/build.ts --version "${version}" --dist dist --out dist/npm | tee dist/npm-dirs.txt
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.22.3
+          registry-url: https://registry.npmjs.org
+
+      # Platform packages first, the main package last (the order build.ts
+      # prints). A version that is already on the registry is skipped, so a
+      # failed run can be re-run.
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ steps.npm.outputs.version }}
+        run: |
+          case "${VERSION}" in
+            *-*) tag=next ;;
+            *) tag=latest ;;
+          esac
+          while IFS= read -r dir; do
+            name="$(node -p "require('${dir}/package.json').name")"
+            if [ -n "$(npm view "${name}@${VERSION}" version 2>/dev/null)" ]; then
+              echo "skip ${name}@${VERSION}: already published"
+              continue
+            fi
+            echo "publish ${name}@${VERSION} (tag ${tag})"
+            (cd "${dir}" && npm publish --access public --provenance --tag "${tag}")
+          done < dist/npm-dirs.txt

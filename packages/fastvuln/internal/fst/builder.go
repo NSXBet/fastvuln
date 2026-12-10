@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/blevesearch/vellum"
+
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 )
 
 // OSVRecord is the subset of an OSV advisory the builder consumes.
@@ -176,23 +178,40 @@ func commonPrefixLen(a, b string) int {
 	return n
 }
 
+// OSVShardProvenance marks shards built from an OSV dump.
+const OSVShardProvenance = "osv-dump-v1"
+
 // BuildShardFromZip builds the range-aware shard index from an OSV all.zip body.
 func BuildShardFromZip(shard string, allZip []byte) (*BuildShardResult, error) {
+	return BuildShardFromZipRecorded(nil, shard, allZip)
+}
+
+// BuildShardFromZipRecorded separates reading the dump from building its FST.
+func BuildShardFromZipRecorded(rec *events.Recorder, shard string, allZip []byte) (*BuildShardResult, error) {
+	read := rec.Start(events.SpanBuildRead)
+	rec.Set(read, events.Ecosystem(shard), events.Int(events.AttrBytes, len(allZip)))
 	zr, err := zip.NewReader(bytes.NewReader(allZip), int64(len(allZip)))
 	if err != nil {
+		rec.End(read)
 		return nil, fmt.Errorf("fst: open zip: %w", err)
 	}
 
 	ranges, advisoriesWithRanges, advisoryCount, cursor, err := extractRangesFromZip(zr, shard)
+	rec.Set(read, events.Int(events.AttrFiles, len(zr.File)), events.Int(events.AttrRecords, advisoryCount))
+	rec.End(read)
 	if err != nil {
 		return nil, err
 	}
 
+	sp := rec.Start(events.SpanBuildFST)
 	data, err := BuildShardFromRanges(shard, ranges)
+	rec.Set(sp, events.Ecosystem(shard), events.Int(events.AttrRecords, len(ranges)))
+	rec.End(sp)
 	if err != nil {
 		return nil, err
 	}
 	data.meta.AdvisoryCount = advisoryCount
+	data.meta.Provenance = OSVShardProvenance
 	data.meta.AdvisoriesWithRanges = advisoriesWithRanges
 	if advisoryCount > 0 {
 		data.meta.CoveragePct = 100.0 * float64(advisoriesWithRanges) / float64(advisoryCount)

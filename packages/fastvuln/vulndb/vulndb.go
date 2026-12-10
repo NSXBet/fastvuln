@@ -122,8 +122,9 @@ type Engine struct {
 	static bool // from OpenDir: no Source to refresh from
 }
 
-// Open loads a bundle from src and, if cfg.RefreshInterval is set, keeps
-// refreshing it in the background until Close. A failed refresh keeps the
+// Open loads a bundle from src and keeps refreshing it in the background,
+// every cfg.RefreshInterval (5 minutes by default), until Close. A failed
+// refresh keeps the
 // current bundle serving.
 func Open(ctx context.Context, cfg Config, src Source) (*Engine, error) {
 	e, err := fst.Open(ctx, fst.Config{Shards: cfg.Ecosystems, RefreshInterval: cfg.RefreshInterval, Logger: cfg.Logger}, src)
@@ -160,6 +161,15 @@ func (e *Engine) Check(ecosystem, pkg, version string) Verdict {
 func (e *Engine) Lookup(ecosystem, pkg, version string) (Verdict, []Match) {
 	return e.e.Lookup(ecosystem, pkg, version)
 }
+
+// LookupWithUncertainty is Lookup plus whether the result would be unknown
+// without its matches. Use it when policy can remove those matches.
+func (e *Engine) LookupWithUncertainty(ecosystem, pkg, version string) (Verdict, []Match, bool) {
+	return e.e.LookupWithUncertainty(ecosystem, pkg, version)
+}
+
+// NpmAliases returns other indexed spellings of an npm package name.
+func (e *Engine) NpmAliases(pkg string) ([]string, error) { return e.e.NpmAliases(pkg) }
 
 // Ecosystems returns the ecosystems loaded.
 func (e *Engine) Ecosystems() []string { return e.e.Shards() }

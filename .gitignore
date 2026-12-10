@@ -18,9 +18,11 @@
 node_modules/
 .turbo/
 /apps/docs-web/dist/
+/apps/docs-web/dist-*/
 
 # Binaries turbo build leaves next to their main package
 /apps/cli/fastvuln
+/apps/cli/cmd/fastvuln/fastvuln
 /packages/fastvuln/cmd/fastvuln-build/fastvuln-build
 
 # Editor / OS
@@ -37,3 +39,4 @@ node_modules/
 /osv-proxy
 /ramcompare
 /lsmsecondary
+/apps/docs-web/.vitepress/cache/

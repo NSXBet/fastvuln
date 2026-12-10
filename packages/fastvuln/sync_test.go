@@ -3,31 +3,41 @@ package fastvuln_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fixture"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
+	"github.com/klauspost/compress/zstd"
 )
 
 // memStream is a bundle stream in memory that counts what a consumer asks.
 type memStream struct {
-	pointer   []byte
-	version   int
-	bundles   map[string][]byte
-	polls     int
-	notMod    int
-	downloads int
+	pointer []byte
+	version int
+	blobs   map[string][]byte
+	polls   int
+	notMod  int
+	// downloads lists the sha256 of every blob a consumer opened, and bytes
+	// counts what it read from them.
+	downloads []string
+	bytes     int64
 	failGet   error
+	// failBlob, if set, makes opening that blob fail.
+	failBlob string
 }
 
 func (m *memStream) GetPointer(_ context.Context, ifNoneMatch string) ([]byte, string, error) {
@@ -55,22 +65,99 @@ func (m *memStream) PutPointer(_ context.Context, body []byte, _ *stream.Pointer
 	return nil
 }
 
-func (m *memStream) PutBundle(_ context.Context, sha string, b []byte) (string, error) {
-	if m.bundles == nil {
-		m.bundles = map[string][]byte{}
+func (m *memStream) PutBlob(_ context.Context, sha string, b []byte) error {
+	if m.blobs == nil {
+		m.blobs = map[string][]byte{}
 	}
-	m.bundles[sha] = b
-	return "bundles/" + sha, nil
+	m.blobs[sha] = b
+	return nil
 }
 
-func (m *memStream) GetBundle(_ context.Context, p *stream.Pointer) (io.ReadCloser, error) {
-	m.downloads++
-	return io.NopCloser(bytes.NewReader(m.bundles[p.Sha256])), nil
+func (m *memStream) HasBlob(_ context.Context, sha string) (bool, error) {
+	_, ok := m.blobs[sha]
+	return ok, nil
 }
+
+func (m *memStream) GetBlob(_ context.Context, sha string) (io.ReadCloser, error) {
+	if sha == m.failBlob {
+		return nil, fmt.Errorf("mem: blob %s: 503 service unavailable", sha)
+	}
+	m.downloads = append(m.downloads, sha)
+	return &countedBlob{Reader: bytes.NewReader(m.blobs[sha]), m: m}, nil
+}
+
+type countedBlob struct {
+	*bytes.Reader
+	m *memStream
+}
+
+func (b *countedBlob) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	b.m.bytes += int64(n)
+	return n, err
+}
+
+func (*countedBlob) Close() error { return nil }
 
 func (m *memStream) String() string { return "mem://stream" }
 
 var s0 = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+
+func TestSyncRejectsNonOSVManifest(t *testing.T) {
+	ctx := t.Context()
+	mem := &memStream{}
+	clock := func() time.Time { return s0 }
+	store := &stream.Store{Backend: mem, Now: clock}
+	bundle := fixture.MalwareBundle("stream-fixture", s0)
+	if _, err := store.Publish(ctx, bundle, stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := fst.SplitBundle(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Source = fastvuln.AikidoName
+	manifest, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder, err := zstd.NewWriter(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer encoder.Close()
+	blob := encoder.EncodeAll(manifest, nil)
+	digest := fmt.Sprintf("%x", sha256.Sum256(blob))
+	mem.blobs[digest] = blob
+	p, version, err := store.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Sha256 = fmt.Sprintf("%x", sha256.Sum256(manifest))
+	p.Size += int64(len(manifest)) - p.Files[0].Size
+	p.Files[0] = stream.File{Path: fst.ManifestPath, Sha256: p.Sha256, Size: int64(len(manifest)),
+		Blob: &stream.Blob{Sha256: digest, Size: int64(len(blob)), Encoding: stream.EncodingZstd}}
+	if err := store.PutPointer(ctx, p, version); err != nil {
+		t.Fatal(err)
+	}
+	for _, replace := range []bool{false, true} {
+		db, err := fastvuln.Open(fastvuln.Options{CacheDir: t.TempDir(), Now: clock})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mem.downloads = nil
+		_, err = db.Sync(ctx, fastvuln.SyncOptions{Store: store, ReplaceSource: replace})
+		if err == nil || !strings.Contains(err.Error(), "not OSV") {
+			t.Errorf("replace=%v: expected non-OSV rejection, got %v", replace, err)
+		}
+		if len(mem.downloads) != 1 || mem.downloads[0] != digest {
+			t.Errorf("replace=%v: downloaded shards before checking source", replace)
+		}
+		if _, err := db.State(); !errors.Is(err, localdb.ErrMissing) {
+			t.Errorf("replace=%v: installed a non-OSV database: %v", replace, err)
+		}
+	}
+}
 
 func TestSync(t *testing.T) {
 	ctx := context.Background()
@@ -82,7 +169,7 @@ func TestSync(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts := fastvuln.SyncOptions{Store: st}
+	opts := fastvuln.SyncOptions{Store: st, MinInterval: fastvuln.DefaultMinInterval}
 	sync := func() (*fastvuln.SyncResult, error) { return db.Sync(ctx, opts) }
 
 	// Nothing published yet: an error, and no local database.
@@ -121,8 +208,8 @@ func TestSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(2 * time.Hour)
-	downloads := mem.downloads
-	if res, err := sync(); err != nil || res.Outcome != fastvuln.SyncVerified || mem.downloads != downloads || !res.State.VerifiedAt.Equal(s0.Add(3*time.Hour)) {
+	downloads := len(mem.downloads)
+	if res, err := sync(); err != nil || res.Outcome != fastvuln.SyncVerified || len(mem.downloads) != downloads || res.Bytes != 0 || !res.State.VerifiedAt.Equal(s0.Add(3*time.Hour)) {
 		t.Fatalf("verified: %+v %v", res, err)
 	}
 
@@ -166,10 +253,97 @@ func TestSync(t *testing.T) {
 		t.Fatalf("after the backoff: %+v %v", res, err)
 	}
 
-	// Force downloads even an unchanged bundle.
-	downloads = mem.downloads
-	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, Force: true}); err != nil || res.Outcome != fastvuln.SyncInstalled || mem.downloads != downloads+1 {
-		t.Fatalf("force: %+v %v", res, err)
+	// Force downloads even an unchanged bundle, and all of it: every stored
+	// file, not only what the database lacks.
+	downloads = len(mem.downloads)
+	stored := 0
+	for _, f := range p2.Files {
+		if f.Blob != nil {
+			stored++
+		}
+	}
+	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, Force: true}); err != nil || res.Outcome != fastvuln.SyncInstalled ||
+		len(mem.downloads) != downloads+stored || res.Files != stored || res.Reused != 0 {
+		t.Fatalf("force: %+v %v, %d blobs opened, want %d", res, err, len(mem.downloads)-downloads, stored)
+	}
+}
+
+func TestSyncNonpositiveIntervalAlwaysPolls(t *testing.T) {
+	ctx := context.Background()
+	mem := &memStream{}
+	clock := func() time.Time { return s0 }
+	st := &stream.Store{Backend: mem, Now: clock}
+	root := t.TempDir()
+	local, err := localdb.Open(root, fastvuln.DefaultName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: root, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Publish(ctx, fixture.MalwareBundle("known", s0), stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st}); err != nil {
+		t.Fatal(err)
+	}
+	for _, interval := range []time.Duration{0, -time.Second} {
+		if _, err := local.Update(func(s *localdb.State) {
+			s.CheckedAt, s.FailedAt = s0.Add(time.Hour), s0.Add(time.Hour)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		polls := mem.polls
+		res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, MinInterval: interval})
+		if err != nil || res.Outcome != fastvuln.SyncUnchanged || mem.polls != polls+1 {
+			t.Fatalf("interval %s: %+v %v, polls %d -> %d", interval, res, err, polls, mem.polls)
+		}
+	}
+}
+
+func TestSyncRevalidatesCachedState(t *testing.T) {
+	ctx := context.Background()
+	mem := &memStream{}
+	clock := func() time.Time { return s0 }
+	st := &stream.Store{Backend: mem, Now: clock}
+	root := t.TempDir()
+	local, err := localdb.Open(root, fastvuln.DefaultName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: root, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.Publish(ctx, fixture.MalwareBundle("known", s0), stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st}); err != nil {
+		t.Fatal(err)
+	}
+	// Local hashes pass verification, but the restored state makes a false
+	// claim about what the origin confirmed.
+	if _, err := local.Update(func(s *localdb.State) {
+		s.VerifiedAt = s0.Add(time.Minute)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Verify(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, MinInterval: -1}); err != nil ||
+		res.Outcome != fastvuln.SyncUnchanged || !res.State.VerifiedAt.After(p.VerifiedAt) {
+		t.Fatalf("conditional sync: %+v %v", res, err)
+	}
+	downloads := len(mem.downloads)
+	res, err := db.Sync(ctx, fastvuln.SyncOptions{Store: st, Revalidate: true})
+	if err != nil || res.Outcome != fastvuln.SyncInstalled || !res.State.VerifiedAt.Equal(p.VerifiedAt) {
+		t.Fatalf("revalidate: %+v %v", res, err)
+	}
+	if mem.notMod != 1 || len(mem.downloads) != downloads+1 || res.Reused == 0 {
+		t.Fatalf("revalidate must pull the manifest and reuse files: %+v", res)
 	}
 }
 
@@ -269,6 +443,11 @@ func TestSyncRefusesRollback(t *testing.T) {
 	if _, err := db.Sync(ctx, opts); !errors.Is(err, fastvuln.ErrRollback) {
 		t.Fatalf("older pointer: %v, want ErrRollback", err)
 	}
+	opts.Revalidate = true
+	if _, err := db.Sync(ctx, opts); !errors.Is(err, fastvuln.ErrRollback) {
+		t.Fatalf("revalidating older pointer: %v, want ErrRollback", err)
+	}
+
 	if s, _ := db.State(); s.BundleSha256 != p2.Sha256 {
 		t.Fatalf("database rolled back to %s", s.BundleSha256)
 	}

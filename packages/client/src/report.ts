@@ -1,10 +1,10 @@
 // The report of `fastvuln check --json` and `fastvuln scan --json`:
-// docs/schema/check-output.v1.json. Fields are only added within a schema
-// version, so a reader of version 1 ignores fields it does not know.
+// docs/schema/check-output.v1.json and docs/schema/check-output.v2.json.
 
 import { UnsupportedOutputError } from "./errors.ts";
 
 export const SCHEMA_VERSION = 1;
+export type SchemaVersion = 1 | 2;
 
 /** Exit codes of check and scan. Findings win over every other condition. */
 export const ExitCode = {
@@ -46,11 +46,39 @@ export interface Finding {
   kind: Kind;
   severity: Severity;
   aliases?: string[];
+  /** Advisory source. Always present in v2, absent in v1. */
+  source?: string;
+}
+
+export interface SourceHealth {
+  name: string;
+  status: DatabaseStatus | "failed" | "off";
+  /** At least one definitive lookup before applying policy. */
+  answered: boolean;
+  age_seconds?: number;
+  coverage_reduced: boolean;
+}
+
+export interface PolicyException {
+  id: string;
+  ecosystem?: string;
+  package?: string;
+  version?: string;
+  reason: string;
+  expires: string;
+  added_by?: string;
+  source: string;
+}
+
+export interface SuppressedFinding {
+  query: Query;
+  finding: Finding;
+  exception: PolicyException;
 }
 
 export interface Result extends Query {
   verdict: Verdict;
-  /** Why the verdict is unknown. */
+  /** Why the verdict is unknown, or missing OSV coverage despite an optional finding. */
   reason?: Reason;
   findings?: Finding[];
 }
@@ -85,6 +113,7 @@ export interface Summary {
   /** Vulnerable results with a malware finding. */
   malware: number;
   unknown: number;
+  suppressed?: number;
 }
 
 export interface Report {
@@ -98,19 +127,24 @@ export interface Report {
   strict?: boolean;
   /** Set when the check synced first. */
   sync?: SyncReport;
+  /** Source coverage and exception audit are present only in v2. */
+  sources?: SourceHealth[];
+  suppressed?: SuppressedFinding[];
+  expired_policy?: PolicyException[];
 }
 
 const verdicts = new Set<string>(["vulnerable", "not_vulnerable", "unknown"]);
 const kinds = new Set<string>(["vuln", "malware"]);
 const severities = new Set<string>(["unknown", "low", "medium", "high", "critical"]);
 const statuses = new Set<string>(["fresh", "stale", "missing"]);
+const sourceStatuses = new Set<string>([...statuses, "failed", "off"]);
 const skipReasons = new Set<string>(["not_pinned", "no_version", "unreadable"]);
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStrings = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string");
 
 /**
- * Checks that value is a schema-version-1 report and returns it typed. It
+ * Checks that value is a schema-version-1 or -2 report and returns it typed. It
  * checks what a consumer relies on (required fields, enums, types) and
  * throws UnsupportedOutputError naming the first problem.
  */
@@ -119,8 +153,20 @@ export function parseReport(value: unknown): Report {
     throw new UnsupportedOutputError(`fastvuln report: ${what}`);
   };
   if (!isObject(value)) return fail("not an object");
-  if (value.schema_version !== SCHEMA_VERSION) {
-    return fail(`schema_version ${JSON.stringify(value.schema_version)} is not supported (want ${SCHEMA_VERSION}); update fastvuln-client`);
+  const v2 = value.schema_version === 2;
+  if (value.schema_version !== SCHEMA_VERSION && !v2) {
+    return fail(`schema_version ${JSON.stringify(value.schema_version)} is not supported (want 1 or 2); update fastvuln-client`);
+  }
+  if (v2) {
+    if (!Array.isArray(value.sources) || value.sources.length === 0) return fail("sources: want source health entries");
+    value.sources.forEach((s: unknown, i: number) => {
+      if (!isObject(s) || typeof s.name !== "string" || s.name.length === 0 ||
+        typeof s.status !== "string" || !sourceStatuses.has(s.status) ||
+        typeof s.answered !== "boolean" || typeof s.coverage_reduced !== "boolean" ||
+        (s.age_seconds !== undefined && (typeof s.age_seconds !== "number" || !Number.isInteger(s.age_seconds) || s.age_seconds < 0))) {
+        fail(`sources[${i}]: want name, status, answered, coverage_reduced and optional age_seconds`);
+      }
+    });
   }
   const db = value.database;
   if (!isObject(db) || typeof db.status !== "string" || !statuses.has(db.status) || typeof db.max_age_seconds !== "number") {
@@ -144,9 +190,10 @@ export function parseReport(value: unknown): Report {
           !kinds.has(f.kind) ||
           typeof f.severity !== "string" ||
           !severities.has(f.severity) ||
-          (f.aliases !== undefined && !isStrings(f.aliases))
+          (f.aliases !== undefined && !isStrings(f.aliases)) ||
+          (v2 && (typeof f.source !== "string" || f.source.length === 0))
         ) {
-          fail(`results[${i}].findings[${j}]: want ids, kind and severity`);
+          fail(`results[${i}].findings[${j}]: want ids, kind and severity${v2 ? ", and source" : ""}`);
         }
       });
     }
@@ -167,11 +214,28 @@ export function parseReport(value: unknown): Report {
   return value as unknown as Report;
 }
 
+/** Checks the consistency of mandatory OSV coverage in a v2 report. */
+export function hasOSVCoverage(report: Report): boolean {
+  if (report.schema_version !== 2) return true;
+  const db = report.database;
+  const rows = report.sources?.filter((source) => source.name === "osv");
+  const osv = rows?.[0];
+  if (!osv || rows?.length !== 1 || (db.source !== undefined && db.source !== "osv")) return false;
+  if (osv.status === "missing" || osv.status === "off") return false;
+  // A failed refresh can leave a usable installed OSV snapshot.
+  const status = db.failed_at ? "failed" : db.status;
+  if (osv.status !== status || osv.coverage_reduced !== (status !== "fresh")) return false;
+  if (osv.age_seconds !== undefined && db.age_seconds !== undefined && osv.age_seconds !== db.age_seconds) return false;
+  const definitive = report.results.some((r) => r.verdict === "not_vulnerable" || r.findings?.some((f) => f.source === "osv"));
+  return !definitive || osv.answered;
+}
+
 /** The exit code fastvuln gives the report; strict defaults to how the check ran. */
 export function exitCode(report: Report, strict = report.strict ?? false): number {
   if (report.summary.vulnerable > 0) return ExitCode.Findings;
   if (report.database.status !== "fresh") return ExitCode.NoAnswer;
   if (report.results.some((r) => r.reason === "no_database")) return ExitCode.NoAnswer;
+  if (!hasOSVCoverage(report)) return ExitCode.NoAnswer;
   const skipped = report.skipped ?? [];
   if (skipped.some((s) => s.reason === "unreadable")) return ExitCode.NoAnswer;
   if (strict && (report.summary.unknown > 0 || skipped.length > 0)) return ExitCode.NoAnswer;

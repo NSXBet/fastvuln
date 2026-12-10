@@ -12,23 +12,23 @@ jobs:
   lint:
     runs-on: self-hosted-amd64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
-      - run: make lint
+      - run: mise run lint
 
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-26.04, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
-      - run: make bootstrap
+      - run: mise run bootstrap
       # Go (both modules) and TypeScript (client, Bun scanner, docs site)
       # through turbo; the TS tests use a fake runner, no fastvuln binary.
-      - run: make test
+      - run: mise run test
       - run: bunx turbo run typecheck build
 
   # Real package managers against a local npm registry, PyPI index and OCI
@@ -39,22 +39,38 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-26.04, macos-26]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 24
-      - uses: actions/setup-python@v5
+          node-version: 24.22.3
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        id: python314
         with:
-          python-version: "3.13"
-      - run: npm install -g pnpm@10 && pipx install uv && pipx install poetry
-      - run: make e2e
+          python-version: "3.14.10"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        id: python313
+        with:
+          python-version: "3.13.17"
+      - run: npm install -g pnpm@10.34.9 @yarnpkg/cli-dist@4.12.0 && pipx install uv==0.13.12 && pipx install poetry==2.5.3
+      - run: mise run bootstrap
+      # Poetry self add resolves conditional requirements for other
+      # platforms as well as this runner's.
+      - run: |
+          python -m pip download --only-binary=:all: \
+            --dest "$RUNNER_TEMP/poetry-wheels" poetry==2.5.3 \
+            colorama==0.4.6 httpx2-jsfetch==0.1.0 pywin32-ctypes==0.2.3 \
+            SecretStorage==3.5.0 jeepney==0.9.0 xattr==1.1.0
+      - run: mise run e2e
         env:
           E2E_REQUIRE: "1"
-          E2E_POETRY: "1"
+          E2E_CONTRACT: check
+          E2E_POETRY_WHEELHOUSE: ${{ runner.temp }}/poetry-wheels
+          E2E_RUNCHECK_PYTHON_313: ${{ steps.python313.outputs.python-path }}
+          E2E_RUNCHECK_PYTHON_314: ${{ steps.python314.outputs.python-path }}
 
   # Both bundle stores and the publish → fetch → delta → verified pipeline
   # against real servers: LocalStack's S3 emulation (the conditional-request
@@ -63,7 +79,7 @@ jobs:
   # registry (status codes, digest headers and the upload flow of a real
   # registry).
   store-integration:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     env:
       FASTVULN_OCI_TEST_REGISTRY: http://127.0.0.1:5000
       FASTVULN_S3_ENDPOINT: http://127.0.0.1:4566
@@ -73,9 +89,9 @@ jobs:
       AWS_ACCESS_KEY_ID: test
       AWS_SECRET_ACCESS_KEY: test
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
-      - run: make bootstrap
+      - run: mise run bootstrap
       - name: Start LocalStack (S3 only)
         run: |
           docker run -d --name localstack -p 4566:4566 -e SERVICES=s3 localstack/localstack:4.13.0
@@ -95,12 +111,79 @@ jobs:
   bench:
     runs-on: self-hosted-amd64
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
-      - run: make bench
+      - run: mise run bench
       - name: compare against baseline
-        run: make bench-compare || true # informational on first PR; tighten when baseline lands
-      - uses: actions/upload-artifact@v4
+        run: mise run bench-compare || true # informational on first PR; tighten when baseline lands
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bench-latest
           path: packages/fastvuln/bench/latest.txt
+
+  # The action from this checkout installs a snapshot from a local mirror.
+  # The gh test double checks the installer contract and the build's digest.
+  # The unreachable database must stop both the scan and shim installation.
+  action:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26]
+    runs-on: ${{ matrix.os }}
+    env:
+      FASTVULN_OCI_REPO: 127.0.0.1:1/none
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      - run: mise run bootstrap
+      - run: mise run release-snapshot
+        env:
+          GORELEASER_CURRENT_TAG: v1.0.0
+      - id: release
+        run: |
+          version=$(jq -r .version dist/metadata.json)
+          dir="dist/release/download/v$version"
+          mkdir -p "$dir"
+          cp dist/fastvuln_*.tar.gz "$dir/"
+          echo "FAKE_ATTESTATIONS=$PWD/dist/checksums.txt" >> "$GITHUB_ENV"
+          echo "FAKE_TAG=v$version" >> "$GITHUB_ENV"
+          echo "$PWD/scripts/test/fixtures/action" >> "$GITHUB_PATH"
+          echo "version=v$version" >> "$GITHUB_OUTPUT"
+      - id: fastvuln
+        uses: ./
+        continue-on-error: true
+        with:
+          version: ${{ steps.release.outputs.version }}
+          release-origin: file://${{ github.workspace }}/dist/release
+          lockfiles: bun.lock
+          shims: true
+          cache: false
+      - name: The action did what it says
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          OUTCOME: ${{ steps.fastvuln.outcome }}
+          EXIT_CODE: ${{ steps.fastvuln.outputs.exit-code }}
+          REPORT: ${{ steps.fastvuln.outputs.report }}
+        run: |
+          set -o pipefail
+          fastvuln version | grep -F "${VERSION#v}"
+          test "$OUTCOME" = failure
+          test -z "$EXIT_CODE"
+          test -z "$REPORT"
+          case $(command -v npm) in *fastvuln-shims/npm) exit 1 ;; esac
+
+      - id: setup_only
+        uses: ./
+        with:
+          version: ${{ steps.release.outputs.version }}
+          release-origin: file://${{ github.workspace }}/dist/release
+          scan: false
+      - name: Setup only produced no scan outputs
+        env:
+          EXIT_CODE: ${{ steps.setup_only.outputs.exit-code }}
+          REPORT: ${{ steps.setup_only.outputs.report }}
+        run: |
+          test -z "$EXIT_CODE"
+          test -z "$REPORT"

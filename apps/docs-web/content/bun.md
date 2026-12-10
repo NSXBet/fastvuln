@@ -1,13 +1,15 @@
 ---
 title: Bun scanner
-description: Stop bun install before it writes a malicious or vulnerable package.
+description: Check the registry versions Bun supplies to its security scanner.
 group: Guides
 order: 4
+icon: package
 ---
 
 # Bun scanner
 
-`fastvuln-bun-scanner` implements Bun's security scanner API. Bun hands it every package it is about to install; it answers from the local database in one `fastvuln check` call, after a sync when the database is due.
+`@nsxbet/fastvuln-bun-scanner` implements Bun's security scanner API. It checks the exact npm registry versions Bun supplies. The check reads
+the local database, after a sync when one is due.
 
 ## Setup
 
@@ -22,25 +24,40 @@ order: 4
 
    ```toml
    [install.security]
-   scanner = "fastvuln-bun-scanner"
+   scanner = "@nsxbet/fastvuln-bun-scanner"
    ```
-
-> **Gap:** the package is not on npm until the first release. Until then, use it from a checkout of this repository as a workspace or `file:` dependency.
 
 ## What stops an install
 
-The policy is the one every [install hook](install-hooks.md#the-policy) applies.
+The scanner applies the [install policy](install-hooks.md#the-policy)
+to the versions it can check. See the [protection contract](protection-contract.md)
+for the scanner boundary.
 
 | Finding | Level | Effect |
 |---|---|---|
-| Reported malicious package (OpenSSF `MAL-*`) | fatal | install cancelled, always |
+| Reported malicious package (OpenSSF `MAL-*`) without an [exact exception](install-hooks.md#exceptions) | fatal | install cancelled |
 | Vulnerability at or above `FASTVULN_FATAL_SEVERITY` (default `high`) | fatal | install cancelled |
 | Any other vulnerability | warn | in a terminal, Bun asks; without one (CI), it is printed and the install goes on |
 | No database, or one without npm data | error | install stopped |
 | Database older than its max age (2 hours), after the sync | error | install stopped; `FASTVULN_ALLOW_STALE=1` turns it into a warning |
 | `fastvuln` missing, or a check slower than `FASTVULN_TIMEOUT_MS` | error | install stopped |
 
-When the scanner gets no answer, nothing is installed. It is not a `--strict` gate: an unknown verdict passes.
+When the scanner gets no usable OSV answer, it stops the covered install.
+Bun can already have downloaded and extracted packages into its cache.
+Unknown verdicts warn by default, including Git, tarball and local inputs
+without a registry version. Set `FASTVULN_STRICT=1` to refuse them.
+
+An [active exception](install-hooks.md#exceptions) removes only its matching finding. The scanner prints a warning with the exception details instead of returning that finding to Bun.
+
+### Exceptions in CI
+
+The standalone scanner reads the checked-out `.fastvuln.toml` by default. A pull request can change that file and its dependencies together. The GitHub Action's scan and shims use their own policy, but they do not set the Bun scanner's policy. For a CI install that must ignore checkout exceptions, set the switch in the trusted job configuration:
+
+```sh
+FASTVULN_NO_PROJECT_POLICY=1 bun install
+```
+
+This keeps machine policy. Use a runner without machine policy if no exceptions should apply.
 
 ## Configuration
 
@@ -49,6 +66,9 @@ When the scanner gets no answer, nothing is installed. It is not a `--strict` ga
 | `FASTVULN_FATAL_SEVERITY` | `high` | vulnerabilities at or above it cancel the install; `none` makes every vulnerability warn |
 | `FASTVULN_ALLOW_STALE` | off | `1`: a stale database warns instead of stopping the install |
 | `FASTVULN_MAX_AGE` | `2h` | how old the publisher's `verified_at` may be |
+| `FASTVULN_STRICT` | off | `1`: refuse unknown verdicts, including after a suppression |
+| `FASTVULN_NO_PROJECT_POLICY` | off | `1`: ignore project exceptions while keeping machine policy |
+| `FASTVULN_SCHEMA_VERSION` | `1` | `2`: use the source-aware report with a fastvuln binary that supports it |
 | `FASTVULN_SYNC` | on | `0` skips the sync in front of the check |
 | `FASTVULN_SYNC_TIMEOUT` | `20s` | give up a slow sync and answer from the installed database |
 | `FASTVULN_BIN` | `fastvuln` on `PATH` | the binary the scanner runs; use an absolute path |
@@ -57,6 +77,7 @@ When the scanner gets no answer, nothing is installed. It is not a `--strict` ga
 
 ## What it does not check
 
-- Git, tarball, `file:` and `link:` dependencies: they resolve to specifiers no database can look up, so they are skipped.
-- Unknown verdicts pass: a version fastvuln cannot parse, or one whose advisory range cannot be evaluated, is not blocked. The [CI gate](ci.md) with `--strict` catches those.
+- Git, tarball, `file:` and `link:` dependencies resolve to specifiers the database cannot look up.
+- The scanner only queries versions in `MAJOR.MINOR.PATCH` form, with an optional pre-release or build suffix. Other specifiers warn by default and stop the install in strict mode. All-version Aikido findings do not cover skipped dependencies.
+- Unknown verdicts can mean fastvuln cannot parse a version or evaluate an advisory range. Enable `FASTVULN_STRICT=1` to stop these installs. The [CI gate](ci.md) uses `--strict` by default.
 - A vulnerability whose advisory has no CVSS v3 score and no severity label ranks as `unknown`, below every threshold, so it warns.

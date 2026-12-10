@@ -4,29 +4,29 @@
 
 ```bash
 mise install     # Go, golangci-lint, Bun (mise.toml)
-make bootstrap   # Go modules
-make install     # bun install --frozen-lockfile (turbo comes from here)
-make ci
+mise run bootstrap   # Go modules
+mise run install     # bun install --frozen-lockfile (turbo comes from here)
+mise run ci
 ```
 
-`make ci` is the contract — it's what CI runs. If `make ci` is green locally, the PR
+`mise run ci` is the contract — it's what CI runs. If `mise run ci` is green locally, the PR
 will go green.
 
 ## Useful targets
 
-- `make lint` — golangci-lint on both Go modules (turbo)
-- `make test` — `go test -race` and `bun test` in every package (turbo)
-- `make test-property` — property tests (`-tags=property`)
-- `make bench` — write `packages/fastvuln/bench/latest.txt`
-- `make bench-compare` — diff vs `packages/fastvuln/bench/main.txt`
-- `make validate` — prove the engine against the real OSV catalog (recall + negatives)
-- `make ram-compare` — compare candidate in-memory layouts on the npm shard
-- `make test-ts` — tests and typecheck of the TypeScript packages
+- `mise run lint` — golangci-lint on both Go modules (turbo)
+- `mise run test` — `go test -race` and `bun test` in every package (turbo)
+- `mise run test-property` — property tests (`-tags=property`)
+- `mise run bench` — write `packages/fastvuln/bench/latest.txt`
+- `mise run bench-compare` — diff vs `packages/fastvuln/bench/main.txt`
+- `mise run validate` — prove the engine against the real OSV catalog (recall + negatives)
+- `mise run ram-compare` — compare candidate in-memory layouts on the npm shard
+- `mise run test-ts` — tests and typecheck of the TypeScript packages
   (`fastvuln-client`, the Bun security scanner, the docs site)
-- `make run-embed` — run `examples/embed`, the SDK embedded in a program
-- `make compare` — `fastvuln scan` vs `osv-scanner --offline` on
+- `mise run run-embed` — run `examples/embed`, the SDK embedded in a program
+- `mise run compare` — `fastvuln scan` vs `osv-scanner --offline` on
   `packages/fastvuln/bench/compare/corpus`; downloads both databases (see docs/benchmarks.md)
-- `make release-snapshot` — build every release archive into `dist/` (GoReleaser,
+- `mise run release-snapshot` — build every release archive into `dist/` (GoReleaser,
   nothing published)
 
 ## Layout
@@ -42,6 +42,8 @@ will go green.
   test database is `testdata/check.bundle`, which a test in
   `packages/fastvuln/internal/fixture` keeps equal to the SDK fixture
   (`go test ./internal/fixture -run CLIBundle -update` rewrites it).
+  `internal/installproxy` is the opt-in install proxy (ADR-0017); one of its
+  tests runs the real npm, Node, pip and uv when they are on `PATH`.
 - `packages/client` (typed client for the CLI) and `packages/bun-scanner`
   (the Bun security scanner built on it) are TypeScript.
 - `apps/docs-web` is the documentation site: Markdown in `content/`, the
@@ -51,6 +53,6 @@ will go green.
 
 ## Style
 
-- Go formatted by `gofumpt` (run via `make fmt`).
+- Go formatted by `gofumpt` (run via `mise run fmt`).
 - No `Co-Authored-By` trailers on commits.
 - No deps added to the core `go.mod` without a strong reason.

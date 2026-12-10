@@ -3,7 +3,10 @@
 package fixture
 
 import (
+	"archive/zip"
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"time"
 
@@ -50,9 +53,37 @@ func Cache(dir string, verifiedAt time.Time) string {
 
 // MalwareBundle is an npm-only bundle where pkg@1.0.0 is malware MAL-<pkg>.
 func MalwareBundle(pkg string, builtAt time.Time) []byte {
-	return Bundle(builtAt, []fst.ExtractedRange{
-		{Pkg: pkg, Intro: "1.0.0", Fixed: "1.0.0", Kind: fst.KindPoint, Adv: "MAL-" + pkg},
-	})
+	return OSVBundle("MAL-"+pkg, pkg, builtAt, []string{"1.0.0"}, nil)
+}
+
+// OSVBundle makes a publishable synthetic bundle by exercising the OSV ZIP builder.
+func OSVBundle(id, pkg string, builtAt time.Time, versions []string, events []fst.OSVEvent) []byte {
+	versionsJSON, _ := json.Marshal(versions)
+	eventsJSON, _ := json.Marshal(events)
+	var dump bytes.Buffer
+	z := zip.NewWriter(&dump)
+	w, err := z.Create("advisory.json")
+	if err != nil {
+		panic(err)
+	}
+	_, err = fmt.Fprintf(w, `{"id":%q,"modified":%q,"affected":[{"package":{"ecosystem":"npm","name":%q},"versions":%s,"ranges":[{"type":"SEMVER","events":%s}]}]}`, id, builtAt.Format(time.RFC3339Nano), pkg, versionsJSON, eventsJSON)
+	if err != nil {
+		panic(err)
+	}
+	if err := z.Close(); err != nil {
+		panic(err)
+	}
+	result, err := fst.BuildShardFromZip("npm", dump.Bytes())
+	if err != nil {
+		panic(err)
+	}
+	m := &fst.Manifest{Source: "osv", Shards: []string{"npm"}, BuiltAt: builtAt}
+	m.SetCursor("npm", builtAt)
+	var buf bytes.Buffer
+	if err := fst.PackBundleFromResults(&buf, m, []*fst.BuildShardResult{result}); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
 }
 
 // Bundle packs ranges into an npm-only bundle built (and with its cursor)

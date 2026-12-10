@@ -1,6 +1,6 @@
 # ADR-0010: S3 distribution — content-addressed bundles behind a conditional pointer
 
-**Status:** Proposed (code and tests in place; needs a bucket and two IAM roles)
+**Status:** Proposed (the blob layout, one tar per bundle, is replaced by [ADR-0016](0016-incremental-compressed-sync.md)) (code and tests in place; needs a bucket and two IAM roles)
 
 Supersedes the production half of [ADR-0008](0008-gha-artifact-distribution.md)
 (GH Releases).

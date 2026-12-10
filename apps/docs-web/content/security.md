@@ -3,13 +3,14 @@ title: Security guide
 description: How to adopt fastvuln so that it protects you, and where it stops.
 group: Guides
 order: 1
+icon: shield-check
 ---
 
 # Security guide
 
 fastvuln answers one question: does this exact package version match a known vulnerability or a reported malicious package in the database you synced? A gate built on it is as strong as three things: the exit codes you act on, how fresh the database is, and who you trust to publish it. This guide is the adoption checklist, in the order the risks bite.
 
-> **What a green check means.** With `--strict`, every package was looked up in a database confirmed current within `--max-age`, and none matched a known advisory. Without `--strict`, some unknowns still pass (section 2). It does not mean the package is safe: malware nobody has reported yet, and vulnerabilities without an advisory, are invisible to any advisory database.
+> **What a green check means.** With `--strict`, the check found no active advisory, unknown verdict or reported skip in the inputs it read. It used OSV data confirmed current within `--max-age`. This does not prove the install will use only those inputs. Without `--strict`, some unknowns still pass (section 2). It does not mean the package is safe: malware nobody has reported yet, and vulnerabilities without an advisory, are invisible to any advisory database.
 
 ## 1. Fail on every non-zero exit
 
@@ -35,7 +36,7 @@ With `--strict`, any unknown verdict and any skipped entry exits `2` (a finding 
 
 ## 3. Keep the database fresh, and keep `--max-age` tight
 
-`check` and `scan` read the database `fastvuln sync` last installed. Freshness is the age of `verified_at`, the last time the publisher confirmed the bundle is current, not when your machine downloaded it. (A database built locally with `sync --from-osv` stamps the time the build started.) The publisher renews `verified_at` on every run, every 10 minutes (later when GitHub's scheduler lags), and the default `--max-age` is 2 hours: room for a slow scheduler or a missed run, not for a publisher that stopped.
+`check` and `scan` read the database `fastvuln sync` last installed. Freshness is the age of `verified_at`, the last time the publisher confirmed the bundle is current, not when your machine downloaded it. (A database built locally with `sync --from osv` stamps the time the build started.) The publisher renews `verified_at` on every run, every 10 minutes (later when GitHub's scheduler lags), and the default `--max-age` is 2 hours: room for a slow scheduler or a missed run, not for a publisher that stopped.
 
 Nobody has to remember to sync. The [install hooks](install-hooks.md) sync in front of their check when the database is due, `check --sync` and `scan --sync` do the same in CI, and `fastvuln service install` keeps a machine current in the background. See [Keep the database fresh](freshness.md).
 
@@ -43,23 +44,42 @@ Nobody has to remember to sync. The [install hooks](install-hooks.md) sync in fr
 fastvuln scan --strict --sync .
 ```
 
-A failed sync keeps the previous database answering and records the failure in the database state (`failed_at` and `last_error`, reported by `fastvuln status` and by `check --json` and `scan --json`); for five minutes after a failure, `sync` returns the error without contacting the origin again. Do not raise `--max-age` to get past a stale database: find out why the sync or the publisher stopped. `fastvuln stats` shows failed syncs and the data age of past checks.
+A failed sync keeps the previous database answering and records the failure in the database state (`failed_at` and `last_error`, reported by `fastvuln status` and by `check --json` and `scan --json`); for five minutes after a failure, `sync` returns the error without contacting the origin again. Do not raise `--max-age` to get past a stale database: find out why the sync or the publisher stopped. `fastvuln stats` shows failed syncs, by error code, and the data age of past checks; the [metrics log](freshness.md#metrics) stays on the machine.
 
 ## 4. Sync every ecosystem you install
 
 A query for an ecosystem the database does not hold is never looked at. It exits `2` (reason `no_database`) with or without `--strict`, and every install hook refuses the install. Make sure the stream you sync carries every ecosystem your lockfiles use: `fastvuln sync` prints the shards it installed.
 
-> **Gap:** the public stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`, npm, PyPI and Go by default in the workflows). Check the shard list before you rely on another ecosystem, or run your own publisher.
+::: warning Gap
+The public stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`, npm, PyPI and Go by default in the workflows). Check the shard list before you rely on another ecosystem, or run your own publisher.
+:::
 
 ## 5. Put a hook in front of every install
 
-A malicious package does its damage when it is installed, before any CI gate sees it. Put an [install hook](install-hooks.md) in front of each package manager you use: the Bun scanner, `fastvuln hook install pnpm`, `fastvuln hook install poetry`, and the `fastvuln npm|pip|uv` wrappers. They share one policy, strict by default:
+Package code can run during resolution as well as installation. Put a
+[local integration](install-hooks.md) in front of supported commands and
+keep a lockfile gate before CI installs. The
+[protection contract](protection-contract.md) distinguishes those checks.
+Local install decisions use these rules when a check runs:
 
-- malware is always refused;
+- malware is refused unless an [exact, active exception](install-hooks.md#exceptions) applies;
 - vulnerabilities at or above `FASTVULN_FATAL_SEVERITY` (default `high`) are refused, lower ones printed;
 - a missing database, one without the ecosystem, a stale one, a missing `fastvuln` or one that fails or hangs refuse the install: the hooks fail closed. `FASTVULN_ALLOW_STALE=1` is the break-glass for a publisher outage.
 
-They sync first when the database is due, so a laptop that was off for a week catches up on its first install. They are not `--strict`: a version whose range cannot be evaluated passes. Git, tarball, URL and directory dependencies have no registry version and are skipped. Keep the CI gate alongside them: the hooks protect installs, the gate protects merges.
+They sync first when the database is due. Without a proxy, wrappers and
+Bun warn on unknown verdicts unless strict is enabled. Other local inputs
+may be skipped, even under strict mode. pnpm and Poetry do not enforce
+that switch. The strict CI scan is a separate check on its selected inputs.
+
+The npm, pip and uv wrappers check what a command says it will install. With `FASTVULN_PROXY=1` they, and the `npx` and `uvx` wrappers, also run the tool behind the [install proxy](install-hooks.md#the-install-proxy). The proxy checks recognized URL paths it receives for listed registries, and refuses blocked requests before forwarding them. Treat it as one more layer for the cases the pre-install check cannot reach. A clean install behind it does not mean every download was judged.
+
+::: warning Gap
+The install proxy judges only what is downloaded, through it, from a registry on its list. It does not see: a version already in the tool's cache (a warm cache); a private registry or mirror that is not in `FASTVULN_PROXY_HOSTS`; a host named in `NO_PROXY` by a script, or a program that ignores or unsets the proxy variables; a tool started without the wrapper or the shim; `fetch` in a Node script on a Node too old for `NODE_USE_ENV_PROXY`. See [what the proxy does not see](install-hooks.md#what-the-proxy-does-not-see).
+:::
+
+::: warning Gap
+Behind the install proxy the command, and every program it starts, trusts one more certificate authority: the one made for that command. Its keys exist only in the memory of the wrapper, and the root key is dropped before the command starts. The key that remains signs certificates for the registries on the list and for nothing else, and its certificate says so in X.509 name constraints, which npm, Node, pip and uv were each checked to enforce. The constraints are what would hold if that key were ever misused; a program that does not enforce them has only the wrapper's word.
+:::
 
 ## 6. Pin the binary the hooks run
 
@@ -67,20 +87,26 @@ The Bun scanner, the pnpm and Poetry hooks and `fastvuln-client` spawn `fastvuln
 
 Files are hashed when a bundle is installed; a check opens them without rehashing, which is what keeps it fast. When the database directory comes back from a CI cache, run `fastvuln sync --verify`: it rehashes every file against the manifest and exits non-zero on a mismatch. The manifest and the freshness state live in the same directory, so this catches corruption, not a writer who replaced both. Restore only caches your own trusted jobs wrote; anything else, sync from the origin with `--min-interval 0`.
 
-> **Gap:** release archives come with `checksums.txt` but no signature and no SLSA provenance yet. Verify the checksum against the release page you trust, or build from source.
+::: warning Gap
+Release archives come with `checksums.txt` but no signature and no SLSA provenance yet. Verify the checksum against the release page you trust, or build from source.
+:::
 
 ## 7. Decide who may publish the database you trust
 
-`fastvuln sync` reads `ghcr.io/nsxbet/fastvuln-bundle:current` unless you point it elsewhere with `--oci` or `FASTVULN_OCI_REPO` (credentials in `FASTVULN_OCI_USERNAME` and `FASTVULN_OCI_PASSWORD`). Every download is checked against the pointer's SHA-256 and size, and every file against the manifest; a bundle that fails is never installed, and the previous one keeps answering. A database from a different origin is replaced, not merged.
+`fastvuln sync` reads `ghcr.io/nsxbet/fastvuln-bundle:current` unless you point it elsewhere with `--oci` or `FASTVULN_OCI_REPO` (credentials in `FASTVULN_OCI_USERNAME` and `FASTVULN_OCI_PASSWORD`). Every downloaded file is checked against the SHA-256 and size the pointer names, before and after decompression, and against the manifest. A file kept from the previous database is hashed again first. A bundle with a file that fails is never installed, and the previous one keeps answering. A database from a different origin is replaced, not merged.
 
-> **Gap:** consumers do not verify a signature on the bundle. Integrity comes from the digest in the pointer, so trust reduces to the registry and its write access. If that is not enough, [run your own publisher](publish.md) into a registry only your team can write.
+::: warning Gap
+Consumers do not verify a signature on the bundle. Integrity comes from the digest in the pointer, so trust reduces to the registry and its write access. If that is not enough, [run your own publisher](publish.md) into a registry only your team can write.
+:::
 
 ## 8. Embed without treating unknown as clean
 
 In Go, the report carries the same decision as the CLI:
 
 ```go
-report, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{Strict: true}) // MaxAge: 2h by default
+// MaxAge is 2 hours unless the options set it.
+opts := fastvuln.CheckOptions{Strict: true}
+report, err := db.Check(ctx, found.Queries(), opts)
 if err != nil {
     return err // the check did not run: fail
 }
@@ -107,9 +133,9 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 - **Only lockfiles.** `scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock` and pinned `requirements.txt`. It skips `node_modules`, `vendor`, virtualenvs, VCS metadata and lockfiles that are symlinks. No container images, no source, no Git dependencies, and OSV ranges given as Git commits are not evaluated.
 - **Ten ecosystems.** Versions are compared for npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagist, Pub and Hex. Anything else, Linux distributions included, is `unknown` (exit `0` without `--strict`), even when the database holds a shard for it.
 - **Not the Go standard library.** `scan` reads `go.mod` dependencies; the `go` directive is the language version, not the toolchain you build with. Pair it with `govulncheck` for the standard library and for reachability in Go.
-- **No suppression.** There is no ignore file and no VEX; a finding you accept has to be fixed or handled outside fastvuln.
+- **The npm, uv and pip wrappers check a list of commands.** The [runner wrappers](install-hooks.md#package-runners) check supported `npx`, `npm exec`, registry initializer and `uvx` invocations before execution. `npm audit fix` has no pre-check, but its wrapped downloads can use the opt-in proxy. `python -m pip` bypasses the wrapper. Checked Python installs [restrict source builds](install-hooks.md#python-source-builds) by default. See [what a wrapper checks](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through).
+- **The install proxy sees only what goes through it.** When it is on, it judges package files downloaded from the registries on its list, by the name in the URL. Not a cached version, not a registry off the list (the same one by IP address included), not a path that is not a package file name, not the bytes of the file, not a program that goes around the proxy. See [what the proxy does not see](install-hooks.md#what-the-proxy-does-not-see).
+- **Scoped exceptions, not VEX.** An advisory exception needs a reason and expiry. It only suppresses matches in its scope and cannot override a missing database or an unknown verdict under strict mode. See [advisory exceptions](install-hooks.md#exceptions).
 - **No reachability.** A vulnerable version is reported whether or not your code calls the affected function.
-- **Severity comes from CVSS v3 or the advisory's own label.** A CVSS v4-only advisory without a label has severity `unknown`, which ranks below every `FASTVULN_FATAL_SEVERITY` threshold: the install hooks warn instead of refusing. The CI gate is not affected; any finding exits `1`.
+- **Severity comes from CVSS v3 or the advisory's own label.** A CVSS v4-only advisory without a label has severity `unknown`, which ranks below every `FASTVULN_FATAL_SEVERITY` threshold: the install hooks warn instead of refusing. The CI gate does not use severity. Any unsuppressed finding exits `1`.
 - **Withdrawn advisories are skipped**, as OSV intends: they stay in the dumps with their ranges intact.
-
-> **Gap:** until the first tagged release, the Go API is v0 and the npm packages are not published.

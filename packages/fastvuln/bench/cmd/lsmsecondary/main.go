@@ -401,7 +401,7 @@ func renderMarkdown(results []result) []byte {
 	b.WriteString("# LSM secondary structure bench (auto-generated)\n\n")
 	b.WriteString("> Workload: `pkg\\x00version` composite keys, same shape the FST engine handles.\n")
 	b.WriteString("> Each (mode, size) measured in an isolated subprocess (build scratch fully GC'd).\n")
-	b.WriteString("> Reproduce: `make lsm-bench`.\n\n")
+	b.WriteString("> Reproduce: `mise run lsm-bench`.\n\n")
 
 	// Decision: the secondary is consulted on every lookup BEFORE the FST,
 	// so lookup latency dominates. At the operating threshold (N=10k, the

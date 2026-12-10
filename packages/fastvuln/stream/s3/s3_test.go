@@ -63,6 +63,16 @@ func (f *fakeS3) PutObject(_ context.Context, in *awss3.PutObjectInput, _ ...fun
 	return &awss3.PutObjectOutput{ETag: aws.String(etagOf(body))}, nil
 }
 
+func (f *fakeS3) HeadObject(_ context.Context, in *awss3.HeadObjectInput, _ ...func(*awss3.Options)) (*awss3.HeadObjectOutput, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	b, ok := f.objects[aws.ToString(in.Key)]
+	if !ok {
+		return nil, apiErr("NotFound")
+	}
+	return &awss3.HeadObjectOutput{ETag: aws.String(etagOf(b))}, nil
+}
+
 func TestConformance(t *testing.T) {
 	streamtest.Run(t, func(*testing.T) stream.Backend {
 		return &Backend{API: newFakeS3(), Bucket: "b", Prefix: "fastvuln/v3"}
@@ -78,11 +88,21 @@ func TestLayout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.Key != "fastvuln/v3/bundles/"+p.Sha256+".tar" {
-		t.Fatalf("bundle key = %s", p.Key)
+	// One object per stored file, named by the sha256 of its bytes; the
+	// empty delta layer is not stored.
+	stored := 0
+	for _, file := range p.Files {
+		if file.Blob == nil {
+			continue
+		}
+		stored++
+		b, ok := f.objects["fastvuln/v3/blobs/"+file.Blob.Sha256]
+		if !ok || int64(len(b)) != file.Blob.Size {
+			t.Fatalf("%s: blob not written at its key (%d bytes, found %v)", file.Path, len(b), ok)
+		}
 	}
-	if _, ok := f.objects[p.Key]; !ok {
-		t.Fatal("bundle not written at its key")
+	if stored != len(p.Files)-1 || len(f.objects) != stored+1 {
+		t.Fatalf("%d files, %d blobs, %d objects", len(p.Files), stored, len(f.objects))
 	}
 	if _, ok := f.objects["fastvuln/v3/current.json"]; !ok {
 		t.Fatal("current.json not written")

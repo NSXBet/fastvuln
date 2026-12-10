@@ -2,13 +2,16 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -21,6 +24,8 @@ import (
 const (
 	unitName    = "fastvuln-sync"
 	launchLabel = "dev.fastvuln.sync"
+	systemdOSV  = "Environment=FASTVULN_SOURCES=osv"
+	launchdOSV  = "<key>FASTVULN_SOURCES</key><string>osv</string>"
 )
 
 type serviceFiles struct {
@@ -34,6 +39,7 @@ type serviceParams struct {
 	Interval, Jitter   string
 	IntervalSeconds    int
 	Home               string
+	OSVOnly            bool
 }
 
 func service(args []string, stdout, stderr io.Writer) int {
@@ -47,6 +53,7 @@ func service(args []string, stdout, stderr io.Writer) int {
 	interval := fs.Duration("interval", 10*time.Minute, "how often the background sync runs (at least 1m)")
 	cacheDir := fs.String("cache-dir", os.Getenv("FASTVULN_CACHE_DIR"), "database root the sync writes (default $FASTVULN_CACHE_DIR, else the user cache dir)")
 	ociRef := fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "stream to sync from (default $FASTVULN_OCI_REPO, else the public stream)")
+	jsonOut := fs.Bool("json", false, "print what was done as JSON on stdout")
 	if code, ok := parseFlags(fs, args[1:]); !ok {
 		return code
 	}
@@ -54,17 +61,47 @@ func service(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "service: --interval must be at least 1m")
 		return 2
 	}
-	bin, err := os.Executable()
-	if err == nil {
-		bin, err = filepath.EvalSymlinks(bin)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "service: %v\n", err)
+		return 1
 	}
-	home, herr := os.UserHomeDir()
-	if err != nil || herr != nil {
-		fmt.Fprintf(stderr, "service: %v %v\n", err, herr)
+	var osvOnly bool
+	if action != "uninstall" {
+		if names, set := os.LookupEnv("FASTVULN_SOURCES"); set {
+			withAikido, err := enabledAikido(names)
+			if err != nil {
+				fmt.Fprintf(stderr, "service: %v\n", err)
+				return 2
+			}
+			osvOnly = !withAikido
+		} else if path := serviceUnitPath(runtime.GOOS, home); path != "" {
+			data, err := os.ReadFile(path)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(stderr, "service: could not read installed source settings: %v\n", err)
+				return 1
+			}
+			for line := range strings.SplitSeq(string(data), "\n") {
+				if line = strings.TrimSpace(line); line == systemdOSV || line == launchdOSV {
+					osvOnly = true
+					break
+				}
+			}
+		}
+	}
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "service: %v\n", err)
+		return 1
+	}
+	// The timer runs this binary long after this command: pin a path that lasts.
+	bin, err := hookBin(action, filepath.Join(cfg, "fastvuln"), stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "service: %v\n", err)
 		return 1
 	}
 	p := serviceParams{
-		Bin: bin, CacheDir: *cacheDir, OCI: *ociRef, Home: home,
+		Bin: bin, CacheDir: *cacheDir, OCI: *ociRef, Home: home, OSVOnly: osvOnly,
 		Interval: systemdSpan(*interval), Jitter: systemdSpan(*interval / 5), IntervalSeconds: int(interval.Seconds()),
 	}
 	sf, err := serviceFor(runtime.GOOS, p)
@@ -72,8 +109,14 @@ func service(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "service: %v\n", err)
 		return 1
 	}
+	result := serviceResult{Action: action, Bin: bin, IntervalSeconds: p.IntervalSeconds, Files: slices.Sorted(maps.Keys(sf.files))}
 	switch action {
 	case "print":
+		if *jsonOut {
+			result.Contents = sf.files
+			writeJSON(stdout, result)
+			return 0
+		}
 		for path, content := range sf.files {
 			fmt.Fprintf(stdout, "# %s\n%s\n", path, content)
 		}
@@ -94,6 +137,9 @@ func service(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		fmt.Fprintf(stderr, "background sync every %s; check it with `fastvuln status` and `fastvuln stats`\n", *interval)
+		if *jsonOut {
+			writeJSON(stdout, result)
+		}
 		return 0
 	default: // uninstall
 		runAll(sf.stop, stderr) // best effort: it may not be loaded
@@ -104,8 +150,21 @@ func service(args []string, stdout, stderr io.Writer) int {
 			}
 			fmt.Fprintf(stderr, "removed %s\n", path)
 		}
+		if *jsonOut {
+			writeJSON(stdout, result)
+		}
 		return 0
 	}
+}
+
+// serviceResult is what `service --json` prints: the unit files, the binary
+// they run and how often, and for `print` what the files hold.
+type serviceResult struct {
+	Action          string            `json:"action"`
+	Bin             string            `json:"bin"`
+	IntervalSeconds int               `json:"interval_seconds"`
+	Files           []string          `json:"files"`
+	Contents        map[string]string `json:"contents,omitempty"`
 }
 
 func runAll(cmds [][]string, stderr io.Writer) bool {
@@ -128,6 +187,17 @@ func systemdSpan(d time.Duration) string {
 	return strconv.Itoa(int(d/time.Second)) + "s"
 }
 
+func serviceUnitPath(goos, home string) string {
+	switch goos {
+	case "linux":
+		return filepath.Join(home, ".config", "systemd", "user", unitName+".service")
+	case "darwin":
+		return filepath.Join(home, "Library", "LaunchAgents", launchLabel+".plist")
+	default:
+		return ""
+	}
+}
+
 func serviceFor(goos string, p serviceParams) (*serviceFiles, error) {
 	render := func(t string) string {
 		var b bytes.Buffer
@@ -136,17 +206,17 @@ func serviceFor(goos string, p serviceParams) (*serviceFiles, error) {
 	}
 	switch goos {
 	case "linux":
-		dir := filepath.Join(p.Home, ".config", "systemd", "user")
+		unit := serviceUnitPath(goos, p.Home)
 		return &serviceFiles{
 			files: map[string]string{
-				filepath.Join(dir, unitName+".service"): render(systemdService),
-				filepath.Join(dir, unitName+".timer"):   render(systemdTimer),
+				unit: render(systemdService),
+				filepath.Join(filepath.Dir(unit), unitName+".timer"): render(systemdTimer),
 			},
 			start: [][]string{{"systemctl", "--user", "daemon-reload"}, {"systemctl", "--user", "enable", "--now", unitName + ".timer"}},
 			stop:  [][]string{{"systemctl", "--user", "disable", "--now", unitName + ".timer"}},
 		}, nil
 	case "darwin":
-		plist := filepath.Join(p.Home, "Library", "LaunchAgents", launchLabel+".plist")
+		plist := serviceUnitPath(goos, p.Home)
 		domain := "gui/" + strconv.Itoa(os.Getuid())
 		return &serviceFiles{
 			files: map[string]string{plist: render(launchdPlist)},
@@ -166,6 +236,7 @@ After=network-online.target
 Type=oneshot
 {{if .CacheDir}}Environment=FASTVULN_CACHE_DIR={{.CacheDir}}
 {{end}}{{if .OCI}}Environment=FASTVULN_OCI_REPO={{.OCI}}
+{{end}}{{if .OSVOnly}}` + systemdOSV + `
 {{end}}ExecStart={{.Bin}} sync --min-interval 0 --trigger timer
 Nice=10
 `
@@ -192,10 +263,11 @@ const launchdPlist = `<?xml version="1.0" encoding="UTF-8"?>
   <array>
     <string>{{.Bin}}</string><string>sync</string><string>--min-interval</string><string>0</string><string>--trigger</string><string>timer</string>
   </array>
-{{if or .CacheDir .OCI}}  <key>EnvironmentVariables</key>
+{{if or .CacheDir .OCI .OSVOnly}}  <key>EnvironmentVariables</key>
   <dict>
 {{if .CacheDir}}    <key>FASTVULN_CACHE_DIR</key><string>{{.CacheDir}}</string>
 {{end}}{{if .OCI}}    <key>FASTVULN_OCI_REPO</key><string>{{.OCI}}</string>
+{{end}}{{if .OSVOnly}}    ` + launchdOSV + `
 {{end}}  </dict>
 {{end}}  <key>StartInterval</key><integer>{{.IntervalSeconds}}</integer>
   <key>RunAtLoad</key><true/>

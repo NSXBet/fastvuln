@@ -14,7 +14,7 @@
     { "id": "sync", "type": "backend", "label": "fastvuln sync", "sublabel": "verifies, never goes back", "pos": [740, 170], "size": [140, 60] },
     { "id": "db", "type": "database", "label": "Local database", "sublabel": "mmap FST shards", "pos": [980, 170], "size": [140, 60] },
     { "id": "scan", "type": "frontend", "label": "scan --strict", "sublabel": "CI gate", "pos": [740, 320], "size": [130, 60] },
-    { "id": "hooks", "type": "frontend", "label": "Install hooks", "sublabel": "Bun, pnpm, Poetry, wrappers", "pos": [915, 320], "size": [140, 60] },
+    { "id": "hooks", "type": "frontend", "label": "Install hooks", "sublabel": "Bun, pnpm, npm, uv, Poetry", "pos": [915, 320], "size": [140, 60] },
     { "id": "sdk", "type": "frontend", "label": "Go SDK", "sublabel": "library", "pos": [1100, 320], "size": [120, 60] }
   ],
   "boundaries": [

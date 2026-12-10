@@ -1,5 +1,5 @@
 // Package osvbuild builds a bundle straight from the public OSV dumps: the
-// build-full step of the pipeline, and what `fastvuln sync --from-osv` and
+// build-full step of the pipeline, and what `fastvuln sync --from osv` and
 // fastvuln.DB.SyncFromOSV run on a developer machine.
 package osvbuild
 
@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fst"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/osvfetch"
 )
@@ -32,6 +34,7 @@ func Build(ctx context.Context, baseURL string, ecosystems []string, logger *slo
 		logger = slog.Default()
 	}
 	fetcher := &osvfetch.HTTPFetcher{BaseURL: baseURL}
+	rec := events.FromContext(ctx)
 	shards := make([]string, 0, len(ecosystems))
 	results := make([]*fst.BuildShardResult, 0, len(ecosystems))
 	for _, eco := range ecosystems {
@@ -42,12 +45,19 @@ func Build(ctx context.Context, baseURL string, ecosystems []string, logger *slo
 			return nil, nil, &ShardError{eco, errors.New("no version comparator for this ecosystem")}
 		}
 		logger.Info("fetching zip", "shard", eco)
+		sp := rec.Start(events.SpanBuildDownload)
 		zipBytes, err := fetcher.FetchAllZip(ctx, eco)
+		files := 1
+		if err != nil {
+			files = 0
+		}
+		rec.Set(sp, events.Ecosystem(eco), events.Int(events.AttrBytes, len(zipBytes)), events.Int(events.AttrFiles, files))
+		rec.End(sp)
 		if err != nil {
 			return nil, nil, &ShardError{eco, fmt.Errorf("fetch: %w", err)}
 		}
 		logger.Info("building shard", "shard", eco, "zip_bytes", len(zipBytes))
-		result, err := fst.BuildShardFromZip(eco, zipBytes)
+		result, err := fst.BuildShardFromZipRecorded(rec, eco, zipBytes)
 		if err != nil {
 			return nil, nil, &ShardError{eco, fmt.Errorf("build: %w", err)}
 		}
@@ -55,7 +65,7 @@ func Build(ctx context.Context, baseURL string, ecosystems []string, logger *slo
 		results = append(results, result)
 		logger.Info("shard built", "shard", eco)
 	}
-	manifest := &fst.Manifest{BuiltAt: time.Now().UTC(), Source: "osv", Shards: shards}
+	manifest := &fst.Manifest{BuiltAt: time.Now().UTC(), Source: datasource.OSVName, Shards: shards}
 	// Resume the modified feed from the newest record actually in each dump,
 	// not from "now": anything OSV changed between exporting all.zip and this
 	// run finishing is newer than that, so the next delta picks it up instead
@@ -73,7 +83,12 @@ func Bundle(ctx context.Context, baseURL string, ecosystems []string, logger *sl
 		return nil, err
 	}
 	var buf bytes.Buffer
-	if err := fst.PackBundleFromResults(&buf, manifest, results); err != nil {
+	rec := events.FromContext(ctx)
+	sp := rec.Start(events.SpanBuildPack)
+	err = fst.PackBundleFromResults(&buf, manifest, results)
+	rec.Set(sp, events.Int(events.AttrBytes, buf.Len()), events.Int(events.AttrEcosystems, len(results)))
+	rec.End(sp)
+	if err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil

@@ -1,6 +1,6 @@
 # ADR-0011: OCI registry (GHCR) as the public bundle stream
 
-**Status:** Proposed
+**Status:** Proposed (the single bundle layer is replaced by one layer per file, [ADR-0016](0016-incremental-compressed-sync.md))
 
 Complements [ADR-0010](0010-s3-distribution.md): same pointer, same publish
 rules, a second backend. Revisits the GH Releases half of
@@ -36,7 +36,7 @@ tag current → OCI image manifest
   shrink check in the CLI), `Verified`, `Download` and the engine's `Source`.
   `stream/s3` and `stream/oci` implement its `Backend`
   interface, and both pass the same conformance suite
-  (`stream/streamtest`) against fakes in `make test` and
+  (`stream/streamtest`) against fakes in `mise run test` and
   against LocalStack and a real `registry:3` in CI.
 - **Pointer version = manifest digest.** A consumer refresh is one `HEAD` of
   the tag (the registry's `Docker-Content-Digest`); equal digest means "not

@@ -14,7 +14,7 @@ import (
 )
 
 // Native install hooks: the package manager calls fastvuln before it
-// fetches anything. Bun has its security scanner (fastvuln-bun-scanner);
+// fetches anything. Bun has its security scanner (@nsxbet/fastvuln-bun-scanner);
 // pnpm gets a global pnpmfile and Poetry a plugin, both written here from
 // files embedded in the binary, with the binary's path filled in.
 
@@ -30,23 +30,61 @@ func hook(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("hook "+action, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	force := fs.Bool("force", false, "pnpm: replace a global pnpmfile pnpm already has")
+	jsonOut := fs.Bool("json", false, "print what was done as JSON on stdout")
 	if code, ok := parseFlags(fs, args[2:]); !ok {
 		return code
 	}
-	bin, err := os.Executable()
-	if err == nil {
-		bin, err = filepath.EvalSymlinks(bin)
-	}
-	cfg, cerr := os.UserConfigDir()
-	if err != nil || cerr != nil {
-		fmt.Fprintf(stderr, "hook: %v %v\n", err, cerr)
+	cfg, err := os.UserConfigDir()
+	if err != nil {
+		fmt.Fprintf(stderr, "hook: %v\n", err)
 		return 1
 	}
 	dir := filepath.Join(cfg, "fastvuln")
-	if target == "pnpm" {
-		return hookPnpm(action, bin, dir, *force, stdout, stderr)
+	bin, err := hookBin(action, dir, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "hook: %v\n", err)
+		return 1
 	}
-	return hookPoetry(action, bin, dir, stdout, stderr)
+	// With --json the hook that `print` writes becomes a field of the result.
+	out, path := stdout, filepath.Join(dir, "pnpmfile.cjs")
+	var content bytes.Buffer
+	if *jsonOut {
+		out = &content
+	}
+	var code int
+	if target == "pnpm" {
+		code = hookPnpm(action, bin, dir, *force, out, stderr)
+	} else {
+		path = filepath.Join(dir, "poetry-plugin")
+		code = hookPoetry(action, bin, dir, out, stderr)
+	}
+	if *jsonOut && code == 0 {
+		writeJSON(stdout, hookResult{Action: action, Target: target, Path: path, Bin: bin, Content: content.String()})
+	}
+	return code
+}
+
+// hookResult is what `hook --json` prints: where the hook lives, the binary
+// it runs, and for `print` the hook itself.
+type hookResult struct {
+	Action  string `json:"action"`
+	Target  string `json:"target"`
+	Path    string `json:"path"`
+	Bin     string `json:"bin"`
+	Content string `json:"content,omitempty"`
+}
+
+// hookBin is the binary a hook is written to run: pinned to a path that
+// lasts when installing, the executable itself when only printing.
+func hookBin(action, configDir string, stderr io.Writer) (string, error) {
+	if action == "install" {
+		return pinnedBin(configDir, stderr)
+	}
+	bin, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(bin)
 }
 
 func hookPnpm(action, bin, dir string, force bool, stdout, stderr io.Writer) int {
@@ -174,7 +212,7 @@ func run(stderr io.Writer, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
 	// The hooks being installed must not check their own installation (a
 	// stale or missing database would refuse it).
-	cmd.Env = append(os.Environ(), "FASTVULN_HOOK=0")
+	cmd.Env = append(packageManagerEnv(), "FASTVULN_HOOK=0")
 	cmd.Stdout, cmd.Stderr = stderr, stderr
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("%s %s: %w", name, strings.Join(args, " "), err)
@@ -189,7 +227,7 @@ func commandOutput(name string, args ...string) string {
 		return ""
 	}
 	cmd := exec.Command(name, args...)
-	cmd.Env = append(os.Environ(), "FASTVULN_HOOK=0")
+	cmd.Env = append(packageManagerEnv(), "FASTVULN_HOOK=0")
 	out, err := cmd.Output()
 	if err != nil {
 		return ""

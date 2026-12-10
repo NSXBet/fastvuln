@@ -139,14 +139,15 @@ func TestCheckSyncFirst(t *testing.T) {
 // Every check is recorded (counts and ids, no package names); stats sums
 // them per trigger and status shows the two clocks.
 func TestMetricsStatsStatus(t *testing.T) {
+	logs := logEnv(t)
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	var out, errOut bytes.Buffer
 	check([]string{"--cache-dir", root, "npm", "evil", "1.0.0"}, nil, &out, &errOut)
 	check([]string{"--cache-dir", root, "--trigger", "install:bun", "npm", "lodash", "4.17.21"}, nil, &out, &errOut)
 
-	log, err := os.ReadFile(root + "/" + fastvuln.DefaultName + "/events.jsonl")
-	if err != nil || strings.Contains(string(log), "lodash") || strings.Contains(string(log), "evil") {
-		t.Fatalf("log %v names a package:\n%s", err, log)
+	log := readLogs(t, logs)
+	if strings.Contains(log, "lodash") || strings.Contains(log, "evil") {
+		t.Fatalf("log names a package:\n%s", log)
 	}
 
 	out.Reset()
@@ -157,7 +158,7 @@ func TestMetricsStatsStatus(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &sum); err != nil {
 		t.Fatal(err)
 	}
-	if len(sum.Checks) != 2 || sum.Checks[0].Trigger != "cli" || sum.Checks[0].Exit[1] != 1 || sum.Checks[1].Trigger != "install:bun" || sum.Checks[1].Exit[0] != 1 || sum.Advisories["MAL-2026-1"] != 1 {
+	if len(sum.Checks) != 2 || sum.Checks[0].Trigger != "cli" || sum.Checks[0].Exit[1] != 1 || sum.Checks[1].Trigger != "install:bun" || sum.Checks[1].Exit[0] != 1 {
 		t.Fatalf("summary %+v", sum)
 	}
 
@@ -173,6 +174,7 @@ func TestMetricsStatsStatus(t *testing.T) {
 // check --serve answers one report per line: a hello for no queries, one per
 // request, an error line for a malformed one; one event for the session.
 func TestCheckServe(t *testing.T) {
+	logEnv(t)
 	root := cacheRoot(t, time.Now().Add(-time.Hour))
 	in := strings.NewReader(`[{"ecosystem":"npm","name":"evil","version":"1.0.0"}]` + "\n" + "nope\n" + "\n" + `[{"ecosystem":"npm","name":"lodash","version":"4.17.21"}]`)
 	var out, errOut bytes.Buffer

@@ -1,0 +1,138 @@
+/* The VitePress default theme, dressed in the site's tokens (tokens.css). */
+:root {
+  --vp-font-family-base: var(--font-body);
+  --vp-font-family-mono: var(--font-mono);
+
+  --vp-c-brand-1: var(--color-accent);
+  --vp-c-brand-2: var(--color-accent-2);
+  --vp-c-brand-3: var(--color-accent);
+  --vp-c-brand-soft: var(--color-accent-soft);
+
+  --vp-c-bg: var(--color-paper);
+  --vp-c-bg-alt: var(--color-paper-2);
+  --vp-c-bg-soft: var(--color-paper-2);
+  --vp-c-bg-elv: var(--color-paper);
+  --vp-c-text-1: var(--color-ink);
+  --vp-c-text-2: var(--color-ink-2);
+  --vp-c-text-3: var(--color-muted);
+  --vp-c-divider: var(--color-rule);
+  --vp-c-gutter: var(--color-rule);
+  --vp-c-border: var(--color-rule-2);
+
+  --vp-button-brand-bg: var(--color-accent);
+  --vp-button-brand-hover-bg: var(--color-accent-2);
+  --vp-button-brand-text: var(--color-accent-ink);
+  --vp-button-brand-hover-text: var(--color-accent-ink);
+
+  /* inline code is ink; only a link is the accent colour */
+  --vp-code-color: var(--color-ink);
+  --vp-code-link-color: var(--color-accent);
+
+  --vp-code-block-bg: var(--color-graphite);
+  --vp-code-block-color: var(--color-on-graphite);
+  --vp-code-block-divider-color: var(--color-graphite-rule);
+  --vp-code-lang-color: var(--color-on-graphite-muted);
+  --vp-code-copy-code-bg: var(--color-graphite-2);
+  --vp-code-copy-code-hover-bg: var(--color-graphite-2);
+  --vp-code-copy-code-border-color: var(--color-graphite-rule);
+  --vp-code-copy-code-hover-border-color: var(--color-on-graphite-muted);
+  --vp-code-copy-code-active-text: var(--color-on-graphite);
+
+  --vp-nav-bg-color: var(--color-paper);
+  --vp-sidebar-bg-color: var(--color-paper);
+  --vp-local-search-bg: var(--color-paper);
+
+  --vp-custom-block-warning-border: var(--color-warn-ink);
+  --vp-custom-block-warning-text: var(--color-ink-2);
+  --vp-custom-block-warning-bg: var(--color-paper-2);
+}
+
+/* Code blocks are graphite in both themes, so they always take the dark
+   syntax colours. */
+.vp-doc div[class*="language-"] .shiki,
+.vp-doc div[class*="language-"] .shiki span {
+  color: var(--shiki-dark, inherit);
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3,
+.VPNavBarTitle .title {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+}
+.vp-doc h1 { font-weight: 600; }
+
+/* In a table, a short code word sets its column's width instead of breaking mid-word. */
+.vp-doc td code { white-space: nowrap; }
+.vp-doc td { vertical-align: top; }
+
+.vp-doc .custom-block.warning .custom-block-title { color: var(--color-warn-ink); }
+
+/* The logo is two strokes; in the dark its brackets take the ink colour. */
+.dark .VPNavBarTitle .logo { filter: invert(1) hue-rotate(180deg) brightness(1.4); }
+
+/* ---------- diagrams (Archify pages in a frame) ---------- */
+.fv-diagram { margin: 24px 0; }
+.fv-diagram iframe {
+  display: block; width: 100%; border: 1px solid var(--color-rule);
+  border-radius: var(--radius-md); background: var(--color-paper-2);
+}
+.fv-diagram__hold { height: 26rem; border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-paper-2); }
+.fv-diagram figcaption {
+  display: flex; justify-content: space-between; gap: var(--space-md);
+  margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-muted);
+}
+.fv-diagram figcaption a { display: inline-flex; align-items: center; gap: var(--space-2xs); white-space: nowrap; }
+/* the whole Archify page over this one (a modal dialog; Escape closes it) */
+.fv-diagram__full {
+  width: 100vw; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0;
+  background: var(--color-paper); color: var(--color-ink);
+}
+.fv-diagram__full[open] { display: flex; flex-direction: column; }
+.fv-diagram__full header {
+  display: flex; justify-content: space-between; align-items: center; gap: var(--space-md);
+  padding: var(--space-xs) var(--space-md); border-bottom: 1px solid var(--color-rule);
+  font-size: var(--text-sm); color: var(--color-ink-2);
+}
+.fv-diagram__full button {
+  display: inline-flex; align-items: center; gap: var(--space-xs); cursor: pointer;
+  padding: var(--space-2xs) var(--space-sm); border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm);
+  font-size: var(--text-sm); color: var(--color-ink-2);
+}
+.fv-diagram__full button:hover { color: var(--color-ink); border-color: var(--color-muted); }
+.fv-diagram__full button:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.fv-diagram__full kbd {
+  font: 500 var(--text-xs)/1 var(--font-mono); padding: 0.2rem 0.35rem;
+  border: 1px solid var(--color-rule-2); border-radius: 4px; color: var(--color-muted);
+}
+.fv-diagram__full iframe { flex: 1; width: 100%; min-height: 0; border: 0; border-radius: 0; }
+html:has(.fv-diagram__full[open]) { overflow: hidden; }
+.fv-icon { display: inline-flex; }
+.fv-icon svg { width: 1em; height: 1em; stroke-width: 1.75; }
+
+/* a sidebar entry: its Lucide icon, then the title */
+.fv-icon--nav { margin-right: 0.5rem; vertical-align: -0.15em; color: var(--color-muted); }
+.VPSidebarItem.is-active .fv-icon--nav, .VPSidebarItem .link:hover .fv-icon--nav { color: inherit; }
+.pager-link .fv-icon--nav { display: none; }
+
+/* Code is read character by character: no ligatures (>= must not look like ≥). */
+code, kbd, pre { font-variant-ligatures: none; }
+
+/* On a phone a table scrolls sideways; its columns keep a readable width. */
+@media (max-width: 640px) {
+  .vp-doc th, .vp-doc td { min-width: 9rem; }
+  .vp-doc td code { white-space: normal; overflow-wrap: anywhere; }
+  .vp-doc th:last-child:not(:first-child), .vp-doc td:last-child:not(:first-child) { min-width: 16rem; }
+  /* a diagram keeps a readable width and scrolls sideways */
+  .fv-diagram { overflow-x: auto; }
+  .fv-diagram iframe, .fv-diagram__hold { min-width: 40rem; }
+}
+
+/* The home page: the dark band is the last thing before the footer, and the
+   nav lines up with the page. */
+.VPHome { margin-bottom: 0 !important; }
+@media (min-width: 960px) {
+  .VPNavBar.home .container { max-width: calc(var(--page) - 2 * clamp(1rem, 4vw, 2rem)); padding-inline: 0; }
+  .VPNavBar.home .wrapper { padding-inline: clamp(1rem, 4vw, 2rem); }
+}

@@ -2,8 +2,6 @@ package localdb
 
 import (
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -33,8 +31,11 @@ func testBundle(t *testing.T, pkg string, builtAt time.Time) ([]byte, string) {
 	if err := fst.PackBundleFromResults(&buf, m, []*fst.BuildShardResult{{Shard: "npm", Data: data}}); err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(buf.Bytes())
-	return buf.Bytes(), hex.EncodeToString(sum[:])
+	_, files, err := fst.SplitBundle(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes(), files[0].Sha256
 }
 
 func newDB(t *testing.T) (*DB, *time.Time) {
@@ -98,6 +99,61 @@ func TestInstallAndOpen(t *testing.T) {
 	}
 	if v, ms := e.Lookup("npm", "evil", "1.0.0"); v != fst.VerdictVulnerable || len(ms) != 1 || ms[0].Kind != fst.KindMalware {
 		t.Fatalf("lookup %v %+v", v, ms)
+	}
+}
+
+func TestVerifyBindsManifestToState(t *testing.T) {
+	db, _ := newDB(t)
+	b, sha := testBundle(t, "fixture", t0)
+	if err := db.Install(b, State{VerifiedAt: t0}, sha); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := db.current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, fst.ManifestPath)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(body, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := fst.VerifyDir(dir); err != nil {
+		t.Fatalf("the manifest still matches every shard: %v", err)
+	}
+	if err := db.Verify(); err == nil || !strings.Contains(err.Error(), "manifest sha256") {
+		t.Fatalf("verify: got %v, want manifest sha256 mismatch", err)
+	}
+}
+
+func TestVerifyRejectsFutureStateTimestamps(t *testing.T) {
+	for name, set := range map[string]func(*State, time.Time){
+		"built_at":    func(s *State, v time.Time) { s.BuiltAt = v },
+		"verified_at": func(s *State, v time.Time) { s.VerifiedAt = v },
+		"checked_at":  func(s *State, v time.Time) { s.CheckedAt = v },
+		"failed_at":   func(s *State, v time.Time) { s.FailedAt = v },
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, _ := newDB(t)
+			b, sha := testBundle(t, "fixture", t0)
+			if err := db.Install(b, State{VerifiedAt: t0}, sha); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Update(func(s *State) { set(s, t0.Add(time.Second)) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Verify(); err != nil {
+				t.Fatalf("small skew: %v", err)
+			}
+			if _, err := db.Update(func(s *State) { set(s, t0.Add(time.Hour)) }); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Verify(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("verify: got %v, want future %s error", err, name)
+			}
+		})
 	}
 }
 
@@ -267,7 +323,7 @@ func TestFreshness(t *testing.T) {
 		{t0.Add(-30 * time.Minute), Fresh, 30 * time.Minute},
 		{t0.Add(-time.Hour), Fresh, time.Hour},
 		{t0.Add(-61 * time.Minute), Stale, 61 * time.Minute},
-		{t0.Add(time.Minute), Fresh, 0}, // clock skew: never negative
+		{t0.Add(time.Minute), Stale, 0}, // a future confirmation cannot vouch for freshness
 		{time.Time{}, Stale, 0},
 	} {
 		st := &State{VerifiedAt: tc.verified}
@@ -334,7 +390,7 @@ func TestConcurrentInstalls(t *testing.T) {
 	}
 }
 
-// The sha256 becomes part of a directory name: anything but hex is refused.
+// Install rejects a malformed caller-supplied digest.
 func TestInstallRefusesNonHexSha(t *testing.T) {
 	db, _ := newDB(t)
 	b, _ := testBundle(t, "evil", t0)

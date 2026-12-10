@@ -20,6 +20,13 @@ with a new one rather than rewriting it.
 | [0013](0013-local-database.md) | The local database behind `fastvuln sync` | Proposed |
 | [0014](0014-sdk-layout.md) | fastvuln is an SDK first; the CLI is a thin shell over it | Proposed |
 | [0015](0015-monorepo-layout.md) | A Turborepo monorepo: Go in packages/ and apps/, joined by go.work | Proposed |
+| [0016](0016-incremental-compressed-sync.md) | A stream stores each file of the bundle compressed, and a sync downloads only what changed | Proposed |
+| [0017](0017-install-proxy.md) | An opt-in local proxy checks what an install downloads | Proposed |
+| [0018](0018-local-metrics-phases.md) | The local metrics log records each command's phases, at no measurable cost | Proposed |
+| [0019](0019-data-sources.md) | One local database per advisory source | Proposed |
+| [0020](0020-exceptions.md) | Scoped advisory exceptions with expiry | Proposed |
+| [0021](0021-wrapper-source-builds.md) | Restrict source builds in checked Python installs | Proposed |
+| [0022](0022-protection-contract.md) | State the install protection boundary per command | Proposed |
 
 ## Template
 

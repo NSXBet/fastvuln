@@ -3,29 +3,31 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 )
 
 // serve is check --serve: one process for a whole install. It syncs when
 // due (--sync), opens the database once, then answers one line per line:
 // each input line is a JSON array of queries, each output line the report
-// for it (schema v1, compact). The first output line is the report for no
+// for it (compact JSON). The first output line is the report for no
 // queries, so the caller sees the database (and the sync) before asking.
 // A malformed line gets {"error": "..."} and the session goes on. At end of
 // input it records one check event for the whole session and exits 0: the
 // caller decides from the reports.
-func serve(db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, trigger string, stdin io.Reader, stdout, stderr io.Writer) int {
+func serve(l *cmdLog, db *localSources, opts fastvuln.CheckOptions, rf refreshFlags, stdin io.Reader, stdout, stderr io.Writer) int {
 	start := time.Now()
-	synced := rf.run(db, opts.MaxAge, trigger, stderr)
+	synced, syncErr := rf.sync(events.WithRecorder(context.Background(), l.rec), l, db, opts.MaxAge, stderr)
 	c, err := db.NewChecker(opts)
 	if err != nil {
 		fmt.Fprintf(stderr, "check: %v\n", err)
-		return fastvuln.ExitNoAnswer
+		return l.fail(err)
 	}
 	defer c.Close()
 
@@ -34,6 +36,12 @@ func serve(db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, trigger
 	busy := time.Since(start) // time spent answering, not waiting for the caller
 	session := c.Check(nil)
 	session.Sync = synced
+	auditOnStderr := session.SchemaVersion == fastvuln.SchemaVersion
+	if auditOnStderr {
+		writeExpiredPolicy(stderr, session.ExpiredPolicy)
+	}
+	warnSources(stderr, session)
+	expired := len(session.ExpiredPolicy)
 	_ = enc.Encode(session)
 	_ = out.Flush()
 
@@ -47,7 +55,14 @@ func serve(db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, trigger
 				_ = enc.Encode(map[string]string{"error": err.Error()})
 			} else {
 				rep := c.Check(queries)
+				writeSuppressed(stderr, rep)
 				_ = enc.Encode(rep)
+				if auditOnStderr {
+					if len(rep.ExpiredPolicy) > expired {
+						writeExpiredPolicy(stderr, rep.ExpiredPolicy)
+						expired = len(rep.ExpiredPolicy)
+					}
+				}
 				merge(session, rep)
 			}
 			_ = out.Flush()
@@ -57,9 +72,8 @@ func serve(db *fastvuln.DB, opts fastvuln.CheckOptions, rf refreshFlags, trigger
 			break
 		}
 	}
-	ev := checkEvent(trigger, start, session)
-	ev.DurationUs = busy.Microseconds()
-	record(db, ev, stderr)
+	l.answered(session, syncErr)
+	l.busy = busy
 	return fastvuln.ExitClean
 }
 
@@ -78,5 +92,6 @@ func merge(session, rep *fastvuln.Report) {
 	session.Summary.Vulnerable += rep.Summary.Vulnerable
 	session.Summary.Malware += rep.Summary.Malware
 	session.Summary.Unknown += rep.Summary.Unknown
+	session.Summary.Suppressed += rep.Summary.Suppressed
 	session.Database = rep.Database
 }

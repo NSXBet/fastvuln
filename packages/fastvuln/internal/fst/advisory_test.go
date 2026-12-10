@@ -230,3 +230,17 @@ func TestLookupAgreesWithCheck(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupRetainsUncertaintyWithMatches(t *testing.T) {
+	known := ExtractedRange{Pkg: "pkg", Adv: "A", Intro: "1.0.0", Fixed: "1.0.0", Kind: KindPoint}
+	unknown := ExtractedRange{Pkg: "pkg", Adv: "B", Intro: "invalid", Fixed: "2.0.0", Kind: KindFixedExclusive}
+	base := mustBuild(t, "npm", []ExtractedRange{known, unknown})
+	secondary := mustApply(t, base, []string{"B"}, []ExtractedRange{unknown}, 1<<30)
+	for name, data := range map[string]*shardData{"base": base, "secondary": secondary} {
+		e := buildEngineFromShardData(t, "npm", data)
+		v, matches, uncertain := e.LookupWithUncertainty("npm", "pkg", "1.0.0")
+		if v != VerdictVulnerable || !uncertain || len(matches) != 1 || matches[0].ID != "A" {
+			t.Fatalf("%s: verdict %s, matches %v, uncertain %v", name, v, matches, uncertain)
+		}
+	}
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { Report, Runner } from "fastvuln-client";
+import { DatabaseMissingError, type Report, type Runner } from "fastvuln-client";
 import { isRegistryVersion, optionsFromEnv, scan } from "../src/scanner.ts";
 import { scanner } from "../src/index.ts";
 
@@ -52,6 +52,78 @@ function fake(answer: Report | string, code = 1) {
 const packages = [pkg("evil", "1.0.0"), pkg("lodash", "4.17.20"), pkg("left-pad", "1.3.0")];
 
 describe("scan", () => {
+  test("opts into v2 and only links an OSV finding", async () => {
+    const answer = report({
+      schema_version: 2,
+      sources: [
+        { name: "osv", status: "fresh", answered: true, coverage_reduced: false },
+        { name: "aikido", status: "fresh", answered: true, coverage_reduced: false },
+      ],
+      results: [{
+        ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable",
+        findings: [
+          { ids: ["LOCAL-ID"], source: "aikido", kind: "malware", severity: "unknown" },
+          { ids: ["GHSA-fixture"], source: "osv", kind: "vuln", severity: "high" },
+        ],
+      }],
+      summary: { queries: 1, vulnerable: 1, malware: 1, unknown: 0 },
+    });
+    const { runner, calls } = fake(answer);
+    const opts = optionsFromEnv({ FASTVULN_SCHEMA_VERSION: "2" });
+    const advisories = await scan([pkg("fixture", "1.0.0")], { ...opts, runner });
+    expect(calls[0]?.args).toContain("--schema-version");
+    expect(advisories.map((a) => a.url)).toEqual([null, "https://osv.dev/vulnerability/GHSA-fixture"]);
+  });
+
+  test("only affirmative no-project settings disable project policy", async () => {
+    for (const value of ["1", "true", "yes", "0", "false", "no", "", undefined]) {
+      const { runner, calls } = fake(report());
+      await scan(packages, { ...optionsFromEnv({ FASTVULN_NO_PROJECT_POLICY: value }), runner });
+      expect(calls[0]?.args.includes("--no-project-policy")).toBe(["1", "true", "yes"].includes(value ?? ""));
+      expect(calls[0]?.args).not.toContain("--policy");
+    }
+  });
+  test("reports an unevaluable range and refuses it in strict mode", async () => {
+    const unknown = report({
+      results: [{ ecosystem: "npm", name: "lodash", version: "4.17.20", verdict: "unknown", reason: "unevaluable_range" }],
+      summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 1 },
+    });
+    const warnings: string[] = [];
+    expect(await scan(packages, { runner: fake(unknown, 0).runner, warn: (m) => warnings.push(m) })).toEqual([]);
+    expect(warnings[0]).toContain("unevaluable_range");
+    const { runner, calls } = fake({ ...unknown, strict: true }, 2);
+    await expect(scan(packages, { ...optionsFromEnv({ FASTVULN_STRICT: "1" }), runner })).rejects.toThrow("unevaluable_range");
+    expect(calls[0]?.args).toContain("--strict");
+  });
+  test("warns about accepted findings without returning an advisory", async () => {
+    const notice = 'fastvuln: suppressed "A" for "npm" "example"@"1.0.0" from "policy.toml"';
+    const clean = report({ results: [], summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } });
+    const runner: Runner = async () => ({ code: 0, stdout: JSON.stringify(clean), stderr: `unrelated\n${notice}\n` });
+    const warnings: string[] = [];
+    expect(await scan([], { runner, warn: (m) => warnings.push(m) })).toEqual([]);
+    expect(warnings).toEqual([notice]);
+  });
+
+  test("a v1 feed finding blocks even with no vulnerability threshold and has no OSV URL", async () => {
+    const answer = report({
+      results: [{
+        ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable",
+        findings: [{ ids: ["AIKIDO-MALWARE"], kind: "malware", severity: "unknown" }],
+      }],
+      summary: { queries: 1, vulnerable: 1, malware: 1, unknown: 0 },
+    });
+    const warnings: string[] = [];
+    const runner: Runner = async () => ({
+      code: 1,
+      stdout: JSON.stringify(answer),
+      stderr: "fastvuln: aikido database is stale (verified 3h0m0s ago)\n",
+    });
+    expect(await scan([pkg("fixture", "1.0.0")], { runner, fatalSeverity: "none", warn: (m) => warnings.push(m) })).toEqual([
+      { level: "fatal", package: "fixture", url: null, description: "Malicious package in fixture@1.0.0: AIKIDO-MALWARE" },
+    ]);
+    expect(warnings).toEqual(["fastvuln: aikido database is stale (verified 3h0m0s ago)"]);
+  });
+
   test("malware is fatal, vulnerabilities below the threshold warn", async () => {
     const { runner, calls } = fake(report());
     const got = await scan(packages, { runner, fatalSeverity: "critical" });
@@ -100,28 +172,47 @@ describe("scan", () => {
     expect(warnings).toEqual(["fastvuln: Vulnerability (low) in lodash@4.17.20: GHSA-low https://osv.dev/vulnerability/GHSA-low"]);
   });
 
-  test("only registry versions are queried, each once", async () => {
+  test("queries registry versions once and warns about unqueried specifiers", async () => {
     const { runner, calls } = fake(report({ results: [], summary: { queries: 1, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
+    const warnings: string[] = [];
+    const tarball = pkg("e", "https://fixture-token@example.invalid/e.tgz");
     await scan(
       [
         pkg("a", "1.0.0"),
         pkg("a", "1.0.0"),
         pkg("b", "github:user/b#abc123", "https://api.github.com/repos/user/b/tarball/abc123"),
         pkg("c", "file:packages/c", ""),
+        pkg("c", "file:packages/c", ""),
         pkg("d", "2.0.0-beta.1"),
+        tarball,
+        tarball,
+        pkg("f", "1.2"),
       ],
-      { runner, maxAge: "24h", sync: false },
+      { runner, maxAge: "24h", sync: false, warn: (m) => warnings.push(m) },
     );
     expect(calls[0]?.args).toEqual(["check", "--stdin", "--max-age", "24h", "--trigger", "install:bun"]);
     expect(calls[0]?.stdin).toEqual([
       { ecosystem: "npm", name: "a", version: "1.0.0" },
       { ecosystem: "npm", name: "d", version: "2.0.0-beta.1" },
     ]);
+    expect(warnings).toEqual([
+      "fastvuln: unknown verdict for npm b (non-registry dependency)",
+      "fastvuln: unknown verdict for npm c (non-registry dependency)",
+      "fastvuln: unknown verdict for npm e (non-registry dependency)",
+      "fastvuln: unknown verdict for npm f (non-registry dependency)",
+    ]);
+  });
+
+  test("strict mode refuses non-registry dependencies as unknown", async () => {
+    const { runner } = fake(report({ results: [], strict: true, summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
+    await expect(scan([pkg("local", "file:local", "")], {
+      ...optionsFromEnv({ FASTVULN_STRICT: "1" }), runner,
+    })).rejects.toThrow("unknown verdict for npm local (non-registry dependency)");
   });
 
   test("nothing to query: the database is still synced and checked", async () => {
     const { runner, calls } = fake(report({ results: [], summary: { queries: 0, vulnerable: 0, malware: 0, unknown: 0 } }), 0);
-    expect(await scan([pkg("c", "link:c", "")], { runner })).toEqual([]);
+    expect(await scan([pkg("c", "link:c", "")], { runner, warn: () => {} })).toEqual([]);
     expect(calls[0]?.stdin).toEqual([]);
     const missing = report({ database: { status: "missing", max_age_seconds: 7200 }, results: [] });
     expect(scan([], { runner: fake(missing, 2).runner })).rejects.toThrow("fastvuln sync");
@@ -148,6 +239,27 @@ describe("scan", () => {
     expect(scan(packages, { runner: fake(noNpm, 2).runner })).rejects.toThrow("no npm data");
   });
 
+  test.each(["fresh", "missing"] as const)("shows Aikido malware before refusing missing OSV coverage (%s)", async (status) => {
+    const answer = report({
+      database: { status, max_age_seconds: 7200 },
+      results: [{
+        ecosystem: "npm", name: "fixture", version: "1.0.0", verdict: "vulnerable", reason: "no_database",
+        findings: [{ ids: ["AIKIDO-MALWARE"], kind: "malware", severity: "unknown" }],
+      }],
+      summary: { queries: 1, vulnerable: 1, malware: 1, unknown: 0 },
+    });
+    const diagnostics: string[] = [];
+    await expect(scan([pkg("fixture", "1.0.0")], {
+      runner: fake(answer, 1).runner, fatalSeverity: "none", warn: (m) => diagnostics.push(m),
+    }).catch((err: unknown) => {
+      if (err instanceof Error) diagnostics.push(err.message);
+      throw err;
+    })).rejects.toBeInstanceOf(DatabaseMissingError);
+    expect(diagnostics).toHaveLength(2);
+    expect(diagnostics[0]).toBe("fastvuln: Malicious package in fixture@1.0.0: AIKIDO-MALWARE");
+    expect(diagnostics[1]).toContain(status === "fresh" ? "no npm data" : "no local vulnerability database");
+  });
+
   test("a stale database stops the install; the break-glass warns and reports findings", async () => {
     const stale = report({ database: { status: "stale", age_seconds: 4 * 86400, max_age_seconds: 7200 } });
     expect(scan(packages, { runner: fake(stale).runner })).rejects.toThrow("stale");
@@ -159,7 +271,7 @@ describe("scan", () => {
 
   test("unreadable output and unknown schema versions fail loudly", async () => {
     expect(scan(packages, { runner: fake("panic: oops", 2).runner })).rejects.toThrow("fastvuln check failed (exit 2): boom");
-    expect(scan(packages, { runner: fake(report({ schema_version: 2 })).runner })).rejects.toThrow("schema_version 2");
+    expect(scan(packages, { runner: fake(report({ schema_version: 3 })).runner })).rejects.toThrow("schema_version 3");
   });
 });
 

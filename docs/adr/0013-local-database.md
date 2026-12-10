@@ -52,7 +52,7 @@ registry on every install.
   answering 429 is not polled by every install. `--force` retries at once,
   and a successful sync clears both fields. It says how old the database is; `check`
   decides from `verified_at` whether that is still acceptable (ADR-0012).
-- **`sync --from-osv`** builds the database from the public OSV dumps with
+- **`sync --from osv`** builds the database from the public OSV dumps with
   the same code as `build-full`, for machines that cannot reach the stream.
   Its `verified_at` is when the build started.
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 echo "=== act smoke test: build-full ==="
-make act-build
+mise run act-build
 
 BUNDLE="bundle.tar.gz"
 if [ ! -f "$BUNDLE" ]; then

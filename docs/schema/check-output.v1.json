@@ -30,7 +30,7 @@
         "age_seconds": { "type": "integer", "minimum": 0, "description": "now - verified_at" },
         "checked_at": { "type": "string", "format": "date-time", "description": "last time a sync on this machine reached the origin and confirmed the database: the local clock (freshness is verified_at)" },
         "failed_at": { "type": "string", "format": "date-time", "description": "set while the last sync failed" },
-        "last_error": { "type": "string", "description": "why the last sync failed" },
+        "last_error": { "type": "string", "description": "why the last sync failed or the primary database could not open" },
         "max_age_seconds": { "type": "integer", "minimum": 0 }
       }
     },
@@ -47,7 +47,7 @@
           "verdict": { "enum": ["vulnerable", "not_vulnerable", "unknown"] },
           "reason": {
             "enum": ["unsupported_ecosystem", "unparseable_version", "unevaluable_range", "no_database"],
-            "description": "only with verdict unknown"
+            "description": "why the verdict is unknown; no_database also reports missing OSV coverage alongside an optional feed finding"
           },
           "findings": {
             "type": "array",

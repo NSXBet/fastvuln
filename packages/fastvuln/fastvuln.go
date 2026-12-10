@@ -4,12 +4,14 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/localdb"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
 
 // DefaultName is the local database name used when Options.Name is empty.
-const DefaultName = "osv"
+const DefaultName = datasource.OSVName
 
 // Options configures Open.
 type Options struct {
@@ -17,7 +19,7 @@ type Options struct {
 	// $FASTVULN_CACHE_DIR, else the user cache directory + /fastvuln.
 	CacheDir string
 	// Name of the local database under CacheDir; empty means DefaultName.
-	// One name holds one stream.
+	// One name holds one advisory database.
 	Name string
 	// Logger receives progress and diagnostics; nil means slog.Default().
 	Logger *slog.Logger
@@ -66,6 +68,14 @@ func Open(opts Options) (*DB, error) {
 
 // Dir is the directory holding this database.
 func (db *DB) Dir() string { return db.local.Dir }
+
+// LogDir is the metrics log's directory (events.Dir), shared by every
+// database of the user: $FASTVULN_LOG_DIR, else the user's state
+// directory. "" when there is none to find.
+func (db *DB) LogDir() string {
+	d, _ := events.Dir()
+	return d
+}
 
 // State describes the installed database: where it came from, when it was
 // built and last confirmed current. It returns an error wrapping

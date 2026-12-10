@@ -2,7 +2,13 @@
   "name": "fastvuln-monorepo",
   "private": true,
   "type": "module",
-  "workspaces": ["packages/client", "packages/bun-scanner", "apps/docs-web"],
+  "workspaces": [
+    "packages/client",
+    "packages/bun-scanner",
+    "packages/cli-npm",
+    "scripts",
+    "apps/docs-web"
+  ],
   "packageManager": "bun@1.4.5",
   "scripts": {
     "build": "turbo run build",
@@ -15,5 +21,8 @@
     "@types/bun": "1.4.5",
     "turbo": "2.11.13",
     "typescript": "7.0.2"
+  },
+  "overrides": {
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001"
   }
 }

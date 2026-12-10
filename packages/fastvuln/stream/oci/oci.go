@@ -5,13 +5,18 @@
 // The tag names an OCI image manifest whose
 //
 //	config   is the stream.Pointer (media type PointerMediaType)
-//	layer    is the bundle (media type BundleMediaType), its digest the
-//	         bundle's sha256
+//	layers   are the files of the bundle, one each, compressed (media type
+//	         FileMediaType); a layer's digest is the sha256 of its blob and
+//	         its title annotation the file's path
 //
 // so the pointer's version is the manifest digest, a conditional read is one
-// HEAD of the tag, and bundles are content-addressed blobs the registry never
-// overwrites. A no-op publisher run (Verified) pushes a new small config and
-// manifest; the bundle blob is not uploaded again.
+// HEAD of the tag, and files are content-addressed blobs the registry never
+// overwrites and stores once. A publish uploads the blobs the registry does
+// not have yet, which after a delta is the manifest and one file per shard
+// that changed; a no-op publisher run (Verified) pushes a new small config
+// and manifest. The pointer, not the layer list, is what a consumer reads:
+// the layers are there for the registry, which keeps the blobs a tagged
+// manifest references.
 //
 // Registries have no conditional manifest write. PutPointer re-reads the tag
 // just before writing and refuses if it moved, which catches every race but
@@ -41,11 +46,14 @@ import (
 	"github.com/NSXBet/fastvuln/packages/fastvuln/stream"
 )
 
-// Media types of the stream's manifest.
+// Media types of the stream's manifest. The pointer's media type did not
+// change with its format: a build that reads only an older format still
+// reaches the pointer, and reports its format_version as too new.
 const (
 	ManifestMediaType = "application/vnd.oci.image.manifest.v1+json"
 	PointerMediaType  = "application/vnd.nsxbet.fastvuln.pointer.v1+json"
-	BundleMediaType   = "application/vnd.nsxbet.fastvuln.bundle.v1.tar"
+	// FileMediaType is completed by the blob's encoding: "…file.v1+zstd".
+	FileMediaType = "application/vnd.nsxbet.fastvuln.file.v1+"
 )
 
 // Backend is one bundle stream: a tag in a registry repository.
@@ -146,17 +154,24 @@ func (b *Backend) PutPointer(ctx context.Context, body []byte, p *stream.Pointer
 	if err := b.pushBlob(ctx, cfg.Digest, body); err != nil {
 		return err
 	}
+	layers := make([]descriptor, 0, len(p.Files))
+	for _, f := range p.Files {
+		if f.Blob == nil {
+			continue // an empty file is not stored
+		}
+		layers = append(layers, descriptor{
+			MediaType:   FileMediaType + f.Blob.Encoding,
+			Digest:      "sha256:" + f.Blob.Sha256,
+			Size:        f.Blob.Size,
+			Annotations: map[string]string{"org.opencontainers.image.title": f.Path},
+		})
+	}
 	m := manifest{
 		SchemaVersion: 2,
 		MediaType:     ManifestMediaType,
 		Config:        cfg,
-		Layers: []descriptor{{
-			MediaType:   BundleMediaType,
-			Digest:      "sha256:" + p.Sha256,
-			Size:        p.Size,
-			Annotations: map[string]string{"org.opencontainers.image.title": "bundle.tar"},
-		}},
-		Annotations: map[string]string{"org.opencontainers.image.description": "fastvuln bundle stream"},
+		Layers:        layers,
+		Annotations:   map[string]string{"org.opencontainers.image.description": "fastvuln bundle stream"},
 	}
 	if b.Source != "" {
 		m.Annotations["org.opencontainers.image.source"] = b.Source
@@ -181,24 +196,26 @@ func (b *Backend) PutPointer(ctx context.Context, body []byte, p *stream.Pointer
 	return b.expect(resp, "put manifest", http.StatusCreated, http.StatusOK)
 }
 
-// PutBundle implements stream.Backend; the key is the blob digest.
-func (b *Backend) PutBundle(ctx context.Context, sha string, bundle []byte) (string, error) {
-	digest := "sha256:" + sha
-	if err := b.pushBlob(ctx, digest, bundle); err != nil {
-		return "", err
-	}
-	return digest, nil
+// PutBlob implements stream.Backend; the registry is asked first, and a blob
+// it already has is not uploaded.
+func (b *Backend) PutBlob(ctx context.Context, sha string, blob []byte) error {
+	return b.pushBlob(ctx, "sha256:"+sha, blob)
 }
 
-// GetBundle implements stream.Backend.
-func (b *Backend) GetBundle(ctx context.Context, p *stream.Pointer) (io.ReadCloser, error) {
-	resp, err := b.do(ctx, http.MethodGet, b.url("blobs", "sha256:"+p.Sha256), nil, nil)
+// HasBlob implements stream.Backend with one HEAD of the blob.
+func (b *Backend) HasBlob(ctx context.Context, sha string) (bool, error) {
+	return b.hasBlob(ctx, "sha256:"+sha)
+}
+
+// GetBlob implements stream.Backend.
+func (b *Backend) GetBlob(ctx context.Context, sha string) (io.ReadCloser, error) {
+	resp, err := b.do(ctx, http.MethodGet, b.url("blobs", "sha256:"+sha), nil, nil)
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		defer drain(resp)
-		return nil, b.statusErr("get bundle", resp)
+		return nil, b.statusErr("get blob", resp)
 	}
 	return resp.Body, nil
 }
@@ -314,18 +331,30 @@ func (b *Backend) getBlob(ctx context.Context, digest string, limit int64) ([]by
 	return body, nil
 }
 
+// hasBlob asks the registry whether the repository holds a blob.
+func (b *Backend) hasBlob(ctx context.Context, digest string) (bool, error) {
+	resp, err := b.do(ctx, http.MethodHead, b.url("blobs", digest), nil, nil)
+	if err != nil {
+		return false, err
+	}
+	drain(resp) // a HEAD has no body to report
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, b.statusErr("head blob", resp)
+}
+
 // pushBlob uploads body unless the registry already has it (monolithic
 // upload: POST for a session, then one PUT with the digest).
 func (b *Backend) pushBlob(ctx context.Context, digest string, body []byte) error {
-	resp, err := b.do(ctx, http.MethodHead, b.url("blobs", digest), nil, nil)
-	if err != nil {
-		return err
-	}
-	drain(resp)
-	if resp.StatusCode == http.StatusOK {
+	// Any answer but "present" uploads: the upload reports what is wrong.
+	if ok, _ := b.hasBlob(ctx, digest); ok {
 		return nil
 	}
-	resp, err = b.do(ctx, http.MethodPost, b.url("blobs", "uploads/"), nil, nil)
+	resp, err := b.do(ctx, http.MethodPost, b.url("blobs", "uploads/"), nil, nil)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,25 @@
+{
+  "name": "fastvuln-cli-npm",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Offline vulnerability and malware checks against OSV, as a CLI",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NSXBet/fastvuln",
+    "directory": "packages/cli-npm"
+  },
+  "bin": {
+    "fastvuln": "bin/fastvuln.cjs"
+  },
+  "files": [
+    "bin"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  }
+}

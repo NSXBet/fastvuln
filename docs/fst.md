@@ -81,7 +81,7 @@ build the per-shard bundle and publish it as the `fastvuln-bundle` artifact
 
 ## How we know it works
 
-`make validate` builds the FST from the real OSV dump and asserts, against
+`mise run validate` builds the FST from the real OSV dump and asserts, against
 ground truth derived from the records, that **every** explicitly-enumerated
 affected version returns `IsKnownVulnerable=true` (exact recall) and that random
 non-advisory queries never do (no false positives) — plus determinism. See the

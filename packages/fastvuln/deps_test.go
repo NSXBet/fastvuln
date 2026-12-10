@@ -14,10 +14,14 @@ func TestFacadeDeps(t *testing.T) {
 		t.Skip("runs go list")
 	}
 	allowed := []string{
+		"github.com/BurntSushi/toml", // exception policy (ADR-0020)
 		"github.com/NSXBet/fastvuln/packages/fastvuln",
 		"github.com/blevesearch/",
 		"github.com/bits-and-blooms/bitset",
 		"github.com/google/osv-scalibr/semantic",
+		"github.com/klauspost/compress", // zstd: the files of a stream are stored compressed (ADR-0016)
+		"golang.org/x/mod/internal/lazyregexp",
+		"golang.org/x/mod/module", // validate Go module paths in local feeds
 		"golang.org/x/mod/semver",
 		"golang.org/x/sys/", // mmap
 		"vendor/",           // the standard library's own vendored packages

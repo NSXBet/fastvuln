@@ -1,0 +1,30 @@
+#!/bin/sh
+# Test double. The expected digest comes from the build, not the release mirror.
+set -eu
+repo=NSXBet/fastvuln
+tag=${FAKE_TAG:-v1.2.3}
+commit=0123456789abcdef0123456789abcdef01234567
+tag_object=9abcdef0123456789abcdef0123456789abcdef0
+
+case "$1" in
+  api)
+    [ "$2" = --hostname ] && [ "$3" = github.com ] || exit 1
+    case "$4" in
+      "repos/$repo/git/ref/tags/$tag")
+        printf 'tag\t%s\n' "$tag_object" ;;
+      "repos/$repo/git/tags/$tag_object")
+        printf 'commit\t%s\n' "$commit" ;;
+      *) exit 1 ;;
+    esac
+    ;;
+  attestation)
+    [ "$2" = verify ] || exit 1
+    archive=$3
+    shift 3
+    [ "$*" = "--hostname github.com --repo $repo --signer-workflow $repo/.github/workflows/release.yml --source-ref refs/tags/$tag --source-digest $commit --deny-self-hosted-runners" ] || exit 1
+    digest=$(shasum -a 256 "$archive")
+    want=$(awk -v asset="${archive##*/}" '$2 == asset { print $1 }' "${FAKE_ATTESTATIONS:?}")
+    [ -n "$want" ] && [ "${digest%% *}" = "$want" ]
+    ;;
+  *) exit 1 ;;
+esac

@@ -4,11 +4,15 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
+	"github.com/NSXBet/fastvuln/packages/fastvuln/datasource/datasourcetest"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/internal/fixture"
 	"github.com/NSXBet/fastvuln/packages/fastvuln/vulndb"
 )
@@ -24,8 +28,8 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// In a real tool: db.Sync(ctx, fastvuln.SyncOptions{}) first. It reaches
-	// the network at most once an hour.
+	// In a real tool, sync first. Use DefaultMinInterval to poll at most once
+	// per hour.
 	report, err := db.Check(ctx, []fastvuln.Query{
 		{Ecosystem: "npm", Name: "lodash", Version: "4.17.20"},
 		{Ecosystem: "npm", Name: "lodash", Version: "4.17.21"},
@@ -52,15 +56,14 @@ func Example() {
 }
 
 // Keep the local database current from the public stream. Run it before
-// every check: within MinInterval (an hour by default) it does not touch the
-// network.
+// every check. Set MinInterval to throttle network polls.
 func ExampleDB_Sync() {
 	ctx := context.Background()
 	db, err := fastvuln.Open(fastvuln.Options{})
 	if err != nil {
 		log.Fatal(err)
 	}
-	res, err := db.Sync(ctx, fastvuln.SyncOptions{})
+	res, err := db.Sync(ctx, fastvuln.SyncOptions{MinInterval: fastvuln.DefaultMinInterval})
 	if err != nil {
 		// The previous database, if any, is still installed.
 		log.Fatal(err)
@@ -97,12 +100,22 @@ func ExampleDB_Engine() {
 var exampleRoot string
 
 func TestMain(m *testing.M) {
+	var blocked atomic.Bool
+	http.DefaultTransport = datasourcetest.LoopbackTransport(func(err error) {
+		blocked.Store(true)
+		fmt.Fprintln(os.Stderr, err)
+	})
 	dir, err := os.MkdirTemp("", "fastvuln-examples-")
 	if err != nil {
 		log.Fatal(err)
 	}
 	exampleRoot = dir
+	// A sync prunes the metrics log: the tests', not the user's.
+	_ = os.Setenv("FASTVULN_LOG_DIR", filepath.Join(dir, "logs"))
 	code := m.Run()
 	_ = os.RemoveAll(dir)
+	if blocked.Load() {
+		code = 1
+	}
 	os.Exit(code)
 }

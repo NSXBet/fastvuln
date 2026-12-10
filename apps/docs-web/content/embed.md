@@ -2,14 +2,17 @@
 title: Embed it
 description: The Go SDK, the TypeScript client, and a long-running service that refreshes itself.
 group: Guides
-order: 5
+order: 6
+icon: blocks
 ---
 
 # Embed it
 
 The CLI is a thin shell over a Go SDK. A tool that wants the check built in imports the same packages, and gets the same report and the same exit code.
 
-> **Gap:** the Go API is v0 until the first tag. The import path is `github.com/NSXBet/fastvuln/packages/fastvuln`.
+::: warning Gap
+The Go API is v0 until the first tag. The import path is `github.com/NSXBet/fastvuln/packages/fastvuln`.
+:::
 
 ## Go: check a project
 
@@ -26,7 +29,8 @@ import (
 
 func main() {
     ctx := context.Background()
-    db, err := fastvuln.Open(fastvuln.Options{}) // ~/.cache/fastvuln, or Options.CacheDir
+    // The local database: ~/.cache/fastvuln, or Options.CacheDir.
+    db, err := fastvuln.Open(fastvuln.Options{})
     if err != nil {
         panic(err)
     }
@@ -40,7 +44,9 @@ func main() {
     if err != nil {
         panic(err)
     }
-    report, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{Strict: true}) // MaxAge: 2h by default
+    // MaxAge is 2 hours unless the options set it.
+    opts := fastvuln.CheckOptions{Strict: true}
+    report, err := db.Check(ctx, found.Queries(), opts)
     if err != nil {
         panic(err)
     }
@@ -91,12 +97,15 @@ engine, err := vulndb.Open(ctx, vulndb.Config{
 ```ts
 import { Client, exitCode, requireDatabase } from "fastvuln-client";
 
-const fastvuln = new Client({ bin: "/usr/local/bin/fastvuln", timeoutMs: 30_000 });
-const report = await fastvuln.scan(".", { strict: true, sync: true }); // sync first when due
-requireDatabase(report, { failOnStale: true }); // throws when there is no answer to give
+const fastvuln = new Client({
+  bin: "/usr/local/bin/fastvuln",
+  timeoutMs: 30_000,
+});
+// Syncs first when the database is due.
+const report = await fastvuln.scan(".", { strict: true, sync: true });
+// Throws when there is no answer to give.
+requireDatabase(report, { failOnStale: true });
 if (exitCode(report) !== 0) process.exit(exitCode(report));
 ```
 
 `check` and `scan` resolve with the report whatever it says. Deciding is up to the caller: call `exitCode` or `requireDatabase`.
-
-> **Gap:** `fastvuln-client` is not on npm until the first release.

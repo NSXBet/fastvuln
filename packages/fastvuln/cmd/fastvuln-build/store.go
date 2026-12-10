@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -95,14 +97,28 @@ func printPointer(p *stream.Pointer) {
 // a dump that exports cleanly but is missing records (an upstream export bug)
 // would otherwise replace a good chain, since build-full publishes even when
 // drift reports differences. apply-delta has the same guard for deltas.
+//
+// Each file of the bundle is stored compressed as its own blob, and a file the
+// live bundle already has is not uploaded again (ADR-0016): after a delta
+// that is the manifest and one delta layer per shard that changed.
 func runPublish(args []string) {
 	fs := flag.NewFlagSet("publish", flag.ExitOnError)
 	in := fs.String("in", "bundle.tar.gz", "bundle to publish")
-	force := fs.Bool("force", false, "skip the regression and shrink checks (rollback)")
+	force := fs.Bool("force", false, "skip the regression and shrink checks (rollback), and upload every file again")
 	maxShrink := fs.Float64("max-shrink", 0.02, "refuse a bundle with more than this fraction fewer ranges or packages than the live one, per shard (1 = no limit)")
+	zstdCmd := fs.String("zstd", os.Getenv("FASTVULN_ZSTD"), `compress with this command instead of the built-in encoder, e.g. "zstd -19": it reads a file on stdin and writes one Zstandard frame on stdout (default $FASTVULN_ZSTD)`)
 	sf := addStoreFlags(fs)
 	_ = fs.Parse(args)
 
+	// Before any network: a bad --zstd would otherwise fail on the first
+	// file, after the shrink check downloaded the live bundle.
+	var compress func(ctx context.Context, data []byte) ([]byte, error)
+	if *zstdCmd != "" {
+		var err error
+		if compress, err = externalZstd(*zstdCmd); err != nil {
+			fail("publish: %v", err)
+		}
+	}
 	ctx := context.Background()
 	b, err := os.ReadFile(*in)
 	if err != nil {
@@ -114,15 +130,54 @@ func runPublish(args []string) {
 			fail("publish: %v", err)
 		}
 	}
-	p, err := st.Publish(ctx, b, stream.PublishOptions{Force: *force})
+	var uploaded int
+	var uploadedBytes int64
+	opts := stream.PublishOptions{Force: *force, Stored: func(f stream.File) {
+		uploaded++
+		uploadedBytes += f.Blob.Size
+	}}
+	opts.Compress = compress
+	p, err := st.Publish(ctx, b, opts)
 	if err != nil {
 		fail("publish: %v", err)
 	}
+	var storedBytes int64
+	for _, f := range p.Files {
+		if f.Blob != nil {
+			storedBytes += f.Blob.Size
+		}
+	}
+	slog.Info("published", "bundle", p.Sha256, "files", len(p.Files), "files_uploaded", uploaded, "bytes_uploaded", uploadedBytes,
+		"bytes_stored", storedBytes, "bytes_unpacked", p.Size)
 	printPointer(p)
 }
 
-// fetch downloads the live bundle (verified against current.json) and prints
-// the pointer, whose sha256 a later `verified` call must quote.
+// externalZstd compresses with a Zstandard command line. The reference
+// encoder at a high level finds matches the built-in one does not (it packs
+// the base files about a third smaller), and any decoder reads its frames.
+// Publish checks that the output decodes back to the file before storing it.
+// A command line with no words (FASTVULN_ZSTD set to blanks) is an error, not
+// a fall back to the built-in encoder the publisher did not ask for.
+func externalZstd(command string) (func(ctx context.Context, data []byte) ([]byte, error), error) {
+	argv := strings.Fields(command)
+	if len(argv) == 0 {
+		return nil, fmt.Errorf("--zstd (or $FASTVULN_ZSTD) is %q: it names no command; unset it for the built-in encoder", command)
+	}
+	return func(ctx context.Context, data []byte) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, argv[0], append(argv[1:], "--quiet", "--stdout")...)
+		cmd.Stdin = bytes.NewReader(data)
+		var out, errOut bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &errOut
+		if err := cmd.Run(); err != nil {
+			return nil, fmt.Errorf("%s: %w: %s", command, err, strings.TrimSpace(errOut.String()))
+		}
+		return out.Bytes(), nil
+	}, nil
+}
+
+// fetch downloads the live bundle (every file, verified against
+// current.json), writes it as one tarball and prints the pointer, whose
+// sha256 a later `verified` call must quote.
 func runFetch(args []string) {
 	fs := flag.NewFlagSet("fetch", flag.ExitOnError)
 	out := fs.String("out", "bundle.tar.gz", "where to write the live bundle")
@@ -164,8 +219,8 @@ func runVerified(args []string) {
 }
 
 // checkShrinkAgainstLive compares the candidate with the live bundle shard by
-// shard. No live bundle (first publish) or an unreadable one (older format)
-// passes: there is nothing trustworthy to compare with, and the cursor and
+// shard. No live bundle (first publish) or an unreadable one (an older bundle
+// or stream format) passes: there is nothing trustworthy to compare with, and the cursor and
 // shard checks in Publish still apply.
 func checkShrinkAgainstLive(ctx context.Context, st *stream.Store, candidate []byte, maxShrink float64) error {
 	if maxShrink >= 1 {
@@ -173,6 +228,10 @@ func checkShrinkAgainstLive(ctx context.Context, st *stream.Store, candidate []b
 	}
 	_, live, err := st.Download(ctx)
 	if errors.Is(err, stream.ErrNoPointer) {
+		return nil
+	}
+	if errors.Is(err, stream.ErrOutdatedStream) {
+		slog.Warn("publish: live stream is in an older format, skipping the shrink check", "err", err)
 		return nil
 	}
 	if err != nil {

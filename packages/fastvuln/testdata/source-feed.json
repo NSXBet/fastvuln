@@ -1,0 +1,5 @@
+[
+  {"ecosystem":"npm","name":"fixture-point","kind":"malware","id":"FIX-1","version":"0.0.0"},
+  {"ecosystem":"PyPI","name":"Fixture_All","kind":"malware","id":"FIX-2","allVersions":true},
+  {"ecosystem":"npm","name":"fixture-range","kind":"vuln","id":"FIX-3","range":{"introduced":"1.0.0","end":"2.0.0"}}
+]

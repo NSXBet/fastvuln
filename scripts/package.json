@@ -1,0 +1,10 @@
+{
+  "name": "fastvuln-scripts",
+  "private": true,
+  "version": "0.0.0",
+  "scripts": {
+    "lint": "shellcheck ../install.sh ../action/*.sh",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  }
+}

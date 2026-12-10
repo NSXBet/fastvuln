@@ -1,5 +1,5 @@
 import { BinaryNotFoundError, CommandError, DatabaseMissingError, DatabaseStaleError, TimeoutError, UnsupportedOutputError } from "./errors.ts";
-import { type Query, type Report, parseReport } from "./report.ts";
+import { type Query, type Report, type SchemaVersion, hasOSVCoverage, parseReport } from "./report.ts";
 
 /** Per-run options a Runner honours. */
 export interface RunOptions {
@@ -68,13 +68,19 @@ export interface ClientOptions {
   timeoutMs?: number;
   /** Replaces spawning the binary: tests, or a remote runner. */
   runner?: Runner;
+  /** Receives stderr when check or scan returns a valid report. */
+  onStderr?: (stderr: string) => void;
 }
 
 export interface CheckOptions {
+  /** Select report v2 for source coverage and exception audit. Defaults to v1. */
+  schemaVersion?: SchemaVersion;
   /** A database not confirmed current within this is stale, e.g. "1h"; default fastvuln's (2h). */
   maxAge?: string;
   /** Count an unknown verdict as no answer in exitCode. */
   strict?: boolean;
+  /** Skip project policy discovery while keeping machine policy. */
+  noProjectPolicy?: boolean;
   /**
    * Sync first when it is due (no database, a stale one, or a last poll
    * older than `after`, default 10m), within `timeout` (default 20s). A
@@ -121,6 +127,7 @@ export function requireDatabase(report: Report, opts: { failOnStale?: boolean } 
   if (report.database.status === "missing") throw new DatabaseMissingError();
   const lacking = [...new Set(report.results.filter((r) => r.reason === "no_database").map((r) => r.ecosystem))];
   if (lacking.length > 0) throw new DatabaseMissingError(lacking.sort());
+  if (!hasOSVCoverage(report)) throw new DatabaseMissingError();
   if (report.database.status === "stale" && opts.failOnStale) throw new DatabaseStaleError(report.database.age_seconds);
 }
 
@@ -133,29 +140,31 @@ export class Client {
   readonly #run: Runner;
   readonly #timeoutMs: number | undefined;
   readonly #dbArgs: string[];
+  readonly #onStderr: ClientOptions["onStderr"];
 
   constructor(opts: ClientOptions = {}) {
     this.#run = opts.runner ?? spawnRunner(opts.bin ?? "fastvuln");
     this.#timeoutMs = opts.timeoutMs;
+    this.#onStderr = opts.onStderr;
     this.#dbArgs = [...(opts.cacheDir ? ["--cache-dir", opts.cacheDir] : []), ...(opts.name ? ["--name", opts.name] : [])];
   }
 
   /** Checks package versions. An empty list still reports the database (and syncs it, with sync). */
   async check(queries: Query[], opts: CheckOptions = {}): Promise<Report> {
     const args = ["check", "--stdin", ...this.#dbArgs, ...reportArgs(opts)];
-    return this.#report(args, JSON.stringify(queries));
+    return this.#report(args, opts.schemaVersion, JSON.stringify(queries));
   }
 
   /** Checks every pinned package of every lockfile under dir. */
   async scan(dir: string, opts: CheckOptions = {}): Promise<Report> {
-    return this.#report(["scan", "--json", ...this.#dbArgs, ...reportArgs(opts), dir]);
+    return this.#report(["scan", "--json", ...this.#dbArgs, ...reportArgs(opts), dir], opts.schemaVersion);
   }
 
   /** Brings the local database up to date. On failure the previous database stays installed. */
   async sync(opts: SyncOptions = {}): Promise<DatabaseState> {
     const args = ["sync", "--json", ...this.#dbArgs];
     if (opts.fromOSV) {
-      args.push("--from-osv");
+      args.push("--from", "osv");
       if (opts.fromOSV.ecosystems?.length) args.push("--ecosystems", opts.fromOSV.ecosystems.join(","));
     } else {
       if (opts.stream) args.push("--oci", opts.stream);
@@ -171,21 +180,28 @@ export class Client {
     }
   }
 
-  async #report(args: string[], stdin?: string): Promise<Report> {
+  async #report(args: string[], expected?: SchemaVersion, stdin?: string): Promise<Report> {
     const { code, stdout, stderr } = await this.#run(args, stdin, { timeoutMs: this.#timeoutMs });
     let parsed: unknown;
     try {
       parsed = JSON.parse(stdout);
     } catch {
-      // Exit 0, 1 and 2 always print a report; anything else is a failure.
+      // A command that could not produce a report explains why on stderr.
       throw new CommandError(args, code, stderr);
     }
-    return parseReport(parsed);
+    const report = parseReport(parsed);
+    if (expected !== undefined && report.schema_version !== expected) {
+      throw new UnsupportedOutputError(`fastvuln report: requested schema_version ${expected}, got ${report.schema_version}`);
+    }
+    if (stderr) this.#onStderr?.(stderr);
+    return report;
   }
 }
 
 function reportArgs(opts: CheckOptions): string[] {
   const args = [...(opts.maxAge ? ["--max-age", opts.maxAge] : []), ...(opts.strict ? ["--strict"] : [])];
+  if (opts.schemaVersion !== undefined) args.push("--schema-version", String(opts.schemaVersion));
+  if (opts.noProjectPolicy) args.push("--no-project-policy");
   if (opts.trigger) args.push("--trigger", opts.trigger);
   if (opts.sync) {
     const s = opts.sync === true ? {} : opts.sync;

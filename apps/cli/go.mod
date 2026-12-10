@@ -3,12 +3,14 @@ module github.com/NSXBet/fastvuln/apps/cli
 go 1.25.0
 
 require (
+	github.com/BurntSushi/toml v1.5.0
 	github.com/NSXBet/fastvuln/packages/fastvuln v0.0.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
+	golang.org/x/mod v0.36.0
+	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
-	github.com/BurntSushi/toml v1.5.0 // indirect
 	github.com/anchore/go-lzo v0.1.0 // indirect
 	github.com/bits-and-blooms/bitset v1.24.2 // indirect
 	github.com/blevesearch/mmap-go v1.2.0 // indirect
@@ -43,17 +45,17 @@ require (
 	go.uber.org/atomic v1.7.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.17.0 // indirect
-	golang.org/x/mod v0.36.0 // indirect
 	golang.org/x/net v0.48.0 // indirect
 	golang.org/x/sys v0.44.0 // indirect
 	golang.org/x/text v0.33.0 // indirect
 	golang.org/x/xerrors v0.0.0-20231012003039-104605ab7028 // indirect
 	google.golang.org/protobuf v1.36.10 // indirect
 	gopkg.in/warnings.v0 v0.1.2 // indirect
-	gopkg.in/yaml.v3 v3.0.1 // indirect
 	www.velocidex.com/golang/go-ntfs v0.2.0 // indirect
 )
 
-// Until the first tag of packages/fastvuln, the CLI builds against the SDK
-// in this repository (go.work does the same for local work).
+// Day-to-day, the CLI builds against the SDK in this repository (go.work does
+// the same). `go install pkg@version` refuses a replace, so the release commit
+// (scripts/release.ts, docs/releasing.md) drops this line and pins a real SDK
+// version; that commit is tagged but never merged into main.
 replace github.com/NSXBet/fastvuln/packages/fastvuln => ../../packages/fastvuln

@@ -89,6 +89,15 @@ type FetchAcker interface {
 	Ack(loaded bool)
 }
 
+// FilesSource is implemented by a BundleSource that downloads a bundle file
+// by file (a stream, ADR-0016). The engine loads those files as they are,
+// instead of a tarball joined from them and read back out of it: one copy of
+// the bundle in memory while it loads, not three. FetchFiles returns the
+// files by path, manifest.json included, and ErrNotModified as Fetch does.
+type FilesSource interface {
+	FetchFiles(ctx context.Context) (map[string][]byte, error)
+}
+
 // VerifiedAtReporter is implemented by a BundleSource that knows when the
 // publisher last confirmed its bundle current — a run that found nothing new
 // still confirms it. Snapshot surfaces it as SnapshotInfo.VerifiedAt.
@@ -291,6 +300,22 @@ type Match struct {
 // matches is non-empty exactly when the verdict is VerdictVulnerable. It walks
 // all of the package's ranges, so it costs more than Check on a hit.
 func (e *Engine) Lookup(shard, pkg, version string) (Verdict, []Match) {
+	v, matches, _ := e.LookupWithUncertainty(shard, pkg, version)
+	return v, matches
+}
+
+// LookupWithUncertainty also reports whether the answer would be unknown
+// without the matches. A covering range can otherwise mask an undecided one.
+func (e *Engine) LookupWithUncertainty(shard, pkg, version string) (Verdict, []Match, bool) {
+	v, matches := e.lookup(shard, pkg, version)
+	if len(matches) > 0 {
+		return VerdictVulnerable, matches, v == VerdictUnknown
+	}
+	return v, nil, v == VerdictUnknown
+}
+
+// lookup returns the verdict independently of the ranges that do match.
+func (e *Engine) lookup(shard, pkg, version string) (Verdict, []Match) {
 	st := e.state.Load()
 	if st == nil {
 		return VerdictUnknown, nil
@@ -322,10 +347,7 @@ func (e *Engine) Lookup(shard, pkg, version string) (Verdict, []Match) {
 					v = VerdictUnknown
 				}
 			}
-			if len(matches) > 0 {
-				return VerdictVulnerable, matches
-			}
-			return v, nil
+			return v, matches
 		}
 	}
 
@@ -413,10 +435,7 @@ func lookupRow(s *shardState, qv CanonicalVersion, row []byte) (Verdict, []Match
 			v = VerdictUnknown
 		}
 	}
-	if len(matches) > 0 {
-		return VerdictVulnerable, matches
-	}
-	return v, nil
+	return v, matches
 }
 
 // parsedRange is a secondary-layer range with its bounds already parsed.
@@ -580,18 +599,13 @@ func (e *Engine) loadOnce(ctx context.Context) error {
 }
 
 func (e *Engine) load(ctx context.Context) error {
-	rc, err := e.bundleSource.Fetch(ctx)
+	manifest, shards, err := e.fetch(ctx)
 	if errors.Is(err, ErrNotModified) && e.state.Load() != nil {
 		e.checkedAt.Store(time.Now().UnixNano())
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %w", ErrNoBundle, err)
-	}
-	defer rc.Close()
-	manifest, shards, err := UnpackBundle(rc)
-	if err != nil {
-		return fmt.Errorf("fst: unpack: %w", err)
+		return err
 	}
 
 	wanted := map[string]struct{}{}
@@ -634,6 +648,34 @@ func (e *Engine) load(ctx context.Context) error {
 		"built_at", manifest.BuiltAt.Format(time.RFC3339),
 		"cursor", manifest.Cursor.Format(time.RFC3339))
 	return nil
+}
+
+// fetch gets the bundle from the source and unpacks it, from its files when
+// the source has them (FilesSource), else from its tarball.
+func (e *Engine) fetch(ctx context.Context) (*Manifest, map[string]*shardData, error) {
+	var manifest *Manifest
+	var shards map[string]*shardData
+	if fs, ok := e.bundleSource.(FilesSource); ok {
+		files, err := fs.FetchFiles(ctx)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: %w", ErrNoBundle, err)
+		}
+		manifest, shards, err = UnpackFiles(files)
+		if err != nil {
+			return nil, nil, fmt.Errorf("fst: unpack: %w", err)
+		}
+		return manifest, shards, nil
+	}
+	rc, err := e.bundleSource.Fetch(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", ErrNoBundle, err)
+	}
+	defer rc.Close()
+	manifest, shards, err = UnpackBundle(rc)
+	if err != nil {
+		return nil, nil, fmt.Errorf("fst: unpack: %w", err)
+	}
+	return manifest, shards, nil
 }
 
 func (e *Engine) refreshLoop(ctx context.Context) {

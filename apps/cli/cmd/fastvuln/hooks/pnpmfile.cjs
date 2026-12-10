@@ -1,10 +1,11 @@
 // fastvuln pnpm hook, written by `fastvuln hook install pnpm` and loaded by
 // pnpm as its global pnpmfile (pnpm config get global-pnpmfile).
 //
-// Every package pnpm is about to install is checked against the local
-// fastvuln database before anything is fetched or linked:
-//   preResolution  the whole wanted lockfile (frozen and up-to-date installs)
-//   readPackage    each package as it is resolved (add, update, a changed lock)
+// Check eligible registry versions at pnpm's install callbacks. A
+// refusal prevents linking that dependency. This is not a fetch boundary.
+//   preResolution  eligible entries in the wanted lockfile
+//   readPackage    eligible manifests as pnpm resolves them
+// Local and other non-registry entries can be skipped.
 // One `fastvuln check --serve` process answers the whole install (~15 us a
 // package); it syncs the database first when it is due.
 //
@@ -129,26 +130,37 @@ async function check(queries, log) {
   const hello = await server.ready;
   if (hello.sync && hello.sync.error) warnOnce(log, `fastvuln: sync failed (${hello.sync.error}); checking against the installed database`);
   const db = hello.database;
-  if (db.status === "missing") throw new FastvulnError("fastvuln: no local database; run `fastvuln sync`");
+  let missingOSV = db.status === "missing" ? "fastvuln: no local database; run `fastvuln sync`" : "";
   if (db.status === "stale") {
     const age = db.age_seconds !== undefined ? `${Math.round(db.age_seconds / 3600)}h` : "unknown";
     const msg = `fastvuln: vulnerability database is stale (verified ${age} ago); run \`fastvuln sync\``;
     if (!on(process.env.FASTVULN_ALLOW_STALE)) throw new FastvulnError(msg);
     warnOnce(log, `${msg} (FASTVULN_ALLOW_STALE is set)`);
   }
-  if (queries.length === 0) return;
+  if (queries.length === 0) {
+    if (missingOSV) throw new FastvulnError(missingOSV);
+    return;
+  }
   const report = await server.ask(queries);
   const blocked = [];
   for (const r of report.results) {
-    if (r.reason === "no_database") throw new FastvulnError("fastvuln: the local database has no npm data; sync from a stream that publishes npm");
+    if (!missingOSV && r.reason === "no_database") {
+      missingOSV = "fastvuln: the local database has no npm data; sync from a stream that publishes npm";
+    }
     for (const f of r.findings || []) {
       const fatal = f.kind === "malware" || (fatalSeverity !== "none" && RANK[f.severity] >= (RANK[fatalSeverity] ?? 3));
-      const what = `${f.kind === "malware" ? "malicious package" : `${f.severity} vulnerability`} in ${r.name}@${r.version}: ${f.ids[0]} https://osv.dev/vulnerability/${encodeURIComponent(f.ids[0])}`;
+      const id = f.ids[0];
+      const link = id === "AIKIDO-MALWARE" ? "" : ` https://osv.dev/vulnerability/${encodeURIComponent(id)}`;
+      const what = `${f.kind === "malware" ? "malicious package" : `${f.severity} vulnerability`} in ${r.name}@${r.version}: ${id}${link}`;
       if (fatal) blocked.push(what);
       else warnOnce(log, `fastvuln: ${what}`);
     }
   }
-  if (blocked.length) throw new FastvulnError(`fastvuln blocked the install:\n  ${blocked.join("\n  ")}`);
+  if (blocked.length) {
+    const findings = `fastvuln blocked the install:\n  ${blocked.join("\n  ")}`;
+    throw new FastvulnError(missingOSV ? `${findings}\n${missingOSV}` : findings);
+  }
+  if (missingOSV) throw new FastvulnError(missingOSV);
 }
 
 function warnOnce(log, msg) {

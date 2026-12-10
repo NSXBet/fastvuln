@@ -1,196 +1,213 @@
 # fastvuln
 
-Deterministic **`(package, version) → vulnerable?`** lookup — fully in memory,
-sub-µs, no network on the hot path — built from the complete public
-[OSV.dev](https://osv.dev/data) catalog.
+fastvuln checks exact package versions at supported install boundaries and
+gates CI on selected lockfiles. The
+[protection contract](apps/docs-web/content/protection-contract.md) explains
+what each command checks and what can run before the check.
 
 ## What it does
 
-A Go SDK and CLI that answer, offline, whether a package version is
-vulnerable or malicious:
+fastvuln answers "is this package version vulnerable or malicious?" from
+local databases. The CLI needs OSV and also checks the optional Aikido
+malware feed for npm and PyPI by default. Set `FASTVULN_SOURCES=osv` to
+disable Aikido. Checks use local data. A background job and install hooks
+can sync it when due. See [Sources](apps/docs-web/content/sources.md).
+
+- It evaluates the exact version against OSV's vulnerable ranges.
+- It reads package-lock.json, bun.lock, pnpm-lock.yaml, yarn.lock, go.mod,
+  uv.lock, poetry.lock and pinned lines of requirements.txt.
+- It is also a Go SDK and a TypeScript client, for tools that want it built
+  in.
 
 ```sh
-fastvuln sync                       # download the database (at most once an hour)
-fastvuln check npm lodash 4.17.20   # one version
-fastvuln scan --strict --sync .     # the lockfiles under a directory, syncing first when due
-fastvuln service install            # keep the database current: every 10 minutes, in the background
-fastvuln status                     # how old the data is (publisher) and the last sync (this machine)
-fastvuln stats                      # syncs and checks: durations, blocks, data age
+fastvuln check npm lodash 4.17.20
+fastvuln scan --strict --sync .
 ```
 
-`scan` reads package-lock.json, bun.lock, pnpm-lock.yaml, yarn.lock, go.mod,
-uv.lock, poetry.lock and requirements.txt (pinned lines), and skips
-`node_modules`, `vendor` and virtualenvs. Exit codes of `check` and `scan`:
-0 clean, 1 a vulnerable or malicious package, 2 no answer (no database, a
-stale one, one without an ecosystem the lockfiles use, an unreadable
-lockfile). An ecosystem fastvuln does not support or a range in
-requirements.txt is reported but clean unless `--strict`. `--json` follows
+The first line checks one version. The second scans the lockfiles under a
+directory and syncs the database first when it is due.
+Both take `--json` for a report a script can read, and the exit code is the
+verdict: 0 clean, 1 vulnerable or malicious, 2 no answer.
+
+## Install
+
+On Linux and macOS, the install script downloads the release binary for
+your machine, checks it against the release checksums and puts it in
+`~/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/NSXBet/fastvuln/main/install.sh | sh
+```
+
+Or use a package manager:
+
+| With | Command |
+|---|---|
+| Homebrew | `brew install nsxbet/tap/fastvuln` |
+| mise | `mise use -g github:NSXBet/fastvuln` |
+| npm | `npm install -g fastvuln` |
+| Go 1.25+ | `go install github.com/NSXBet/fastvuln/apps/cli/cmd/fastvuln@latest` |
+
+With npm, `npx fastvuln ...` and `bunx fastvuln ...` run it without
+installing, and it works on Windows too. The `fastvuln` package is a small
+launcher: the binary comes from `@nsxbet/fastvuln-<os>-<cpu>`, installed as
+an optional dependency. See [`packages/cli-npm`](packages/cli-npm).
+
+Then download the database once:
+
+```sh
+fastvuln sync
+```
+
+## Protect installs
+
+Package code can run during resolution as well as installation. Each
+integration checks the versions it receives at its own boundary. With the
+default install policy, covered checks refuse known malware, high and
+critical vulnerabilities, and a missing or stale required database.
+
+| Manager | Hook | Set up with |
+|---|---|---|
+| Bun | Bun's security scanner API | [`@nsxbet/fastvuln-bun-scanner`](packages/bun-scanner) in `bunfig.toml` |
+| pnpm | a global pnpmfile | `fastvuln hook install pnpm` |
+| npm | a wrapper: check, then run the real tool | `fastvuln npm ...` |
+| uv | the same wrapper | `fastvuln uv ...` |
+| Poetry | a Poetry plugin | `fastvuln hook install poetry` |
+| pip | the same wrapper | `fastvuln pip ...` |
+
+To use the wrappers without thinking about them, install the shims: a
+directory with `npm`, `uv`, `pip` and `pip3` that check first, then run the
+real tool. Put it first on your PATH:
+
+```sh
+fastvuln shims install
+```
+
+The command prints the PATH line for your shell and the snippet for a
+`mise.toml`. With mise, one file protects a whole project: see the
+[mise guide](apps/docs-web/content/mise.md).
+
+Other vulnerabilities are printed and the install goes on. The threshold
+is `FASTVULN_FATAL_SEVERITY`. The full policy and settings are in
+[install hooks](apps/docs-web/content/install-hooks.md).
+
+## Gate CI
+
+```sh
+fastvuln scan --strict --sync .
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | clean |
+| 1 | a vulnerable or malicious package |
+| 2 | no answer: no database, a stale one, an unreadable lockfile |
+
+`--strict` also exits 2 for an unknown verdict or a skipped entry, such as a
+range in requirements.txt. `--json` writes a report that follows
 [`docs/schema/check-output.v1.json`](docs/schema/check-output.v1.json).
+
+Run the gate before the install and stop the job if the gate fails.
+The scan reads the selected lockfile without installing dependencies.
+The subsequent install must use the scanned dependency selection.
+For a gate that scans only `bun.lock`, keep the legacy-lock guard:
+
+```yaml
+- uses: actions/checkout@<commit>
+- uses: NSXBet/fastvuln@<commit of the v1.2.3 tag>
+  with:
+    version: v1.2.3
+    lockfiles: bun.lock
+- run: |
+    test ! -e bun.lockb
+    test ! -L bun.lockb
+    bun install --frozen-lockfile
+```
+
+The [CI guide](apps/docs-web/content/ci.md) has the inputs, the shims for
+the installs that follow, other CI systems, and what a refusal means.
+
+## Keep the database fresh
 
 A database the publisher has not confirmed for 2 hours is stale, and stale
 is no answer (`--max-age`). The publisher confirms it every 10 minutes.
 
-The same in Go, for a tool that wants it built in (see [Quick start](#quick-start)),
-and in front of installs, where a malicious package does its damage. Every
-hook refuses malware, high and critical vulnerabilities, and a missing or
-stale database, and syncs first when the database is due:
-
-| Manager | Hook |
+| Command | What it does |
 |---|---|
-| Bun | [`fastvuln-bun-scanner`](packages/bun-scanner), Bun's security scanner API |
-| pnpm | `fastvuln hook install pnpm` (a global pnpmfile) |
-| Poetry | `fastvuln hook install poetry` (a plugin) |
-| npm, pip, uv | `fastvuln npm …`, `fastvuln pip …`, `fastvuln uv …`: check, then run the real tool (about 2 ms when nothing is installed) |
+| `fastvuln sync` | download the database, at most once an hour |
+| `fastvuln service install` | sync in the background every 10 minutes |
+| `fastvuln status` | how old the data is, and the last sync |
+| `fastvuln stats` | syncs and checks: durations, phases, blocks, data age |
+| `fastvuln trace` | where the time of the last commands went |
 
-`make e2e` runs each of them against a local registry, index and database:
-fresh, stale and missing, with a working and a failing sync.
+Installs and `--sync` scans also sync first when the database is due. If a
+sync fails, the previous database keeps answering. More in
+[Keep the database fresh](apps/docs-web/content/freshness.md).
 
-- **Version-precise.** Evaluates the queried version against OSV's vulnerable
-  *ranges* with a per-ecosystem semver comparator — not just "has this name ever
-  had an advisory?".
-- **Deterministic.** Zero false positives **and** zero false negatives within the
-  snapshot's cursor. `Check` returning `VerdictNotVulnerable` is trustworthy
-  enough to gate an install; `VerdictVulnerable` needs no second lookup.
-- **100% advisory coverage**, including the ~92% of advisories that describe
-  *ranges* rather than enumerating versions — and with **no package-registry
-  dependency** (a version published after the build is still judged correctly).
-- **A few MB of RAM**, in-process, no locks on the hot path.
+## Use it from code
 
-The engine is a per-shard [vellum](https://github.com/blevesearch/vellum) FST
-mapping package name → a packed list of vulnerable version ranges. Why an FST and
-not a bloom filter or another compact probabilistic structure — none of which can
-answer the version question over the full catalog without a registry (which
-reintroduces false negatives) — is recorded in
-[`docs/adr/0001-fst-engine.md`](docs/adr/0001-fst-engine.md).
-
-## Footprint (measured, `fst_ranges` mode)
-
-npm + 43 shards loaded in one Go process:
-
-| Loaded shards | Ranges | HeapAlloc | Serialized |
-|---|---:|---:|---:|
-| `npm` only | 247,147 | 8.45 MB | 6.19 MB |
-| `PyPI` only | 753,611 | 9.03 MB | 6.53 MB |
-| `Go` only | 12,412 | 0.57 MB | 0.21 MB |
-| **`npm` + `PyPI` + `Go` combined** | **1,013,170** | **17.55 MB** | **12.93 MB** |
-| All 18 **language** ecosystems (Maven, Cargo, NuGet, RubyGems, …) | 2,666,611 | **43.6 MB** | 25.8 MB |
-| All 44 (adds **distros**: Ubuntu, Debian, Alpine, RHEL, …) | 80,417,003 | 1,253.87 MB | 731.91 MB |
-
-The all-44 number is dominated by Ubuntu (62 M ranges, 1.025 GB by itself) —
-distros enumerate every binary-package version explicitly per release. For
-language-only workloads the production number is **~44 MB heap**; the GB-scale
-row only matters if you're scanning container images. See
-[`docs/benchmarks.md`](docs/benchmarks.md) for the per-shard breakdown.
-
-## Quick start
+Go SDK:
 
 ```sh
 go get github.com/NSXBet/fastvuln/packages/fastvuln
 ```
 
-```go
-import (
-    "context"
-    "os"
+A runnable example is
+[`examples/embed`](packages/fastvuln/examples/embed/main.go). The report is
+the CLI's `--json` output. The packages are described in
+[ADR-0014](docs/adr/0014-sdk-layout.md).
 
-    "github.com/NSXBet/fastvuln/packages/fastvuln"
-    "github.com/NSXBet/fastvuln/packages/fastvuln/lockfile"
-)
+| Package | Use it for |
+|---|---|
+| [`fastvuln`](packages/fastvuln/doc.go) | sync a local database, check batches, the report |
+| [`vulndb`](packages/fastvuln/vulndb) | the engine alone, memory-mapped |
+| [`lockfile`](packages/fastvuln/lockfile) | lockfiles of a source tree as queries |
+| [`localdb`](packages/fastvuln/localdb) | the on-disk database `Sync` maintains |
+| [`stream`](packages/fastvuln/stream) | publish and fetch bundle streams |
 
-func main() {
-    ctx := context.Background()
-    db, err := fastvuln.Open(fastvuln.Options{}) // ~/.cache/fastvuln
-    if err != nil {
-        panic(err)
-    }
-    // One conditional request at most once an hour; the previous database
-    // keeps answering if it fails.
-    _, _ = db.Sync(ctx, fastvuln.SyncOptions{})
-
-    found, err := lockfile.Extract(ctx, ".")
-    if err != nil {
-        panic(err)
-    }
-    report, err := db.Check(ctx, found.Queries(), fastvuln.CheckOptions{})
-    if err != nil {
-        panic(err)
-    }
-    report.Skipped = found.Skipped // an unreadable lockfile makes ExitCode 2
-    os.Exit(report.ExitCode()) // 0 clean, 1 findings, 2 no answer
-}
-```
-
-The report is the CLI's `--json` output
-([schema](docs/schema/check-output.v1.json)): one result per query, advisories
-that alias each other grouped, malware never hidden behind a vulnerability,
-and how fresh the database is. A runnable version is
-[`examples/embed`](packages/fastvuln/examples/embed/main.go).
-
-| Package | Use it for | Pulls in |
-|---|---|---|
-| [`fastvuln`](packages/fastvuln/doc.go) | sync a local database, check batches, the report | vellum, mmap |
-| [`vulndb`](packages/fastvuln/vulndb) | the engine alone: `Check`/`Lookup` on a bundle, memory-mapped or refreshed in the background for a long-running service | vellum, mmap |
-| [`lockfile`](packages/fastvuln/lockfile) | lockfiles of a source tree as queries | osv-scalibr extractors |
-| [`localdb`](packages/fastvuln/localdb) | the on-disk database `Sync` maintains | nothing more |
-| [`stream`](packages/fastvuln/stream), [`stream/oci`](packages/fastvuln/stream/oci), [`stream/s3`](packages/fastvuln/stream/s3) | publish and fetch bundle streams | S3: the AWS SDK |
-
-The API is v0 until the first tagged release ([ADR-0014](docs/adr/0014-sdk-layout.md)).
+TypeScript: [`fastvuln-client`](packages/client) is a typed client that
+runs the CLI and reads its JSON report.
 
 ## Repository layout
 
 A Turborepo monorepo ([ADR-0015](docs/adr/0015-monorepo-layout.md)): Go
-modules join through `go.work` (turbo's experimental Go workspaces), the
-TypeScript packages through Bun workspaces.
+modules join through `go.work`, the TypeScript packages through Bun
+workspaces.
 
 | Path | What |
 |---|---|
-| [`packages/fastvuln`](packages/fastvuln) | Go module: the SDK, the engine, and the `fastvuln-build` publisher |
-| [`packages/client`](packages/client) | `fastvuln-client`, a typed TypeScript client for the CLI |
-| [`packages/bun-scanner`](packages/bun-scanner) | `fastvuln-bun-scanner`, a Bun install security scanner |
+| [`packages/fastvuln`](packages/fastvuln) | Go module: the SDK, the engine, the `fastvuln-build` publisher |
+| [`packages/client`](packages/client) | `fastvuln-client`, a TypeScript client for the CLI |
+| [`packages/bun-scanner`](packages/bun-scanner) | `@nsxbet/fastvuln-bun-scanner`, the Bun scanner |
+| [`packages/cli-npm`](packages/cli-npm) | `fastvuln`, the npm launcher for the CLI |
 | [`apps/cli`](apps/cli) | Go module: the `fastvuln` CLI |
-| [`apps/docs-web`](apps/docs-web) | the documentation site: landing page, security guide, reference (static, built with Bun) |
-| [`e2e`](e2e) | the end-to-end run: real package managers against a local registry, index and database |
+| [`apps/docs-web`](apps/docs-web) | the documentation site (VitePress) |
+| [`e2e`](e2e) | real package managers against a local registry, index and database |
+| [`docs`](docs) | design notes, ADRs and the JSON schema |
+
+## Development
 
 ```sh
 bun install --frozen-lockfile
-bunx turbo run test lint typecheck build   # what make ci runs
+mise run ci
+mise run e2e
 ```
 
-## How we know it works
+`mise run ci` runs lint, tests, typecheck and build. `mise run e2e` runs every
+hook against a local registry, index and database: fresh, stale and
+missing, with a working and a failing sync.
 
-`make validate` builds the engine from the real OSV dump and checks each
-guarantee against ground truth derived straight from the records. The
-`validate-engine` workflow runs it weekly for npm, PyPI, Go, Maven and NuGet and
-uploads each report. Most recent npm run:
+## How it works
 
-| Check | Result |
-|---|---|
-| exact recall (affected versions → vulnerable) | **0 / 53,520** enumerated affected versions missed |
-| safe-version exclusion (a published `fixed` → *not* vulnerable) | **0 / 201** single-range fixed versions wrongly flagged |
-| differential vs an independent oracle | **0 / 488,583** queries disagreed (**36,632** safe/out-of-range) |
-| no false positives (unknown packages) | **0 / 200,000** random non-advisory queries flagged |
-| determinism | **0 / 50,000** repeated queries disagreed |
-| delta ≡ full build (secondary + compacted) | **0 / 987,364** verdicts disagreed (11,510 advisories re-added as a delta) |
+The engine is a per-shard [vellum](https://github.com/blevesearch/vellum)
+FST that maps a package name to a packed list of vulnerable version ranges.
+Checks are exact for the queried version, and a version published after the
+build is still judged correctly. Why an FST and not a bloom filter is in
+[`docs/adr/0001-fst-engine.md`](docs/adr/0001-fst-engine.md).
+`mise run validate` checks the engine against the real OSV dump.
 
-The delta check matters because every published bundle after the first
-`build-delta` run is a full build *plus deltas*. The other four gated
-ecosystems pass the same six checks (PyPI over 1.4 M enumerated versions, Maven
-657 k, NuGet 507 k).
-
-Both directions are covered: affected versions are flagged, and *not-affected*
-inputs — unknown packages **and known-vulnerable packages queried at a safe
-version** — are not. Re-run with `make validate` (override the ecosystem via
-`VALIDATE_ECO=PyPI`). The harness exits non-zero on any violation, so it doubles
-as a regression gate.
-
-## Benchmarks
-
-Every way of holding npm's **complete** vulnerable-range catalog (100% of
-advisories — every CVE, range-only and enumerated alike) in memory, compared by
-size — the only axis that matters once full coverage is non-negotiable. The FST
-engine is the smallest real option; the rest are reference points (the same
-range set held naively in a Go slice/map, and the raw OSV dump held as-is). See
-[`docs/adr/0001-fst-engine.md`](docs/adr/0001-fst-engine.md) for why the FST:
+Memory needed to hold npm's complete vulnerable-range catalog, by
+representation (reproduce with `mise run ram-compare`):
 
 <!-- BENCH_TABLE_START -->
 | Representation | Entries | HeapAlloc | HeapInuse | Serialized | Bytes/entry | Build (ms) | Notes |
@@ -202,50 +219,20 @@ range set held naively in a Go slice/map, and the raw OSV dump held as-is). See
 | `rawjson` | 219997 records | 357.71 MB | 449.82 MB | 328.68 MB | 1705.0 | 9309 | every OSV record body in []byte — the full catalog held as-is (worst case) |
 <!-- BENCH_TABLE_END -->
 
-Reproduce with `make ram-compare`. Full methodology and all 44 OSV ecosystems
-in [`docs/benchmarks.md`](docs/benchmarks.md).
-
-## Documentation
-
-| If you want… | Read |
+| If you want... | Read |
 |---|---|
-| **How it works** (mechanics) | [`docs/how-it-works.md`](docs/how-it-works.md) |
-| **Why it's built this way** | [`docs/why.md`](docs/why.md) |
-| **The engine guide** | [`docs/fst.md`](docs/fst.md) |
-| **Benchmarks** | [`docs/benchmarks.md`](docs/benchmarks.md) |
-| **Deployment** | [`docs/deployment.md`](docs/deployment.md) |
-| **Why the FST, and why not bloom/other filters** | [`docs/adr/0001-fst-engine.md`](docs/adr/0001-fst-engine.md) |
-| **All design decisions** | [`docs/adr/`](docs/adr/) |
-
-## Run your own worker
-
-Two GitHub Actions workflows build the data and publish it to a bundle
-stream (ADR-0011): an OCI registry such as GHCR when the repository variable
-`FASTVULN_OCI_REPO` is set, an S3 prefix when `FASTVULN_S3_BUCKET` is set,
-else a GitHub Actions artifact (`fastvuln-bundle`) for trying it out.
-
-- **`build-full`**: full rebuild from the OSV ZIP, checked for drift against
-  the live delta chain before it replaces it. Daily (03:00 UTC) + manual.
-- **`build-delta`**: incremental from `modified_id.csv`, runs every 10 minutes.
-  If OSV reports no changes since the last cursor, nothing new is published;
-  the run only renews the live bundle's `verified_at`. Each run posts a
-  markdown summary into the GitHub Actions step summary (per-shard counts,
-  before/after cursor, applied vs no-op).
-
-Both run `fastvuln-build`; consumers only need `fastvuln sync`.
-
-Test locally with `act`:
-
-```bash
-make act-build    # build-full
-make act-delta    # build-delta
-```
-
-> Bootstrap order: dispatch `build-full` once first (manual `workflow_dispatch`):
-> the delta job needs a live bundle in the stream to apply against. After that
-> the schedule does the rest.
+| How it works | [`docs/how-it-works.md`](docs/how-it-works.md) |
+| Why it is built this way | [`docs/why.md`](docs/why.md) |
+| The engine guide | [`docs/fst.md`](docs/fst.md) |
+| Benchmarks, all 44 ecosystems | [`docs/benchmarks.md`](docs/benchmarks.md) |
+| Running your own publisher | [`docs/deployment.md`](docs/deployment.md) |
+| All design decisions | [`docs/adr/`](docs/adr/) |
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Advisory data comes from [OSV](https://osv.dev);
-each source keeps its own license.
+The fastvuln code is MIT licensed. See [LICENSE](LICENSE). OSV advisories
+retain their upstream terms. Each machine downloads the Aikido feed from
+Aikido's address. The data has been described as commercially licensed,
+but no written licence is recorded. fastvuln treats it as non-redistributable.
+Check Aikido's terms to see whether they allow your use. See
+[advisory data and terms](apps/docs-web/content/sources.md#data-and-terms).

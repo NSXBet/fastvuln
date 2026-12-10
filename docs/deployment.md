@@ -16,15 +16,15 @@ How bundles are built, published and consumed. The design is recorded in
 │  drift: compare with the live chain           │   │  changed?  publish                    │
 │  publish  →  fail the run if there was drift  │   │  no-op?    verified (verified_at)     │
 └──────────────────────────────────────────────┘   └───────────────────────────────────────┘
-                      │  publish: bundle first, pointer last; pointer write is
-                      ▼  conditional (If-Match) and refuses an older cursor
-      s3://<bucket>/<prefix>/bundles/<sha256>.tar        (immutable)
-      s3://<bucket>/<prefix>/current.json                (pointer)
+                      │  publish: changed files first, pointer last; pointer write
+                      ▼  is conditional (If-Match) and refuses an older cursor
+      s3://<bucket>/<prefix>/blobs/<sha256>   one per file, zstd (immutable)
+      s3://<bucket>/<prefix>/current.json     (pointer: the list of files)
    or ghcr.io/<owner>/<name>:current → manifest: config = pointer,
-                                       layer = bundle (immutable blob)
+                                       one layer per file (immutable blobs)
                       ▲
                       │  conditional GET of current.json per refresh (304 = nothing);
-                      │  bundle downloaded only when the pointer changes; sha256 checked
+                      │  files downloaded only when the pointer changes; sha256 checked
 ┌──────────────────────────────────────────────┐
 │ consumer: vulndb.Open(…, &stream.Source{…})  │
 │  Check() → vulnerable / not_vulnerable / unknown
@@ -48,7 +48,8 @@ and the concurrency group keeps two publishers apart (ADR-0011).
 | A full built from a dump missing records | `publish --max-shrink` (2%) compares with the live bundle and refuses; the live chain keeps serving and the run fails |
 | An old bundle published over a newer one | `publish` refuses any cursor regression or dropped shard (`--force` = deliberate rollback) |
 | Two publishers at once | shared concurrency group, and the conditional pointer write fails the loser |
-| Half-written or corrupted bundle | content-addressed object written before the pointer; sha256 + size of the whole bundle against the pointer; sha256 of every file inside it |
+| Half-written or corrupted bundle | content-addressed blobs written before the pointer; sha256 + size of every blob and of every unpacked file against the pointer; sha256 of every file against the manifest, whose own sha256 is the bundle's identity; a file reused from the local database is hashed again |
+| A blob that unpacks to more than it declares | the decoder stops at the declared size; the declared sizes are summed against `Store.MaxBundleSize` before anything is downloaded |
 | Bundle downloads but won't load (format skew) | the engine keeps its snapshot; `Ack(false)` makes the source retry instead of answering "not modified"; `CheckedAt` stops advancing |
 | Pipeline stops running | `verified_at` stops advancing (no-op runs still stamp it) |
 | Snapshot can't answer (no bundle, shard missing, unparseable version) | `Check` returns `unknown`, never "not vulnerable" |
@@ -89,8 +90,9 @@ OCI registry stream (GHCR):
 
 S3 stream:
 
-- A bucket with versioning on. No age-based lifecycle rule on `bundles/` (see
-  ADR-0010); prune with a job that keeps the live key.
+- A bucket with versioning on. No age-based lifecycle rule on `blobs/` (a
+  file that has not changed keeps its blob across bundles, ADR-0016); prune
+  with a job that keeps what `current.json` names.
 - A GitHub OIDC role for this repo's workflows with `s3:GetObject` and
   `s3:PutObject` on `<prefix>/*`.
 - Each consumer's IRSA role with `s3:GetObject` on `<prefix>/*`.
@@ -132,4 +134,5 @@ Measured `fst_ranges` numbers (see [`benchmarks.md`](benchmarks.md)):
 | build-full, npm | ~220 MB OSV zip (measured 2026-10-29) + bundle upload | not measured (the zip is held in memory) |
 | build-delta, steady state | modified_id.csv (8.3 MB for npm, 2026-10-29) + changed records | not measured |
 | Pod, per refresh | one conditional GET of a ~1 KB pointer (S3) or one HEAD of the tag (OCI) | — |
-| Pod, per bundle change | the bundle (npm ≈ 6 MB; npm+PyPI+Go ≈ 13 MB) | npm ≈ 8.5 MB heap |
+| Pod, per bundle change | every file of the bundle, compressed (npm+PyPI+Go: 8.2 MB, or 5.4 MB published with `zstd -19`; measured 2026-12-09) | npm ≈ 8.5 MB heap |
+| `fastvuln sync`, per bundle change | the files that changed: 3.5 kB after a delta of 5 packages per shard, the base files of a shard after its compaction or a full build that changed it | — |

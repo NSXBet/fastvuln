@@ -2,7 +2,7 @@
 
 > Workload: `pkg\x00version` composite keys, same shape the FST engine handles.
 > Each (mode, size) measured in an isolated subprocess (build scratch fully GC'd).
-> Reproduce: `make lsm-bench`.
+> Reproduce: `mise run lsm-bench`.
 
 ## Decision: `map[string]struct{}`
 
