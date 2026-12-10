@@ -115,9 +115,14 @@ func TestNpmRunnerLockThroughSymlinkedRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("directory symlink fixture")
 	}
-	base := t.TempDir()
-	real := filepath.Join(base, "private", "var", "cache", "_npx", "hash")
-	if err := os.MkdirAll(real, 0o700); err != nil {
+	// Resolve the temp dir first: on macOS it is itself under the /var
+	// symlink, which would lengthen the walk this test spells out.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	realRoot := filepath.Join(base, "private", "var", "cache", "_npx", "hash")
+	if err := os.MkdirAll(realRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join("private", "var"), filepath.Join(base, "var")); err != nil {
@@ -138,7 +143,7 @@ func TestNpmRunnerLockThroughSymlinkedRoot(t *testing.T) {
 		{"same package twice", `"node_modules/demo":` + entry + `,"` + walk + `node_modules/demo":` + entry, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			writeRunnerFile(t, filepath.Join(real, "package-lock.json"),
+			writeRunnerFile(t, filepath.Join(realRoot, "package-lock.json"),
 				`{"lockfileVersion":3,"packages":{"":{},`+tc.keys+`}}`)
 			lock, queries, err := readNpmRunnerLock(root, registry)
 			if !tc.ok {

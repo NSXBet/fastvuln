@@ -77,7 +77,7 @@ func readNpmRunnerLock(root string, registry *runnerRegistry) (map[string]npmRun
 // only that exact walk to the root; any other key stays as written and is
 // judged by npmTreeName.
 func npmRebaseLockKeys(root string, packages map[string]npmRunPackage) (map[string]npmRunPackage, error) {
-	real, err := filepath.EvalSymlinks(root)
+	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, runnerRefusal("cannot resolve the npm runner lock directory")
 	}
@@ -85,7 +85,7 @@ func npmRebaseLockKeys(root string, packages map[string]npmRunPackage) (map[stri
 	if err != nil {
 		return nil, runnerRefusal("cannot resolve the npm runner lock directory")
 	}
-	walk, err := filepath.Rel(abs, real)
+	walk, err := filepath.Rel(abs, resolved)
 	if err != nil || walk == "." {
 		return packages, nil
 	}
