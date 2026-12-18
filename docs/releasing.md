@@ -394,7 +394,7 @@ no tag and:
 4. Moves the merged release PR from `autorelease: pending` to
    `autorelease: tagged`, so release-please opens the next one.
 
-Then the `publish` job calls `release.yml` with the tag (see
+Then the `publish` job starts `release.yml` on the tag with `workflow_dispatch`, so the provenance names the tag (see
 [What the workflow does](#what-the-workflow-does)). If the run fails after
 the tags exist, use "Re-run failed jobs": the `tag` job finds the tag and
 hands it to `publish` again.

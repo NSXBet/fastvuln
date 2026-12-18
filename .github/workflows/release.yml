@@ -1,17 +1,14 @@
 name: Release - Publish
 
-# Called by "Release - Prepare PR" once the release PR is merged and the
-# tags exist. A tag pushed by hand (a prerelease such as v1.2.3-rc.1, see
-# docs/releasing.md) runs it too.
+# Started on the tag by "Release - Prepare PR" once the release PR is merged
+# and the tags exist (workflow_dispatch with --ref vX.Y.Z). A tag pushed by
+# hand (a prerelease such as v1.2.3-rc.1, see docs/releasing.md) runs it too.
+# Either way the run's ref is the tag, so the provenance names the tag and its
+# commit.
 on:
   push:
     tags: ["v*"]
-  workflow_call:
-    inputs:
-      tag:
-        description: the release tag, vX.Y.Z
-        required: true
-        type: string
+  workflow_dispatch:
 
 # Two tags pushed together run one after the other, never interleaved.
 concurrency:
@@ -26,15 +23,19 @@ permissions:
 env:
   GORELEASER_VERSION: v2.20.5
   GOVULNCHECK_VERSION: v1.11.0
-  TAG: ${{ inputs.tag || github.ref_name }}
+  TAG: ${{ github.ref_name }}
 
 jobs:
   release:
     runs-on: ubuntu-26.04
     steps:
+      - name: Run only on a release tag
+        if: github.ref_type != 'tag' || !startsWith(github.ref_name, 'v')
+        run: |
+          echo "::error::run Release - Publish on a vX.Y.Z tag (gh workflow run release.yml --ref vX.Y.Z), not on ${GITHUB_REF}"
+          exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
 

@@ -3,7 +3,7 @@ name: Release - Prepare PR
 # Conventional Commits since the last release, and its CHANGELOG entry.
 # Merging it releases: the "tag" job makes the release commit off main (the
 # CLI pinned to the SDK version, see docs/releasing.md) and its three tags,
-# then "publish" runs "Release - Publish" on them.
+# then "publish" starts "Release - Publish" on the tag.
 on:
   push:
     branches: [main]
@@ -37,7 +37,8 @@ jobs:
 
   # A version in the manifest without its tag is a merged release PR not yet
   # released. A run that failed after the tags were made is re-run by hand
-  # (Re-run failed jobs): this job then finds the tag and only "publish" runs.
+  # (Re-run failed jobs): this job then finds the tag and "publish" starts the
+  # release again.
   tag:
     runs-on: ubuntu-26.04
     permissions:
@@ -114,14 +115,22 @@ jobs:
           gh pr list -R "${GITHUB_REPOSITORY}" --state merged --label "autorelease: pending" --json number --jq '.[].number' |
             xargs -r -I{} gh pr edit {} -R "${GITHUB_REPOSITORY}" --remove-label "autorelease: pending" --add-label "autorelease: tagged"
 
+  # Dispatched on the tag, not called from this run: the provenance then
+  # names the tag and the commit it points to, which the GitHub Action
+  # checks (action/verify-archive.sh). A workflow called from here would be
+  # signed as main at main's commit. workflow_dispatch is the one event a
+  # GITHUB_TOKEN may start.
   publish:
     needs: tag
     if: needs.tag.outputs.tag != ''
+    runs-on: ubuntu-26.04
     permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    uses: ./.github/workflows/release.yml
-    with:
-      tag: ${{ needs.tag.outputs.tag }}
-    secrets: inherit
+      actions: write
+    steps:
+      - name: Start Release - Publish on the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          gh workflow run release.yml -R "${GITHUB_REPOSITORY}" --ref "${TAG}"
+          echo "Started Release - Publish on ${TAG}: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/workflows/release.yml" >> "$GITHUB_STEP_SUMMARY"
