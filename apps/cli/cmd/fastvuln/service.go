@@ -52,7 +52,7 @@ func service(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	interval := fs.Duration("interval", 10*time.Minute, "how often the background sync runs (at least 1m)")
 	cacheDir := fs.String("cache-dir", os.Getenv("FASTVULN_CACHE_DIR"), "database root the sync writes (default $FASTVULN_CACHE_DIR, else the user cache dir)")
-	ociRef := fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "stream to sync from (default $FASTVULN_OCI_REPO, else the public stream)")
+	ociRef := fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "stream to sync from (default $FASTVULN_OCI_REPO, else ghcr.io/nsxbet/fastvuln-bundle:current)")
 	jsonOut := fs.Bool("json", false, "print what was done as JSON on stdout")
 	if code, ok := parseFlags(fs, args[1:]); !ok {
 		return code

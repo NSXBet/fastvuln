@@ -132,5 +132,5 @@ func resolveVersion(ldflags string, info *debug.BuildInfo) string {
 type ociFlags struct{ ref *string }
 
 func addOCIFlags(fs *flag.FlagSet) ociFlags {
-	return ociFlags{ref: fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "OCI registry stream to sync from (default $FASTVULN_OCI_REPO, else the public stream); credentials from $FASTVULN_OCI_USERNAME / $FASTVULN_OCI_PASSWORD, else for a private ghcr.io stream $GH_TOKEN, $GITHUB_TOKEN or the gh CLI login")}
+	return ociFlags{ref: fs.String("oci", os.Getenv("FASTVULN_OCI_REPO"), "OCI registry stream to sync from (default $FASTVULN_OCI_REPO, else ghcr.io/nsxbet/fastvuln-bundle:current); credentials from $FASTVULN_OCI_USERNAME / $FASTVULN_OCI_PASSWORD, else for a private ghcr.io stream $GH_TOKEN, $GITHUB_TOKEN or the gh CLI login")}
 }
