@@ -90,7 +90,8 @@ Files are hashed when a bundle is installed; a check opens them without rehashin
 Every release file has SLSA build provenance signed through Sigstore: the archives, `checksums.txt`, an SPDX and a CycloneDX SBOM per archive, and the npm tarballs. The release also carries the bundle, `fastvuln_X.Y.Z_provenance.sigstore.json`. Check a file before you install it:
 
 ```sh
-gh attestation verify fastvuln_X.Y.Z_linux_amd64.tar.gz --repo NSXBet/fastvuln
+gh attestation verify fastvuln_X.Y.Z_linux_amd64.tar.gz \
+  --repo NSXBet/fastvuln
 ```
 
 Add `--bundle fastvuln_X.Y.Z_provenance.sigstore.json` to check it offline. The GitHub Action runs this check before it runs the binary. While the repository is private, npm packages carry no npm provenance; the GitHub attestation covers the same tarballs.
