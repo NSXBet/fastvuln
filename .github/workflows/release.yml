@@ -64,6 +64,7 @@ jobs:
         run: |
           version="${GITHUB_REF_NAME#v}"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+          set -o pipefail # a failed build must not leave an empty list that publishes nothing
           bun packages/cli-npm/scripts/build.ts --version "${version}" --dist dist --out dist/npm | tee dist/npm-dirs.txt
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

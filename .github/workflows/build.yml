@@ -117,7 +117,7 @@ jobs:
             fi
             cat fetch.err; exit 1
           fi
-          set +e
+          set +e -o pipefail # code is drift's exit, not tee's
           ./fastvuln-build drift --full=candidate.tar --chain=live.tar | tee drift.txt
           code=$?
           set -e
@@ -138,6 +138,7 @@ jobs:
           FASTVULN_OCI_USERNAME: ${{ github.actor }}
           FASTVULN_OCI_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -o pipefail # a failed publish must fail the step, not pass through tee
           ./fastvuln-build publish --in=candidate.tar | tee pointer.json
           { echo "### Published"; echo '```json'; cat pointer.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
