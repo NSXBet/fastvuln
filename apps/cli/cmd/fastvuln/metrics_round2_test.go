@@ -183,3 +183,44 @@ func TestStatsBoundsDimensionsFromEditedLog(t *testing.T) {
 		t.Fatalf("lost aggregate counts: %+v", sum)
 	}
 }
+
+// Spans recorded by `fastvuln sync --from osv --ecosystems Go,PyPI`.
+func TestStatsAttributesSyncTimeToPhases(t *testing.T) {
+	const line = `{"kind":"sync","duration_us":6582416,"spans":[
+{"name":"flags","start_us":2,"dur_us":4,"parent":-1},
+{"name":"db.locate","start_us":8,"dur_us":3,"parent":-1},
+{"name":"sync.source","start_us":12,"dur_us":6582383,"parent":-1},
+{"name":"sync.build","start_us":12,"dur_us":6488339,"parent":2},
+{"name":"build.download","start_us":111,"dur_us":1708637,"parent":3},
+{"name":"build.read","start_us":1708799,"dur_us":296126,"parent":3},
+{"name":"build.fst","start_us":2004925,"dur_us":12847,"parent":3},
+{"name":"build.download","start_us":2017874,"dur_us":2306616,"parent":3},
+{"name":"build.read","start_us":4324615,"dur_us":1109891,"parent":3},
+{"name":"build.fst","start_us":5434507,"dur_us":1044896,"parent":3},
+{"name":"build.pack","start_us":6479453,"dur_us":8898,"parent":3},
+{"name":"sync.verify","start_us":6493715,"dur_us":72840,"parent":2},
+{"name":"sync.install","start_us":6566555,"dur_us":15047,"parent":2}]}`
+	var ev events.Event
+	if err := json.Unmarshal([]byte(line), &ev); err != nil {
+		t.Fatal(err)
+	}
+	acc := newStatsAccumulator()
+	acc.add(ev)
+	sum := acc.summary(time.Hour, 0)
+	got := map[string]PhaseStats{}
+	for _, p := range sum.Phases {
+		got[p.Name] = p
+	}
+	if _, ok := got["other"]; ok || len(got) != 10 {
+		t.Fatalf("phases %+v", sum.Phases)
+	}
+	if s := got["sync.source"]; s.Depth != 0 || s.Share > 1 || s.Share < 0.99 {
+		t.Fatalf("sync.source %+v", s)
+	}
+	if b := got["sync.build"]; b.Depth != 1 || b.Share > got["sync.source"].Share {
+		t.Fatalf("sync.build %+v", b)
+	}
+	if d := got["build.download"]; d.Depth != 2 || d.Count != 2 || math.Abs(d.Share-0.6100) > 0.001 {
+		t.Fatalf("build.download %+v", d)
+	}
+}

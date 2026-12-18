@@ -271,11 +271,8 @@ func statsSeverity(severity string) string {
 }
 
 func statsPhase(name events.Name) string {
-	switch name {
-	case events.SpanFlags, events.SpanDBLocate, events.SpanRefresh, events.SpanLockfileParse,
-		events.SpanCheck, events.SpanDBOpen, events.SpanCheckLookup, events.SpanDBClose, events.SpanReportRender:
+	if name.Valid() {
 		return string(name)
-	default:
-		return "other"
 	}
+	return "other"
 }
