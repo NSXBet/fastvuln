@@ -177,3 +177,49 @@ else:
 		})
 	}
 }
+
+// pnpm 10 reads its global rc, pnpm 11+ config.yaml: the hook must be in both,
+// next to the user's other settings, and leave both on uninstall.
+func TestPnpmHookCoversRcAndConfigYAML(t *testing.T) {
+	cfg, dir := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("PATH", t.TempDir()) // no pnpm: the files alone must carry the setting
+	rc, yaml := filepath.Join(cfg, "pnpm", "rc"), filepath.Join(cfg, "pnpm", "config.yaml")
+	if err := writeFiles(map[string]string{rc: "store-dir=/s\n", yaml: "storeDir: /s"}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "pnpmfile.cjs")
+	read := func(f string) string {
+		b, _ := os.ReadFile(f)
+		return string(b)
+	}
+	var stderr strings.Builder
+	if code := hookPnpm("install", "/bin/fastvuln", dir, false, &stderr, &stderr); code != 0 {
+		t.Fatalf("install: %d %s", code, stderr.String())
+	}
+	if got, want := read(rc), "store-dir=/s\nglobal-pnpmfile="+path+"\n"; got != want {
+		t.Errorf("rc = %q, want %q", got, want)
+	}
+	if got, want := read(yaml), "storeDir: /s\nglobalPnpmfile: \""+path+"\"\n"; got != want {
+		t.Errorf("config.yaml = %q, want %q", got, want)
+	}
+	if code := hookPnpm("install", "/bin/fastvuln", dir, false, &stderr, &stderr); code != 0 {
+		t.Fatalf("reinstall: %d %s", code, stderr.String())
+	}
+	if code := hookPnpm("uninstall", "/bin/fastvuln", dir, false, &stderr, &stderr); code != 0 {
+		t.Fatalf("uninstall: %d %s", code, stderr.String())
+	}
+	if read(rc) != "store-dir=/s\n" || read(yaml) != "storeDir: /s\n" {
+		t.Errorf("uninstall left rc %q, config.yaml %q", read(rc), read(yaml))
+	}
+	// Another pnpmfile in either file is refused unless --force.
+	if err := writeFiles(map[string]string{rc: "global-pnpmfile=/other.cjs\n"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := hookPnpm("install", "/bin/fastvuln", dir, false, &stderr, &stderr); code != 1 {
+		t.Errorf("install over another pnpmfile = %d, want 1", code)
+	}
+	if code := hookPnpm("install", "/bin/fastvuln", dir, true, &stderr, &stderr); code != 0 || read(rc) != "global-pnpmfile="+path+"\n" {
+		t.Errorf("--force: %d, rc %q", code, read(rc))
+	}
+}

@@ -119,7 +119,7 @@ Aikido can add malware findings, but does not replace the required OSV database.
 fastvuln hook install pnpm
 ```
 
-This writes `pnpmfile.cjs` to `~/.config/fastvuln/` (your user config directory) and points pnpm's `global-pnpmfile` setting at it, so every project on the machine is covered. It works with pnpm 10, 11 and 12. If pnpm already loads another global pnpmfile, the command refuses: merge the hooks by hand (`fastvuln hook print pnpm` prints the file) or replace it with `--force`.
+This writes `pnpmfile.cjs` to your user config directory (`~/.config/fastvuln/` on Linux, `~/Library/Application Support/fastvuln/` on macOS) and sets pnpm's `global-pnpmfile` in both global config files pnpm reads: `rc`, read by pnpm 10, and `config.yaml`, read by pnpm 11 and 12. Both live in pnpm's config directory (`$XDG_CONFIG_HOME/pnpm`, else `~/.config/pnpm` on Linux and `~/Library/Preferences/pnpm` on macOS); other settings in them are kept. So every project on the machine is covered, whichever pnpm version it runs, including one pinned by Corepack. If pnpm already loads another global pnpmfile, the command refuses: merge the hooks by hand (`fastvuln hook print pnpm` prints the file) or replace it with `--force`.
 
 The hook uses one `fastvuln check --serve` process per install. It checks
 eligible versions in the wanted lockfile at `preResolution`, including

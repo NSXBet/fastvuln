@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"text/template"
 )
@@ -98,10 +100,19 @@ func hookPnpm(action, bin, dir string, force bool, stdout, stderr io.Writer) int
 		return 0
 	}
 	path := filepath.Join(dir, "pnpmfile.cjs")
-	current := commandOutput("pnpm", "config", "get", "--global", "global-pnpmfile")
+	files, err := pnpmConfigFiles()
+	if err != nil {
+		fmt.Fprintf(stderr, "hook: %v\n", err)
+		return 1
+	}
 	if action == "uninstall" {
-		if current == path {
-			_ = run(stderr, "pnpm", "config", "delete", "--global", "global-pnpmfile")
+		for _, f := range files {
+			if readPnpmSetting(f) == path {
+				if err := writePnpmSetting(f, ""); err != nil {
+					fmt.Fprintf(stderr, "hook: %v\n", err)
+					return 1
+				}
+			}
 		}
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			fmt.Fprintf(stderr, "hook: %v\n", err)
@@ -110,24 +121,101 @@ func hookPnpm(action, bin, dir string, force bool, stdout, stderr io.Writer) int
 		fmt.Fprintf(stderr, "removed the pnpm hook (%s)\n", path)
 		return 0
 	}
-	if current != "" && current != "undefined" && current != path && !force {
-		fmt.Fprintf(stderr, "hook: pnpm already loads a global pnpmfile (%s); merge its hooks with `fastvuln hook print pnpm`, or replace it with --force\n", current)
-		return 1
+	for _, f := range files {
+		if current := readPnpmSetting(f); current != "" && current != path && !force {
+			fmt.Fprintf(stderr, "hook: pnpm already loads a global pnpmfile (%s, set in %s); merge its hooks with `fastvuln hook print pnpm`, or replace it with --force\n", current, f[0])
+			return 1
+		}
 	}
 	if err := writeFiles(map[string]string{path: content}); err != nil {
 		fmt.Fprintf(stderr, "hook: %v\n", err)
 		return 1
 	}
-	if _, err := exec.LookPath("pnpm"); err != nil {
-		fmt.Fprintf(stderr, "wrote %s; pnpm is not on PATH: run `pnpm config set --global global-pnpmfile %s` where it is\n", path, path)
-		return 0
-	}
-	if err := run(stderr, "pnpm", "config", "set", "--global", "global-pnpmfile", path); err != nil {
-		fmt.Fprintf(stderr, "hook: %v\n", err)
-		return 1
+	for _, f := range files {
+		if err := writePnpmSetting(f, path); err != nil {
+			fmt.Fprintf(stderr, "hook: %v\n", err)
+			return 1
+		}
 	}
 	fmt.Fprintf(stderr, "pnpm now checks every package with fastvuln before installing it (%s)\n", path)
 	return 0
+}
+
+// pnpmConfigFiles are the global files pnpm reads global-pnpmfile from, as
+// {path, key, separator}: pnpm 10 reads only rc, pnpm 11+ only config.yaml,
+// so whichever pnpm a project runs (Corepack may pin an older one) sees it.
+// The directory is resolved the way pnpm's getConfigDir does.
+func pnpmConfigFiles() ([][3]string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return nil, err
+	}
+	dir := filepath.Join(home, ".config", "pnpm")
+	switch xdg, local := os.Getenv("XDG_CONFIG_HOME"), os.Getenv("LOCALAPPDATA"); {
+	case xdg != "":
+		dir = filepath.Join(xdg, "pnpm")
+	case runtime.GOOS == "darwin":
+		dir = filepath.Join(home, "Library", "Preferences", "pnpm")
+	case runtime.GOOS == "windows" && local != "":
+		dir = filepath.Join(local, "pnpm", "config")
+	}
+	return [][3]string{
+		{filepath.Join(dir, "rc"), "global-pnpmfile", "="},
+		{filepath.Join(dir, "config.yaml"), "globalPnpmfile", ":"},
+	}, nil
+}
+
+// readPnpmSetting returns the pnpmfile a pnpm config file sets; empty when
+// none (or the file is missing).
+func readPnpmSetting(f [3]string) string {
+	data, _ := os.ReadFile(f[0])
+	for _, line := range strings.Split(string(data), "\n") {
+		if value, ok := pnpmSettingLine(line, f); ok {
+			if v, err := strconv.Unquote(value); err == nil {
+				return v
+			}
+			return strings.Trim(value, `'"`)
+		}
+	}
+	return ""
+}
+
+// writePnpmSetting sets the pnpmfile in a pnpm config file, or removes it
+// when value is empty, keeping every other line as it was.
+func writePnpmSetting(f [3]string, value string) error {
+	data, err := os.ReadFile(f[0])
+	if os.IsNotExist(err) && value == "" {
+		return nil
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	var out strings.Builder
+	for _, line := range strings.SplitAfter(string(data), "\n") {
+		if _, ok := pnpmSettingLine(line, f); line != "" && !ok {
+			out.WriteString(line)
+			if !strings.HasSuffix(line, "\n") {
+				out.WriteString("\n")
+			}
+		}
+	}
+	if value != "" {
+		if f[2] == ":" {
+			value = " " + strconv.Quote(value) // YAML: a JSON string is a valid scalar
+		}
+		out.WriteString(f[1] + f[2] + value + "\n")
+	}
+	return writeFiles(map[string]string{f[0]: out.String()})
+}
+
+// pnpmSettingLine reports whether line is the top-level pnpmfile setting of
+// f, and its raw value.
+func pnpmSettingLine(line string, f [3]string) (string, bool) {
+	rest, ok := strings.CutPrefix(line, f[1])
+	if !ok {
+		return "", false
+	}
+	rest, ok = strings.CutPrefix(strings.TrimLeft(rest, " \t"), f[2])
+	return strings.TrimSpace(rest), ok
 }
 
 func hookPoetry(action, bin, dir string, stdout, stderr io.Writer) int {
