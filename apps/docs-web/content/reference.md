@@ -35,8 +35,8 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 
 | Flag | Commands | Default | Meaning |
 |---|---|---|---|
-| `--cache-dir` | all but `policy`, `hook` and `shims` | `$FASTVULN_CACHE_DIR`, else the user cache dir + `/fastvuln` | local database root |
-| `--name` | all but `policy`, `hook` and `shims` | `osv` | local database name; one name holds one stream |
+| `--cache-dir` | all but `version`, `policy`, `hook` and `shims` | `$FASTVULN_CACHE_DIR`, else the user cache dir + `/fastvuln` | local database root |
+| `--name` | all but `version`, `service`, `policy`, `hook` and `shims` | `osv` | local database name; one name holds one stream |
 | `--max-age` | check, scan, status | `2h` | a database not confirmed current within this is stale: no finding exits `2` |
 | `--strict` | check, scan | off | any unknown verdict or skipped entry exits `2` |
 | `--json` | every command but the package manager wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), the log's lines (`trace`), or the command result (`policy`, `service`, `hook`, `shims`, `version`). Messages for people stay on stderr |

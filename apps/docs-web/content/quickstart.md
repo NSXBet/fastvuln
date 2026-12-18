@@ -78,7 +78,7 @@ npm lodash@4.17.20: vulnerable
   vuln medium GHSA-xxjr-mmjv-4gpg (aka CVE-2025-13465)
 ```
 
-A reported malicious package is its own kind, listed first. Each line is the kind, the severity, the advisory id and its osv.dev link (left out of these samples); malware records carry no severity score, hence `unknown`:
+A reported malicious package is its own kind, listed first. Each line is the kind, the severity, the advisory id and its osv.dev link (left out of these samples); a malware record carries no severity score of its own, hence `unknown`, unless it is grouped with an advisory that has one: the group shows the worst severity:
 
 ```text
 $ fastvuln check npm flatmap-stream 0.1.1

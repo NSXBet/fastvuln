@@ -51,7 +51,7 @@ A failed sync keeps the previous database answering and records the failure in t
 A query for an ecosystem the database does not hold is never looked at. It exits `2` (reason `no_database`) with or without `--strict`, and every install hook refuses the install. Make sure the stream you sync carries every ecosystem your lockfiles use: `fastvuln sync` prints the shards it installed.
 
 ::: warning Gap
-The public stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`, npm, PyPI and Go by default in the workflows). Check the shard list before you rely on another ecosystem, or run your own publisher.
+The default stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`, npm, PyPI and Go by default in the workflows). Check the shard list before you rely on another ecosystem, or run your own publisher.
 :::
 
 ## 5. Put a hook in front of every install
