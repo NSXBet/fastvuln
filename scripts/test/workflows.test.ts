@@ -25,8 +25,9 @@ describe("the workflows", () => {
   });
 
   test("pin every action to a commit", () => {
-    // `uses: ./` is the action of this checkout, not a third party's.
-    const local = /\buses:\s+\.\/\s*$/;
+    // `uses: ./` is the action of this checkout, and `./.github/workflows/…`
+    // one of its workflows: not a third party's.
+    const local = /\buses:\s+\.\/(\.github\/workflows\/\S+\.ya?ml)?\s*$/;
     expect(offenders((t) => /\buses:\s/.test(t) && !local.test(t) && !/@[0-9a-f]{40}(\s|$)/.test(t))).toEqual([]);
   });
 

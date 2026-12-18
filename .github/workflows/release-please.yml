@@ -1,16 +1,16 @@
 name: Release - Prepare PR
 # Keeps one release PR open: the next version, worked out from the
 # Conventional Commits since the last release, and its CHANGELOG entry.
-# Merging it tags nothing (skip-github-release): the release commit lives off
-# main, so `mise run release` makes it and the tags. See docs/releasing.md.
+# Merging it releases: the "tag" job makes the release commit off main (the
+# CLI pinned to the SDK version, see docs/releasing.md) and its three tags,
+# then "publish" runs "Release - Publish" on them.
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: release-please
@@ -22,6 +22,9 @@ env:
 jobs:
   release-pr:
     runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
     steps:
       - name: Open or update the release PR
         env:
@@ -31,3 +34,94 @@ jobs:
             --token "$GITHUB_TOKEN" \
             --repo-url "$GITHUB_REPOSITORY" \
             --target-branch main
+
+  # A version in the manifest without its tag is a merged release PR not yet
+  # released. A run that failed after the tags were made is re-run by hand
+  # (Re-run failed jobs): this job then finds the tag and only "publish" runs.
+  tag:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - id: version
+        name: Is there a version to release?
+        run: |
+          version="v$(jq -r '."."' .release-please-manifest.json)"
+          if [ "${version}" = v0.0.0 ]; then
+            echo "Nothing released yet."
+          elif git ls-remote --exit-code --tags origin "refs/tags/${version}" >/dev/null; then
+            echo "${version} is already tagged."
+            [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ] && echo "tag=${version}" >> "$GITHUB_OUTPUT"
+          else
+            echo "${version} is to be released."
+            echo "tag=${version}" >> "$GITHUB_OUTPUT"
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.version.outputs.new == 'true'
+        uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+
+      # The same edit `mise run release` makes by hand: apps/cli/go.mod pins the
+      # SDK version and drops the replace, and go.sum gets its hashes.
+      - name: Prepare the release commit
+        if: steps.version.outputs.new == 'true'
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          git switch --detach --quiet
+          bun scripts/release.ts "${TAG}" >/dev/null
+          git diff --stat
+
+      # Made through the API so GitHub signs the commit (Verified), and kept
+      # off main: only the tags point at it. The module tags come first, since
+      # the build of the CLI fetches the SDK at its tag.
+      - name: Commit and tag
+        if: steps.version.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          repo="repos/${GITHUB_REPOSITORY}"
+          entries='[]'
+          for f in apps/cli/go.mod apps/cli/go.sum; do
+            blob="$(base64 -w0 "${f}" | jq -Rs '{content: ., encoding: "base64"}' | gh api "${repo}/git/blobs" --input - --jq .sha)"
+            entries="$(jq -c --arg p "${f}" --arg s "${blob}" '. + [{path: $p, mode: "100644", type: "blob", sha: $s}]' <<<"${entries}")"
+          done
+          tree="$(jq -n --arg b "$(git rev-parse 'HEAD^{tree}')" --argjson t "${entries}" '{base_tree: $b, tree: $t}' | gh api "${repo}/git/trees" --input - --jq .sha)"
+          git add apps/cli/go.mod apps/cli/go.sum
+          [ "${tree}" = "$(git write-tree)" ] || { echo "::error::the API tree ${tree} differs from the local one"; exit 1; }
+          commit="$(jq -n --arg m "chore(release): ${TAG}" --arg t "${tree}" --arg p "$(git rev-parse HEAD)" '{message: $m, tree: $t, parents: [$p]}' | gh api "${repo}/git/commits" --input - --jq .sha)"
+          for t in "packages/fastvuln/${TAG}" "apps/cli/${TAG}" "${TAG}"; do
+            gh api "${repo}/git/refs" -f ref="refs/tags/${t}" -f sha="${commit}" --silent
+            echo "tagged ${t} at ${commit}"
+          done
+
+      # release-please opens no new release PR while a merged one is pending.
+      - name: Mark the release PR as tagged
+        if: steps.version.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create "autorelease: tagged" -R "${GITHUB_REPOSITORY}" --color ededed --force
+          gh pr list -R "${GITHUB_REPOSITORY}" --state merged --label "autorelease: pending" --json number --jq '.[].number' |
+            xargs -r -I{} gh pr edit {} -R "${GITHUB_REPOSITORY}" --remove-label "autorelease: pending" --add-label "autorelease: tagged"
+
+  publish:
+    needs: tag
+    if: needs.tag.outputs.tag != ''
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+    secrets: inherit

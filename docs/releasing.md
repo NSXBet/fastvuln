@@ -129,59 +129,20 @@ gh workflow enable delta.yml -R "$repo"
 gh workflow run build.yml --ref main -R "$repo"
 ```
 
-### 3. Merge the release PR and tag 0.1.0
+### 3. Merge the release PR
 
-`"release-as": "0.1.0"` in `release-please-config.json` forces the first
-version. release-please keeps a PR titled `chore(release): 0.1.0` open with
-the `CHANGELOG.md` entry; dispatch `release-please.yml` if it is missing.
-Check that the three tags are absent on GitHub and the version is unused in
-npm:
+`"initial-version": "0.1.0"` in `release-please-config.json` sets the first
+version; it is ignored once a release exists. release-please keeps a PR
+titled `chore(release): 0.1.0` open with the `CHANGELOG.md` entry; dispatch
+`release-please.yml` if it is missing. Check that the version is unused in
+npm, then merge the PR: the workflow makes the release commit, the three tags
+and the release (see [Cutting a release](#cutting-a-release)).
 
 ```sh
-tag=v0.1.0
-version=${tag#v}
-sdk_tag=packages/fastvuln/$tag
-cli_tag=apps/cli/$tag
-git ls-remote --tags origin "$tag" "$sdk_tag" "$cli_tag"
 for p in fastvuln @nsxbet/fastvuln-{linux,darwin,win32}-{x64,arm64}; do
-  npm view "$p@$version" version --registry="$registry"
+  npm view "$p@0.1.0" version --registry="$registry"
 done
-gh pr list -R "$repo" --label "autorelease: pending"
 ```
-
-Continue only if the tag lookup returned no refs and all seven npm lookups
-returned E404. Review the changelog entry and merge the release PR (see
-[Cutting a release](#cutting-a-release) for its CI checks). Then prepare the
-release commit and tags locally:
-
-```sh
-git fetch origin
-git switch --detach origin/main
-mise run release
-git diff --check
-git diff
-```
-
-Run the `git commit` and three `git tag` commands it prints. Hold the pushes
-and the relabel for step 5. Only `apps/cli/go.mod` and `apps/cli/go.sum`
-should change. Verify and keep this commit off branches.
-
-```sh
-release_sha=$(git rev-parse "$tag^{commit}")
-git show --stat "$release_sha"
-test "$(git rev-parse "$sdk_tag^{commit}")" = "$release_sha"
-test "$(git rev-parse "$cli_tag^{commit}")" = "$release_sha"
-```
-
-Before pushing anything, undo with `git tag -d "$sdk_tag" "$cli_tag" "$tag"`.
-If preparation failed before the commit, run
-`git restore -- apps/cli/go.mod apps/cli/go.sum`. If more PRs land on `main`
-before step 5, rebuild the unpublished tags from the new `origin/main` (the
-manifest still names 0.1.0).
-
-The two module tags enable the public SDK and `go install`. The root tag
-starts `release.yml`, which publishes the GitHub release and seven npm
-packages.
 
 ### 4. Enable and deploy Pages
 
@@ -269,20 +230,19 @@ the same `gh repo edit` command using `--visibility private`. That does
 not recall clones, logs, forks or downloads. Handle any exposure separately.
 [Effects of changing visibility](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/managing-repository-settings/setting-repository-visibility)
 
-Push the Go module tags first. Push the root tag only if both are on GitHub.
-Then run the `gh pr edit` relabel that `mise run release` printed.
+Merge the release PR (step 3) and watch the run it starts:
 
 ```sh
-git push origin "refs/tags/$sdk_tag" "refs/tags/$cli_tag"
-git ls-remote --tags origin "$sdk_tag" "$cli_tag"
-git push origin "refs/tags/$tag"
-gh run list -w release.yml --commit "$release_sha" -e push -L 3 -R "$repo"
+tag=v0.1.0
+version=${tag#v}
+gh run list -w release-please.yml -b main -L 1 -R "$repo"
 ```
 
-Set `release_run` to the run ID for this tag, then watch it.
+Set `release_run` to that run ID, then watch it.
 
 ```sh
 gh run watch "$release_run" --exit-status -R "$repo"
+release_sha=$(gh api "repos/$repo/commits/$tag" --jq .sha)
 ```
 
 Verify the artifacts. Use
@@ -354,10 +314,6 @@ If needed, deprecate each affected npm version with
 `latest` at the fixed version if needed with
 `npm dist-tag add "$p@$fixed_version" latest`. These actions do not recall copies. Remove temporary smoke files.
 
-Once 0.1.0 is out, remove `"release-as": "0.1.0"` from
-`release-please-config.json` through a reviewed PR, or release-please keeps
-proposing 0.1.0.
-
 ### 6. Smoke test as a stranger
 
 On a clean Linux or macOS account, with no repository checkout, credentials
@@ -424,36 +380,32 @@ The version comes from release-please (`release-please-config.json`,
 `.release-please-manifest.json`, `.github/workflows/release-please.yml`). On
 each push to `main` it updates one PR titled `chore(release): X.Y.Z` with the
 next version, computed from the Conventional Commits since the last release,
-and its `CHANGELOG.md` entry. With `skip-github-release: true`, merging the
-PR creates no tag and no GitHub release.
+and its `CHANGELOG.md` entry. Merging the PR is the release; nothing is run
+by hand. The `tag` job of `release-please.yml` sees a manifest version with
+no tag and:
 
-1. Review and merge the release PR. A PR opened with `GITHUB_TOKEN` does not
-   trigger the `CI` workflow, so required checks never report on it: push an
-   empty commit to its branch or re-run the checks by hand.
-2. In a clean checkout, make the release commit from the merged `main`:
+1. Runs `bun scripts/release.ts vX.Y.Z` on a detached `main`, the edit
+   `mise run release` makes locally: `apps/cli/go.mod` requires the SDK
+   version without the `replace`, and `apps/cli/go.sum` gets its hashes.
+2. Creates the release commit through the GitHub API, so GitHub signs it
+   (Verified), and checks that its tree equals the local one.
+3. Creates the tags `packages/fastvuln/vX.Y.Z`, `apps/cli/vX.Y.Z` and
+   `vX.Y.Z` on it, module tags first. The commit stays off every branch.
+4. Moves the merged release PR from `autorelease: pending` to
+   `autorelease: tagged`, so release-please opens the next one.
 
-   ```sh
-   git fetch origin
-   git switch --detach origin/main   # the script refuses to run on a branch
-   mise run release                  # version from the manifest; edits go.mod and go.sum
-   git diff                          # two files, a few lines
-   ```
+Then the `publish` job calls `release.yml` with the tag (see
+[What the workflow does](#what-the-workflow-does)). If the run fails after
+the tags exist, use "Re-run failed jobs": the `tag` job finds the tag and
+hands it to `publish` again.
 
-3. Run the commands it prints, in order: the `git commit` (signed, like every
-   commit on this repository), the three
-   `git tag`, the push of the two module tags, the push of the `v` tag (last:
-   it starts `release.yml`), and the `gh pr edit` that moves the merged
-   release PR from `autorelease: pending` to `autorelease: tagged`.
-   release-please opens no new release PR until then.
-4. `git switch main`.
+A PR opened with `GITHUB_TOKEN` does not trigger the `CI` workflow, so
+required checks never report on it: push an empty commit to its branch or
+re-run the checks by hand before merging.
 
-The script prints the commands; it does not run them. Do not push the
-release commit to a branch and do not merge it. The order matters: the
-workflow builds a commit that requires `packages/fastvuln vX.Y.Z`, so that
-tag has to be on GitHub before the `v` tag starts the run.
-
-To try the pipeline, pass a prerelease version by hand:
-`bun scripts/release.ts v1.2.3-rc.1`. The GitHub release is marked as a
+To try the pipeline, make a prerelease by hand: on a detached `origin/main`,
+`bun scripts/release.ts v1.2.3-rc.1` and run the commands it prints. Pushing
+the `v` tag starts `release.yml`. The GitHub release is marked as a
 prerelease and npm gets the dist-tag `next` instead of `latest`.
 
 Check the result once the public release is up:
@@ -499,20 +451,32 @@ as the release archives.
 
 `.github/workflows/release.yml`, one run at a time (`concurrency`):
 
-1. Checks out the full history and installs Go and Bun with mise. While the
-   repository is private it lets Go read the SDK tag from GitHub; it always
-   names the current and previous tag for GoReleaser.
-2. Runs GoReleaser (pinned in the workflow): builds `fastvuln` for
+1. Checks out the tag and installs Go, Bun and syft with mise. While the
+   repository is private it lets Go read the SDK tag from GitHub.
+2. Runs `govulncheck` on both modules and stops on any known vulnerability
+   the code reaches, in a dependency or in the Go toolchain.
+3. Runs GoReleaser (pinned in the workflow): builds `fastvuln` for
    linux/darwin/windows on amd64/arm64 and `fastvuln-build` for linux,
-   archives them, writes `checksums.txt`, and publishes the GitHub release.
-3. Builds the seven npm package directories from `dist/` with
-   `packages/cli-npm/scripts/build.ts`, the version being the tag without `v`.
-4. Publishes them with `npm publish --access public`, plus `--provenance`
-   when the repository is public, the six
-   platform packages first and `fastvuln` last. A package version that is
-   already on the registry is skipped. A job retry starts with GoReleaser,
-   which can fail if the GitHub release already exists. Do not publish
-   locally without provenance. Use the recovery guidance in step 5.
+   archives them, writes an SPDX and a CycloneDX SBOM per archive and
+   `checksums.txt`, and publishes the GitHub release with all of them.
+4. Builds the seven npm packages from `dist/` with
+   `packages/cli-npm/scripts/build.ts` and packs them into tarballs.
+5. Attests SLSA build provenance (Sigstore, `actions/attest-build-provenance`)
+   for the archives, `checksums.txt`, the SBOMs and the npm tarballs, and
+   uploads the bundle as `fastvuln_X.Y.Z_provenance.sigstore.json`.
+6. Publishes the attested tarballs with `npm publish --access public`, plus
+   `--provenance` when the repository is public, the six platform packages
+   first and `fastvuln` last. A package version that is already on the
+   registry is skipped. A job retry starts with GoReleaser, which can fail if
+   the GitHub release already exists.
+
+Verify any release file, online or with the bundle:
+
+```sh
+gh attestation verify fastvuln_X.Y.Z_linux_amd64.tar.gz --repo NSXBet/fastvuln
+gh attestation verify fastvuln_X.Y.Z_linux_amd64.tar.gz --repo NSXBet/fastvuln \
+  --bundle fastvuln_X.Y.Z_provenance.sigstore.json
+```
 
 ### Why the release is not a draft
 
