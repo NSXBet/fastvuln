@@ -246,8 +246,8 @@ wrapper or use its PATH shim:
 
 ```sh
 fastvuln npx --yes cowsay hello
-fastvuln npm exec --package=cowsay -- cowsay hello
-fastvuln npm create vite@latest
+fastvuln npm exec --yes --package=cowsay -- cowsay hello
+fastvuln npm create --yes vite@latest
 fastvuln uvx pycowsay hello
 fastvuln uv run --no-project --with pycowsay pycowsay hello
 ```
@@ -256,6 +256,11 @@ With npm's `--package` (or npx's `-p`), those specs are dependencies and
 the first positional argument is the binary. Otherwise the first
 positional argument is the package spec. Use `--` with npm exec to keep
 options for the binary separate from options for npm.
+
+In a terminal, a runner that has to install something first needs
+`--yes` (or npm's `yes` setting); without it the wrapper refuses rather
+than let npm prompt. Outside a terminal (CI, cron) npm's own default
+applies.
 
 npm previews in a temporary prefix with lifecycle scripts disabled. For
 a new install the wrapper materializes the checked lock, then runs
@@ -414,7 +419,7 @@ The wrappers above read what a command says it will install. The install proxy l
 
 ```sh
 export FASTVULN_PROXY=1
-fastvuln npx cowsay hello
+fastvuln npx --yes cowsay hello
 fastvuln uvx pycowsay hello
 fastvuln npm install express
 ```
