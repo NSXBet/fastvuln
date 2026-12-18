@@ -120,4 +120,4 @@ requireDatabase(report, { failOnStale: true });
 if (exitCode(report) !== 0) process.exit(exitCode(report));
 ```
 
-`check` and `scan` resolve with the report whatever it says, except when the CLI gives no report at all (a tree with no lockfile, a failed sync): then they throw a `CommandError` with the exit code. Deciding is up to the caller: call `exitCode` or `requireDatabase`.
+`check` and `scan` resolve with the report whatever it says, except when the CLI gives no report at all (a tree with no lockfile): then they throw a `CommandError` with the exit code. A failed sync is not such a case: the report carries it in `report.sync.error` and the check answers from the installed database; only `client.sync()` throws on a failed sync. Deciding is up to the caller: call `exitCode` or `requireDatabase`.
