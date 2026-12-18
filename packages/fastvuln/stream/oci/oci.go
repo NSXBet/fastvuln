@@ -69,10 +69,10 @@ type Backend struct {
 	// actor and a GITHUB_TOKEN with packages:write). Empty = anonymous.
 	Username, Password string
 	// Credentials, if set and Username and Password are empty, is asked once
-	// for them when the registry refuses an anonymous token: a private stream
-	// then needs no setup when the caller can find one. Empty answers keep
-	// the request anonymous.
-	Credentials func(ctx context.Context) (username, password string)
+	// for candidates when the registry refuses an anonymous token: a private
+	// stream then needs no setup when the caller can find one. They are tried
+	// in order until the registry takes one. None keeps the request anonymous.
+	Credentials func(ctx context.Context) []Credential
 	// Source, if set, is written as the manifest's
 	// org.opencontainers.image.source annotation, which links a GHCR package
 	// to its repository.
@@ -83,11 +83,14 @@ type Backend struct {
 	mu    sync.Mutex
 	auth  string                                           // Authorization header value from the last challenge
 	asked bool                                             // Credentials was called; its answer is in found
-	found [2]string                                        // username and password Credentials gave
+	found []Credential                                     // what Credentials gave, the one the registry took first
 	sleep func(ctx context.Context, d time.Duration) error // throttle backoff; nil = real timer (tests replace it)
 }
 
 var _ stream.Backend = (*Backend)(nil)
+
+// Credential is a username and password for a registry.
+type Credential struct{ Username, Password string }
 
 // Parse reads a reference like "ghcr.io/nsxbet/fastvuln-bundle:current". A
 // registry without a scheme is https; "http://127.0.0.1:5000/x/y:t" is plain
@@ -488,8 +491,8 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 	switch strings.ToLower(scheme) {
 	case "basic":
 		u, p := b.Username, b.Password
-		if u == "" && p == "" {
-			u, p = b.fallback(ctx)
+		if c := b.candidates(ctx); u == "" && p == "" && len(c) > 0 {
+			u, p = c[0].Username, c[0].Password
 		}
 		if u == "" && p == "" {
 			return fmt.Errorf("%w: %s wants a username and password", ErrUnauthorized, b)
@@ -539,20 +542,27 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 }
 
 // token asks the realm for a token with the configured credentials. An
-// anonymous request the registry refuses is asked once more with what
-// Credentials gives.
+// anonymous request the registry refuses is asked again with each candidate
+// Credentials gives, until one is taken.
 func (b *Backend) token(ctx context.Context, realm string) (*http.Response, error) {
 	resp, err := b.tokenRequest(ctx, realm, b.Username, b.Password)
-	if err != nil || b.Username != "" || b.Password != "" ||
-		(resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) {
+	if err != nil || b.Username != "" || b.Password != "" || !refused(resp) {
 		return resp, err
 	}
-	u, p := b.fallback(ctx)
-	if u == "" && p == "" {
-		return resp, nil
+	for _, c := range b.candidates(ctx) {
+		drain(resp)
+		if resp, err = b.tokenRequest(ctx, realm, c.Username, c.Password); err != nil || !refused(resp) {
+			if err == nil {
+				b.prefer(c)
+			}
+			return resp, err
+		}
 	}
-	drain(resp)
-	return b.tokenRequest(ctx, realm, u, p)
+	return resp, nil
+}
+
+func refused(resp *http.Response) bool {
+	return resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden
 }
 
 func (b *Backend) tokenRequest(ctx context.Context, realm, user, pass string) (*http.Response, error) {
@@ -570,18 +580,26 @@ func (b *Backend) tokenRequest(ctx context.Context, realm, user, pass string) (*
 	return resp, nil
 }
 
-// fallback asks Credentials once and remembers the answer.
-func (b *Backend) fallback(ctx context.Context) (string, string) {
+// candidates asks Credentials once and remembers the answer.
+func (b *Backend) candidates(ctx context.Context) []Credential {
 	if b.Credentials == nil {
-		return "", ""
+		return nil
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !b.asked {
-		b.found[0], b.found[1] = b.Credentials(ctx)
+		b.found = b.Credentials(ctx)
 		b.asked = true
 	}
-	return b.found[0], b.found[1]
+	return b.found
+}
+
+// prefer keeps only the candidate the registry took, so the next challenge
+// tries it alone.
+func (b *Backend) prefer(c Credential) {
+	b.mu.Lock()
+	b.found = []Credential{c}
+	b.mu.Unlock()
 }
 
 func (b *Backend) setAuth(v string) {

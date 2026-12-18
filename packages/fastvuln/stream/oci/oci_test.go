@@ -220,7 +220,7 @@ func TestAnonymousConsumer(t *testing.T) {
 }
 
 // A private stream: the anonymous token is refused, so the backend asks
-// Credentials once and pulls with what it gives.
+// Credentials once and pulls with the first candidate the registry takes.
 func TestPrivatePullAsksCredentials(t *testing.T) {
 	ctx := context.Background()
 	r := newFakeRegistry(t)
@@ -239,7 +239,10 @@ func TestPrivatePullAsksCredentials(t *testing.T) {
 	asked := 0
 	be := r.backend("nsxbet/fastvuln-bundle")
 	be.Username, be.Password = "", ""
-	be.Credentials = func(context.Context) (string, string) { asked++; return user, pass }
+	be.Credentials = func(context.Context) []Credential {
+		asked++
+		return []Credential{{"x", "no-read-access"}, {user, pass}}
+	}
 	got, _, err := New(be).Download(ctx)
 	if err != nil || got.Sha256 != p.Sha256 {
 		t.Fatalf("with Credentials: Download = %+v, %v", got, err)

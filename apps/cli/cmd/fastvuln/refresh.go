@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -110,21 +111,31 @@ func (f ociFlags) store() (*stream.Store, error) {
 	return oci.New(be), nil
 }
 
-// githubToken is $GH_TOKEN, else $GITHUB_TOKEN, else the gh CLI's login. GHCR
-// takes any username with a token that has read:packages.
-func githubToken(ctx context.Context) (string, string) {
+// githubToken lists $GH_TOKEN, $GITHUB_TOKEN and the gh CLI's login, in that
+// order and without repeats: a set token without read:packages must not hide
+// a gh login that has it. GHCR takes any username with a token.
+func githubToken(ctx context.Context) []oci.Credential {
+	var tokens []string
 	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
-		if t := os.Getenv(k); t != "" {
-			return "fastvuln", t
-		}
+		tokens = append(tokens, os.Getenv(k))
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com").Output()
-	if t := strings.TrimSpace(string(out)); err == nil && t != "" {
-		return "fastvuln", t
+	gh := exec.CommandContext(ctx, ghPath(), "auth", "token", "--hostname", "github.com")
+	// Without the two variables: gh would answer with them, not its login.
+	gh.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		return strings.HasPrefix(kv, "GH_TOKEN=") || strings.HasPrefix(kv, "GITHUB_TOKEN=")
+	})
+	if out, err := gh.Output(); err == nil {
+		tokens = append(tokens, strings.TrimSpace(string(out)))
 	}
-	return "", ""
+	var creds []oci.Credential
+	for _, t := range tokens {
+		if t != "" && !slices.Contains(creds, oci.Credential{Username: "fastvuln", Password: t}) {
+			creds = append(creds, oci.Credential{Username: "fastvuln", Password: t})
+		}
+	}
+	return creds
 }
 
 func envBool(name string) bool {
@@ -133,4 +144,18 @@ func envBool(name string) bool {
 		return true
 	}
 	return false
+}
+
+// ghPath is gh from PATH, else from where Homebrew puts it: a launchd agent
+// or systemd timer runs with a PATH that rarely has it.
+func ghPath() string {
+	if p, err := exec.LookPath("gh"); err == nil {
+		return p
+	}
+	for _, p := range []string{"/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/home/linuxbrew/.linuxbrew/bin/gh"} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "gh"
 }
