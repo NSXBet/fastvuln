@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha512"
 	"encoding/json"
@@ -61,6 +62,13 @@ func npmRunnerConfig(ctx context.Context, npm, cwd string, flags, env []string) 
 		}
 	}
 	s := npmRunnerSettings{registry: get("registry"), cache: get("cache"), prefix: get("prefix"), ignoreScripts: active("ignore-scripts")}
+	if s.cache == "" || s.prefix == "" {
+		// The JSON listing omits a value npm would redact, such as a path
+		// with a UUID-shaped segment; the long listing prints it redacted.
+		if long, err := installproxy.ReadNpmInstallSettings(ctx, installproxy.Env(cmd.Env), cwd, npm, flags); err == nil {
+			s.cache, s.prefix = cmp.Or(s.cache, long.Cache), cmp.Or(s.prefix, long.Prefix)
+		}
+	}
 	if get("location") == "global" || s.registry == "" || !filepath.IsAbs(s.cache) || !filepath.IsAbs(s.prefix) {
 		return s, runnerRefusal("cannot verify npm runner registry, cache, or prefix")
 	}

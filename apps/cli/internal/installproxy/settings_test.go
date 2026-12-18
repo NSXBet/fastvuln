@@ -177,3 +177,48 @@ func TestReadNpmSettingsDoesNotTreatOmittedProxyAsUnset(t *testing.T) {
 		}
 	}
 }
+
+// npm prints a UUID-shaped path segment as ***, even in npm prefix.
+func TestReadNpmPathsUndoRedaction(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell stand-in for npm")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := filepath.Join(base, "eaeaf492-4bfb-450c-8d2f-3a310c1e21b1", "proj")
+	for _, dir := range []string{project, filepath.Join(base, "not-a-uuid")} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	redacted := filepath.Join(base, "***", "proj")
+	npm := filepath.Join(t.TempDir(), "npm")
+	script := "#!/bin/sh\nif [ \"$1\" = prefix ]; then printf '%s\\n' '" + redacted + "'; exit; fi\n" +
+		"printf '%s\\n' 'global = false' 'location = \"user\"' 'package-lock = true' 'save = true' " +
+		"'cache = \"" + redacted + "/cache\"' 'userconfig = \"" + redacted + "/.npmrc\"' " +
+		"'; \"project\" config from " + redacted + "/.npmrc'\n"
+	if err := os.WriteFile(npm, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	root, err := ReadNpmProjectRoot(context.Background(), Env{}, project, npm, nil)
+	if err != nil || root != project {
+		t.Fatalf("root %q, %v: want %q", root, err, project)
+	}
+	s, err := ReadNpmInstallSettings(context.Background(), Env{}, project, npm, nil)
+	rc := filepath.Join(project, ".npmrc")
+	if err != nil || s.ProjectConfig != rc || s.UserConfig != rc || s.Cache != filepath.Join(project, "cache") {
+		t.Fatalf("settings %+v, %v", s, err)
+	}
+	// Two candidates: npm's answer cannot be told apart, so fail closed.
+	if err := os.MkdirAll(filepath.Join(base, "0b8d2f7c-1c2a-4e7f-9d3b-5a6c7e8f9a0b", "proj"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if root, err := ReadNpmProjectRoot(context.Background(), Env{}, project, npm, nil); err == nil {
+		t.Fatalf("ambiguous redacted root resolved to %q", root)
+	}
+	if _, err := ReadNpmInstallSettings(context.Background(), Env{}, project, npm, nil); err == nil {
+		t.Fatal("ambiguous redacted project config accepted")
+	}
+}

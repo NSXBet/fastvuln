@@ -2,6 +2,8 @@ package main
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
 	"net/http/httptest"
 	"net/url"
 	"slices"
@@ -38,6 +40,29 @@ func TestPackageRunnerDispatch(t *testing.T) {
 				t.Fatalf("want a %s package runner plan, got %+v, %v", tt.ecosystem, plan, err)
 			}
 		})
+	}
+}
+
+// npm's JSON listing drops a path its redaction would change, such as a
+// cache under a UUID-shaped directory; read it from the long listing.
+func TestNpmRunnerConfigReadsRedactedCache(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	uuidDir := filepath.Join(base, "eaeaf492-4bfb-450c-8d2f-3a310c1e21b1")
+	if err := os.Mkdir(uuidDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	npm := fakePythonTool(t, `case "$*" in
+*--long*) printf '%s\n' 'global = false' 'location = "user"' 'package-lock = true' 'save = true' 'cache = "`+base+`/***/cache"';;
+*) printf '%s\n' '{"allow-git":"none","allow-remote":"none","allow-directory":"none","allow-file":"none",
+"registry":"https://registry.npmjs.org/","prefix":"/usr/local","strict-ssl":true,"ca":null,"proxy":null,"https-proxy":null}';;
+esac
+`)
+	s, err := npmRunnerConfig(t.Context(), npm, base, nil, nil)
+	if err != nil || s.cache != filepath.Join(uuidDir, "cache") {
+		t.Fatalf("cache %q, %v", s.cache, err)
 	}
 }
 
