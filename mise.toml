@@ -3,6 +3,7 @@ go = "1.26.12"
 golangci-lint = "2.15.0"
 bun = "1.4.5"
 shellcheck = "0.11.0"
+syft = "1.57.2" # GoReleaser writes the release SBOMs with it
 
 [settings]
 minimum_release_age = "7d"

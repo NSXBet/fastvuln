@@ -50,6 +50,19 @@ archives:
 checksum:
   name_template: checksums.txt
 
+# One SPDX and one CycloneDX document per archive, from the Go build info of
+# the binary inside (syft). They are release assets, are listed in
+# checksums.txt and are covered by the release's build provenance.
+sboms:
+  - id: spdx
+    artifacts: archive
+    documents: ["{{ .ArtifactName }}.sbom.spdx.json"]
+    args: ["$artifact", "--output", "spdx-json=$document"]
+  - id: cyclonedx
+    artifacts: archive
+    documents: ["{{ .ArtifactName }}.sbom.cdx.json"]
+    args: ["$artifact", "--output", "cyclonedx-json=$document"]
+
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot+{{ .ShortCommit }}"
 
