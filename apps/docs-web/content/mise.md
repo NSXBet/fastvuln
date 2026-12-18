@@ -56,7 +56,7 @@ postinstall = [
 
 The shim directory is written out so the same file works on every machine. Without `--dir`, `fastvuln shims install` uses `fastvuln/shims` in your user config directory (`~/.config` on Linux, `~/Library/Application Support` on macOS). `fastvuln shims print` shows the directory and both snippets without changing anything.
 
-Bun is the one piece mise cannot set up. Its scanner is a project setting: add the package, then point `bunfig.toml` at it, as the [Bun scanner](bun.md) page says:
+Bun is the one piece mise cannot set up. Its scanner is a project setting: add the package (it is not on npm yet, see the [Bun scanner](bun.md) page), then point `bunfig.toml` at it, as the [Bun scanner](bun.md) page says:
 
 ```toml
 # bunfig.toml

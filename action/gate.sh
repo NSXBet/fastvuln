@@ -142,7 +142,7 @@ esac
 
 ### A malware report: do not treat this as a routine upgrade
 
-- If a teammate pushed this, check whether a developer or CI machine installed dependencies when the lockfile changed or after the package entered it. Check build logs, shell history, `fastvuln stats --events --since 168h` and `fastvuln status`. Isolate any machine that may have run the package and rotate credentials it could access.
+- If a teammate pushed this, check whether a developer or CI machine installed dependencies when the lockfile changed or after the package entered it. Check build logs, shell history, `fastvuln stats --events --since 168h` (times and exit codes of past checks) and `fastvuln status`. Isolate any machine that may have run the package and rotate credentials it could access.
 - If the author is someone you do not know, assume it is deliberate: do not merge, do not run the branch with secrets, and report the package to its registry.
 - The advisory publication date does not rule out exposure.
 EOF

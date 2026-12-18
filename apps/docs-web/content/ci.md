@@ -74,6 +74,8 @@ jobs:
           bun install --frozen-lockfile
 ```
 
+While the fastvuln repository is private, other repositories cannot use the action, and the release downloads and the raw `install.sh` link return 404 without a token. Until it is public, point `release-origin` at a mirror of the release files; provenance verification still applies.
+
 List the exact lockfiles your frozen install consumes, relative to the checkout. Keep the shadow-file guards, including symlinks. The Bun example scans only `bun.lock` and rejects the legacy binary path. A package-lock-only gate must reject `npm-shrinkwrap.json` because npm can use it instead and the scan can report zero packages. For multiple installs, separate paths with commas, for example `web/bun.lock,api/uv.lock`. A lockfile found as a symlink is reported as unreadable, not silently skipped.
 
 Let the job stop if the gate fails. A passing gate still only covers
@@ -118,7 +120,7 @@ lockfile gate itself does not run package resolution.
 
 | Input | Default | What it does |
 |---|---|---|
-| `version` | required | the release to install, such as `v1.2.3`. Scanning and shims require `v0.1.0` or newer |
+| `version` | required | the release to install, such as `v1.2.3`. Scanning and shims require `v0.1.1` or newer: the attestation of `v0.1.0` does not name its tag, so the install check refuses it |
 | `release-origin` | GitHub releases | optional release mirror. The archive must still pass provenance verification |
 | `path` | `.` | a directory or a lockfile to scan when `lockfiles` is unset |
 | `lockfiles` | unset | comma-separated exact lockfile paths, with no separator spaces. Overrides `path` |
@@ -224,7 +226,7 @@ A pull request that changes a lockfile can fail a gate the author's machine neve
 
 **A developer's pull request with malware.** Find out whether an install ran on each developer or CI machine while generating the lockfile or after the package entered the lockfile. Check shell history, CI logs and `git log` for the lockfile. The advisory publication date does not rule out exposure, even if it came after the lockfile commit.
 
-Check whether the install reached the package or was blocked. `fastvuln stats --events --since 168h` lists recent check events with timestamps, triggers, exit codes and advisory IDs. `fastvuln status` shows the current database age and the last sync. Missing check records do not prove that nothing ran.
+Check whether the install reached the package or was blocked. `fastvuln stats --events --since 168h` lists recent check events with timestamps, triggers, exit codes and finding counts; the event log keeps no advisory IDs, so take those from the job log or the report. `fastvuln status` shows the current database age and the last sync. Missing check records do not prove that nothing ran.
 
 If an install could have run the package and you cannot rule out execution, isolate the affected machine and rotate credentials it could access, including registry tokens, cloud keys, SSH keys and CI secrets. If the evidence shows no install reached the package on a machine, the lockfile finding alone is not evidence that machine was exposed.
 
