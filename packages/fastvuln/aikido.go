@@ -350,10 +350,8 @@ func decodeAikido(ctx context.Context, body []byte, ecosystem string, rows *int,
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		(*rows)++
-		if *rows > MaxSourceRecords {
-			return 0, fmt.Errorf("pair exceeds %d rows", MaxSourceRecords)
-		}
+		// Raw rows need no own cap: each is decoded and dropped in turn, and
+		// MaxSourceDownloadBytes already bounds how many a body can hold.
 		var row *struct {
 			Name    json.RawMessage `json:"package_name"`
 			Version json.RawMessage `json:"version"`
@@ -373,6 +371,10 @@ func decodeAikido(ctx context.Context, body []byte, ecosystem string, rows *int,
 		}
 		if r.Version == "*" {
 			r.AllVersions, r.Version = true, ""
+		}
+		(*rows)++
+		if *rows > MaxSourceRecords {
+			return 0, fmt.Errorf("pair exceeds %d MALWARE rows", MaxSourceRecords)
 		}
 		if err := yield(r); err != nil {
 			return 0, fmt.Errorf("invalid MALWARE row %d", dropped+accepted+1)

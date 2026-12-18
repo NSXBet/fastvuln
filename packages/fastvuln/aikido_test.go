@@ -452,3 +452,23 @@ func BenchmarkAikidoCheck(b *testing.B) {
 		})
 	}
 }
+
+func TestAikidoRecordCapCountsOnlyMalwareRows(t *testing.T) {
+	other := strings.Repeat(`{"package_name":"ignored","version":"*","reason":"TELEMETRY"},`, fastvuln.MaxSourceRecords)
+	f := serveAikido(t, `[`+other+`{"package_name":"evil","version":"1.0.0","reason":"MALWARE"}]`, aikidoPyPIBody)
+	_, db := testDatabases(t, time.Now)
+	res, err := db.SyncAikido(t.Context(), f.a, fastvuln.SyncOptions{})
+	if err != nil || res.Outcome != fastvuln.SyncInstalled || res.State.ShardRecordCounts["npm"] != 1 {
+		t.Fatalf("feed with %d non-malware rows was not accepted: %+v, %v", fastvuln.MaxSourceRecords, res, err)
+	}
+
+	malware := make([]string, 0, fastvuln.MaxSourceRecords+1)
+	for i := range fastvuln.MaxSourceRecords + 1 {
+		malware = append(malware, fmt.Sprintf(`{"package_name":"m%d","version":"1.0.0","reason":"MALWARE"}`, i))
+	}
+	f = serveAikido(t, `[`+strings.Join(malware, ",")+`]`, aikidoPyPIBody)
+	_, db = testDatabases(t, time.Now)
+	if _, err := db.SyncAikido(t.Context(), f.a, fastvuln.SyncOptions{}); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("exceeds %d MALWARE rows", fastvuln.MaxSourceRecords)) {
+		t.Fatalf("feed over the MALWARE row cap was accepted: %v", err)
+	}
+}
