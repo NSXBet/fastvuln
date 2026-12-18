@@ -1,0 +1,33 @@
+name: Security - govulncheck
+
+# Known vulnerabilities the code reaches, in a dependency or in the Go
+# toolchain. Daily as well: an advisory can land with no change here, and the
+# release stops on the same check.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GOVULNCHECK_VERSION: v1.11.0
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-26.04
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [packages/fastvuln, apps/cli]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      - working-directory: ${{ matrix.module }}
+        run: go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...

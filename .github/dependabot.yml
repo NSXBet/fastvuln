@@ -1,0 +1,22 @@
+# Weekly updates, each version at least a week old: the same wait mise.toml
+# sets for tools (minimum_release_age).
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directories: [/packages/fastvuln, /apps/cli]
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      go: { patterns: ["*"] }
+  - package-ecosystem: bun
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      js: { patterns: ["*"] }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 7 }
+    groups:
+      actions: { patterns: ["*"] }
