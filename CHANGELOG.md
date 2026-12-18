@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.1.1](https://github.com/NSXBet/fastvuln/compare/v0.1.0...v0.1.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **aikido:** count only kept MALWARE rows against the record cap ([c7513d2](https://github.com/NSXBet/fastvuln/commit/c7513d2cee90a8c851d82a42b25e99a2d33a5e3b))
+* **hook:** register the pnpm hook where pnpm 10 and 11+ read it ([86fb55b](https://github.com/NSXBet/fastvuln/commit/86fb55b78caf606e960fa0e6a4b10b8bcd0d4e45))
+* **npm:** read the project root and cache where npm does not redact them ([8b2fd35](https://github.com/NSXBet/fastvuln/commit/8b2fd3523baa9acaabcfc02cfc757a12970d0fc9))
+* **source:** raise the feed limits past the live Aikido feed ([baf82b2](https://github.com/NSXBet/fastvuln/commit/baf82b2fb277dea92d47e5ae30851ac5c66e822c))
+* **stats:** attribute sync time to its phases ([147be51](https://github.com/NSXBet/fastvuln/commit/147be51ed7e92d1c84e422eab13e73225431beb4))
+
 ## 0.1.0 (2026-12-18)
 
 
