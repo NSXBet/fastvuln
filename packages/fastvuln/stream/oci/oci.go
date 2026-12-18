@@ -512,17 +512,9 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 		q.Set("scope", s)
 	}
 	realm.RawQuery = q.Encode()
-	resp, err := b.tokenRequest(ctx, realm.String(), b.Username, b.Password)
+	resp, err := b.token(ctx, realm.String())
 	if err != nil {
 		return err
-	}
-	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && b.Username == "" && b.Password == "" {
-		if u, p := b.fallback(ctx); u != "" || p != "" {
-			drain(resp)
-			if resp, err = b.tokenRequest(ctx, realm.String(), u, p); err != nil {
-				return err
-			}
-		}
 	}
 	defer drain(resp)
 	if resp.StatusCode != http.StatusOK {
@@ -544,6 +536,23 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 	}
 	b.setAuth("Bearer " + t)
 	return nil
+}
+
+// token asks the realm for a token with the configured credentials. An
+// anonymous request the registry refuses is asked once more with what
+// Credentials gives.
+func (b *Backend) token(ctx context.Context, realm string) (*http.Response, error) {
+	resp, err := b.tokenRequest(ctx, realm, b.Username, b.Password)
+	if err != nil || b.Username != "" || b.Password != "" ||
+		(resp.StatusCode != http.StatusUnauthorized && resp.StatusCode != http.StatusForbidden) {
+		return resp, err
+	}
+	u, p := b.fallback(ctx)
+	if u == "" && p == "" {
+		return resp, nil
+	}
+	drain(resp)
+	return b.tokenRequest(ctx, realm, u, p)
 }
 
 func (b *Backend) tokenRequest(ctx context.Context, realm, user, pass string) (*http.Response, error) {
