@@ -26,14 +26,32 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      # release-please stops collecting commits at the commit its last release
+      # tag points to. That is the release commit, off main, so it would never
+      # stop: last-release-sha names its parent, the merged release PR on
+      # main. The CLI has no flag for it, hence the library.
       - name: Open or update the release PR
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          npx --yes "release-please@${RELEASE_PLEASE_VERSION}" release-pr \
-            --token "$GITHUB_TOKEN" \
-            --repo-url "$GITHUB_REPOSITORY" \
-            --target-branch main
+          version=$(gh api "repos/${GITHUB_REPOSITORY}/contents/.release-please-manifest.json?ref=main" \
+            -H "Accept: application/vnd.github.raw" | jq -r '."."')
+          last=""
+          if [ "${version}" != 0.0.0 ]; then
+            last=$(gh api "repos/${GITHUB_REPOSITORY}/commits/v${version}" --jq '.parents[0].sha' 2>/dev/null || true)
+          fi
+          echo "Last release: v${version} on main at ${last:-unknown (not tagged yet)}"
+          npm install --no-save --prefix "${RUNNER_TEMP}/release-please" "release-please@${RELEASE_PLEASE_VERSION}"
+          RP="${RUNNER_TEMP}/release-please/node_modules/release-please" LAST="${last}" node -e '
+            const { GitHub, Manifest } = require(process.env.RP);
+            (async () => {
+              const [owner, repo] = process.env.GITHUB_REPOSITORY.split("/");
+              const github = await GitHub.create({ owner, repo, token: process.env.GITHUB_TOKEN });
+              const overrides = process.env.LAST ? { lastReleaseSha: process.env.LAST } : {};
+              const manifest = await Manifest.fromManifest(github, "main", undefined, undefined, overrides);
+              for (const pr of await manifest.createPullRequests()) if (pr) console.log(`release PR #${pr.number}: ${pr.title}`);
+            })().catch((e) => { console.error(e); process.exit(1); });'
 
   # A version in the manifest without its tag is a merged release PR not yet
   # released. A run that failed after the tags were made is re-run by hand

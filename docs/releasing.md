@@ -132,7 +132,10 @@ gh workflow run build.yml --ref main -R "$repo"
 ### 3. Merge the release PR
 
 `"initial-version": "0.1.0"` in `release-please-config.json` sets the first
-version; it is ignored once a release exists. release-please keeps a PR
+version; it is ignored once a release exists. A release tag points at the
+release commit, which is off main, so the workflow passes release-please the
+tag commit's parent (the merged release PR) as `last-release-sha`; without
+it the next PR would list every commit since the first. release-please keeps a PR
 titled `chore(release): 0.1.0` open with the `CHANGELOG.md` entry; dispatch
 `release-please.yml` if it is missing. Check that the version is unused in
 npm, then merge the PR: the workflow makes the release commit, the three tags
