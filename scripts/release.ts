@@ -147,7 +147,18 @@ function sdkFiles(root: string): File[] {
     }
     files.push({ name, data: readFileSync(join(root, path)) });
   }
-  return files;
+  const license = git("-C", root, "ls-files", "-s", "-z", "--", "LICENSE").split("\0").filter(Boolean)[0];
+  if (license?.startsWith("120000")) throw new Error("LICENSE is a symlink: not handled");
+  return withRootLicense(files, license ? readFileSync(join(root, "LICENSE")) : undefined);
+}
+
+// withRootLicense adds the repository's root LICENSE to a module in a
+// subdirectory that has none, as go does when it zips a module from git
+// (cmd/go/internal/modfetch/coderepo.go). Leaving it out gives a go.sum hash
+// that no download matches.
+export function withRootLicense(files: File[], rootLicense: Uint8Array | undefined): File[] {
+  if (!rootLicense || files.some((f) => f.name === "LICENSE")) return files;
+  return [...files, { name: "LICENSE", data: rootLicense }];
 }
 
 export function main(argv: string[]): number {

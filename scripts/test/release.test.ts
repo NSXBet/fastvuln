@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { addGoSum, checkVersion, manifestVersion, moduleHashes, rewriteGoMod, SDK_MODULE, tagCommands } from "../release.ts";
+import { addGoSum, checkVersion, manifestVersion, moduleHashes, rewriteGoMod, SDK_MODULE, tagCommands, withRootLicense } from "../release.ts";
 
 const enc = (s: string) => new TextEncoder().encode(s);
 
@@ -65,6 +65,20 @@ describe("moduleHashes", () => {
   });
   test("needs a go.mod", () => {
     expect(() => moduleHashes("example.com/m", "v1.2.3", [{ name: "a.go", data: enc("") }])).toThrow("go.mod");
+  });
+});
+
+describe("withRootLicense", () => {
+  const mod = [{ name: "go.mod", data: enc("module example.com/m\n") }];
+  test("adds the root LICENSE to a module without one", () => {
+    expect(withRootLicense(mod, enc("MIT")).map((f) => f.name)).toEqual(["go.mod", "LICENSE"]);
+  });
+  test("keeps the module's own LICENSE", () => {
+    const own = [...mod, { name: "LICENSE", data: enc("own") }];
+    expect(withRootLicense(own, enc("MIT"))).toBe(own);
+  });
+  test("adds nothing when the repository has no LICENSE", () => {
+    expect(withRootLicense(mod, undefined)).toBe(mod);
   });
 });
 
