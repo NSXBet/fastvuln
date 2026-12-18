@@ -231,14 +231,15 @@ describe("resolve.sh", () => {
 
   test("rejects releases older than the gate and shim protocol", () => {
     for (const mode of [{ INPUT_SCAN: "true", INPUT_SHIMS: "false" }, { INPUT_SCAN: "false", INPUT_SHIMS: "true" }]) {
-      const r = resolve({ INPUT_VERSION: "v0.99.0", ...mode });
+      const r = resolve({ INPUT_VERSION: "v0.0.9", ...mode });
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain("requires fastvuln v1.0.0 or newer");
+      expect(r.stdout).toContain("requires fastvuln v0.1.0 or newer");
       expect(r.files.output).toBe("");
     }
+    expect(resolve({ INPUT_VERSION: "v0.1.0" }).code).toBe(0);
+    expect(resolve({ INPUT_VERSION: "v0.1.0-rc.1" }).code).toBe(1);
+    expect(resolve({ INPUT_VERSION: "v0.1.1-snapshot+abcdef" }).code).toBe(0);
     expect(resolve({ INPUT_VERSION: "v1.0.0" }).code).toBe(0);
-    expect(resolve({ INPUT_VERSION: "v1.0.0-rc.1" }).code).toBe(1);
-    expect(resolve({ INPUT_VERSION: "v1.0.1-snapshot+abcdef" }).code).toBe(0);
   });
 
   test("refuses a version that is not a release tag", () => {

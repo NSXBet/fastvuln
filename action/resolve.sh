@@ -1,7 +1,7 @@
 #!/bin/sh
 # Validate inputs before any other step consumes them.
 set -eu
-MIN_CLI_VERSION=v1.0.0
+MIN_CLI_VERSION=v0.1.0
 
 fail() {
   printf '::error title=fastvuln::%s\n' "$*"

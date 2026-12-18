@@ -118,7 +118,7 @@ lockfile gate itself does not run package resolution.
 
 | Input | Default | What it does |
 |---|---|---|
-| `version` | required | the release to install, such as `v1.2.3`. Scanning and shims require `v1.0.0` or newer |
+| `version` | required | the release to install, such as `v1.2.3`. Scanning and shims require `v0.1.0` or newer |
 | `release-origin` | GitHub releases | optional release mirror. The archive must still pass provenance verification |
 | `path` | `.` | a directory or a lockfile to scan when `lockfiles` is unset |
 | `lockfiles` | unset | comma-separated exact lockfile paths, with no separator spaces. Overrides `path` |
