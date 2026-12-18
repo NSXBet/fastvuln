@@ -1,8 +1,17 @@
 name: Release - Publish
 
+# Called by "Release - Prepare PR" once the release PR is merged and the
+# tags exist. A tag pushed by hand (a prerelease such as v1.2.3-rc.1, see
+# docs/releasing.md) runs it too.
 on:
   push:
     tags: ["v*"]
+  workflow_call:
+    inputs:
+      tag:
+        description: the release tag, vX.Y.Z
+        required: true
+        type: string
 
 # Two tags pushed together run one after the other, never interleaved.
 concurrency:
@@ -16,6 +25,8 @@ permissions:
 
 env:
   GORELEASER_VERSION: v2.20.5
+  GOVULNCHECK_VERSION: v1.11.0
+  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   release:
@@ -23,6 +34,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           fetch-depth: 0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
 
@@ -38,34 +50,68 @@ jobs:
           git config --global url."https://x-access-token:${GITHUB_TOKEN}@github.com/NSXBet/fastvuln".insteadOf "https://github.com/NSXBet/fastvuln"
           echo "GOPRIVATE=github.com/NSXBet/fastvuln" >> "$GITHUB_ENV"
 
+      # Nothing is published with a known vulnerability the code reaches, in a
+      # dependency or in the Go toolchain it is built with.
+      - name: No reachable known vulnerability
+        run: |
+          for dir in packages/fastvuln apps/cli; do
+            (cd "${dir}" && go run "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}" ./...)
+          done
+
       # The release commit carries three tags (see docs/releasing.md) and is
       # not a descendant of the previous release's commit, so GoReleaser cannot
       # work out the current and the previous tag by itself: say which they are.
       - name: Name the tags
         run: |
-          echo "GORELEASER_CURRENT_TAG=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
-          previous="$(git -c versionsort.suffix=- tag --list 'v[0-9]*' --sort=-version:refname | awk -v cur="${GITHUB_REF_NAME}" 'found { print; exit } $0 == cur { found = 1 }')"
+          echo "GORELEASER_CURRENT_TAG=${TAG}" >> "$GITHUB_ENV"
+          previous="$(git -c versionsort.suffix=- tag --list 'v[0-9]*' --sort=-version:refname | awk -v cur="${TAG}" 'found { print; exit } $0 == cur { found = 1 }')"
           echo "GORELEASER_PREVIOUS_TAG=${previous}" >> "$GITHUB_ENV"
 
+      # Archives, checksums.txt and an SPDX and a CycloneDX SBOM per archive
+      # (.goreleaser.yaml), uploaded to the GitHub release.
       - name: GoReleaser
         run: go run github.com/goreleaser/goreleaser/v2@"${GORELEASER_VERSION}" release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Attest the CLI archives
-        uses: actions/attest-build-provenance@96278af6caaf10aea03fd8d33a09a777ca52d62f # v3.2.0
+      - name: Build the npm packages
+        id: npm
+        run: |
+          version="${TAG#v}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          set -o pipefail # a failed build must not leave an empty list that publishes nothing
+          bun packages/cli-npm/scripts/build.ts --version "${version}" --dist dist --out dist/npm | tee dist/npm-dirs.txt
+          # The tarballs are what gets attested and then published, byte for byte.
+          mkdir dist/npm-tgz
+          while IFS= read -r dir; do
+            (cd "${dir}" && npm pack --pack-destination "${GITHUB_WORKSPACE}/dist/npm-tgz" >/dev/null)
+          done < dist/npm-dirs.txt
+
+      # SLSA build provenance for every file this run publishes: the archives,
+      # checksums.txt, the SBOMs and the npm tarballs. `gh attestation verify
+      # <file> --repo NSXBet/fastvuln` checks any of them.
+      - name: Attest the release files
+        id: provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/fastvuln_*.tar.gz
             dist/fastvuln_*.zip
+            dist/fastvuln-build_*.tar.gz
+            dist/checksums.txt
+            dist/*.sbom.*.json
+            dist/npm-tgz/*.tgz
 
-      - name: Build the npm packages
-        id: npm
+      # The Sigstore bundle as a release asset: offline verification with
+      # `gh attestation verify --bundle`, and what release scanners look for.
+      - name: Upload the provenance bundle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          VERSION: ${{ steps.npm.outputs.version }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          set -o pipefail # a failed build must not leave an empty list that publishes nothing
-          bun packages/cli-npm/scripts/build.ts --version "${version}" --dist dist --out dist/npm | tee dist/npm-dirs.txt
+          cp "${BUNDLE}" "dist/fastvuln_${VERSION}_provenance.sigstore.json"
+          gh release upload "${TAG}" "dist/fastvuln_${VERSION}_provenance.sigstore.json" --clobber -R "${GITHUB_REPOSITORY}"
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
@@ -76,8 +122,9 @@ jobs:
       # prints). A version that is already on the registry is skipped, so a
       # failed run can be re-run.
       # npm provenance needs a public source repository: while this one is
-      # private the packages are published without it, and it comes back by
-      # itself on the first release after the repository is public.
+      # private the packages are published without it (the GitHub attestation
+      # above covers the same tarballs), and it comes back by itself on the
+      # first release after the repository is public.
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_PUBLIC_TOKEN }}
@@ -96,6 +143,7 @@ jobs:
               echo "skip ${name}@${VERSION}: already published"
               continue
             fi
-            echo "publish ${name}@${VERSION} (tag ${tag}, provenance ${PROVENANCE})"
-            (cd "${dir}" && npm publish "${flags[@]}")
+            tgz="dist/npm-tgz/$(node -p "const p = require('${dir}/package.json'); p.name.replace(/^@/, '').replace('/', '-') + '-' + p.version + '.tgz'")"
+            echo "publish ${name}@${VERSION} from ${tgz} (tag ${tag}, provenance ${PROVENANCE})"
+            npm publish "${tgz}" "${flags[@]}"
           done < dist/npm-dirs.txt

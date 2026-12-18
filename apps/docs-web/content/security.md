@@ -87,9 +87,13 @@ The Bun scanner, the pnpm and Poetry hooks and `fastvuln-client` spawn `fastvuln
 
 Files are hashed when a bundle is installed; a check opens them without rehashing, which is what keeps it fast. When the database directory comes back from a CI cache, run `fastvuln sync --verify`: it rehashes every file against the manifest and exits non-zero on a mismatch. The manifest and the freshness state live in the same directory, so this catches corruption, not a writer who replaced both. Restore only caches your own trusted jobs wrote; anything else, sync from the origin with `--min-interval 0`.
 
-::: warning Gap
-Release archives come with `checksums.txt` but no signature and no SLSA provenance yet. Verify the checksum against the release page you trust, or build from source.
-:::
+Every release file has SLSA build provenance signed through Sigstore: the archives, `checksums.txt`, an SPDX and a CycloneDX SBOM per archive, and the npm tarballs. The release also carries the bundle, `fastvuln_X.Y.Z_provenance.sigstore.json`. Check a file before you install it:
+
+```sh
+gh attestation verify fastvuln_X.Y.Z_linux_amd64.tar.gz --repo NSXBet/fastvuln
+```
+
+Add `--bundle fastvuln_X.Y.Z_provenance.sigstore.json` to check it offline. The GitHub Action runs this check before it runs the binary. While the repository is private, npm packages carry no npm provenance; the GitHub attestation covers the same tarballs.
 
 ## 7. Decide who may publish the database you trust
 
