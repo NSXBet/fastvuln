@@ -186,7 +186,9 @@ func planNpmRunner(npm, kind string, args []string) (*installPlan, error) {
 			return nil, runnerRefusal("npm runner needs a package install but --yes is disabled")
 		}
 		if input.yes == nil && os.Getenv("CI") == "" {
-			if stat, err := os.Stdin.Stat(); err == nil && stat.Mode()&os.ModeCharDevice != 0 {
+			// /dev/null is a character device too (cron, ssh -n), not a terminal.
+			null, _ := os.Stat(os.DevNull)
+			if stat, err := os.Stdin.Stat(); err == nil && stat.Mode()&os.ModeCharDevice != 0 && (null == nil || !os.SameFile(stat, null)) {
 				return nil, runnerRefusal("use --yes to approve an npm runner install in a terminal")
 			}
 		}
