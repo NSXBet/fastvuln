@@ -233,12 +233,14 @@ describe("resolve.sh", () => {
     for (const mode of [{ INPUT_SCAN: "true", INPUT_SHIMS: "false" }, { INPUT_SCAN: "false", INPUT_SHIMS: "true" }]) {
       const r = resolve({ INPUT_VERSION: "v0.0.9", ...mode });
       expect(r.code).toBe(1);
-      expect(r.stdout).toContain("requires fastvuln v0.1.0 or newer");
+      expect(r.stdout).toContain("requires fastvuln v0.1.1 or newer");
       expect(r.files.output).toBe("");
     }
-    expect(resolve({ INPUT_VERSION: "v0.1.0" }).code).toBe(0);
-    expect(resolve({ INPUT_VERSION: "v0.1.0-rc.1" }).code).toBe(1);
-    expect(resolve({ INPUT_VERSION: "v0.1.1-snapshot+abcdef" }).code).toBe(0);
+    // v0.1.0's attestation names main, not its tag, so the install check refuses it.
+    expect(resolve({ INPUT_VERSION: "v0.1.0" }).code).toBe(1);
+    expect(resolve({ INPUT_VERSION: "v0.1.1" }).code).toBe(0);
+    expect(resolve({ INPUT_VERSION: "v0.1.1-rc.1" }).code).toBe(1);
+    expect(resolve({ INPUT_VERSION: "v0.1.2-snapshot+abcdef" }).code).toBe(0);
     expect(resolve({ INPUT_VERSION: "v1.0.0" }).code).toBe(0);
   });
 
