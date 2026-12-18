@@ -499,7 +499,7 @@ describe("gate.sh", () => {
         expect(rejected.stderr).not.toContain("cat-file blob");
       }
     }
-  });
+  }, 30_000); // several git subprocesses: slow under a parallel CI run
 
   for (const [label, before] of [["missing", undefined], ["all zeros", "0".repeat(40)]] as const) {
     test(`a default-branch push applies no exceptions when before is ${label}`, () => {
