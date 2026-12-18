@@ -49,7 +49,7 @@ Hooks and the background service installed through `bunx` or `npx` copy the bina
 fastvuln sync
 ```
 
-The first run downloads the bundle from the public stream (`ghcr.io/nsxbet/fastvuln-bundle:current`) into your user cache directory; `FASTVULN_CACHE_DIR` or `--cache-dir` moves it. Later runs ask the stream at most once an hour, and only download when the bundle changed. If a sync fails, the previous database keeps answering.
+The first run downloads the bundle from the stream (`ghcr.io/nsxbet/fastvuln-bundle:current`) into your user cache directory; `FASTVULN_CACHE_DIR` or `--cache-dir` moves it. While the stream is private, a pull needs a GitHub token with `read:packages` that can read it: the CLI tries `GH_TOKEN`, `GITHUB_TOKEN`, then your `gh` login, and sends them to ghcr.io only. Later runs ask the stream at most once an hour, and only download when the bundle changed. If a sync fails, the previous database keeps answering.
 
 A database the publisher has not confirmed for 2 hours is stale, and a stale database is no answer. To keep it current without thinking about it, sync in the background, with a systemd user timer on Linux and a launchd agent on macOS:
 

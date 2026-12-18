@@ -134,6 +134,9 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         CACHE_DIR: ${{ runner.temp }}/fastvuln-db
         RESTORED: ${{ steps.cache.outputs.cache-hit }}
+        # For a private database stream: the CLI sends it to ghcr.io only,
+        # after an anonymous pull is refused. A GH_TOKEN the caller sets is tried first.
+        GITHUB_TOKEN: ${{ github.token }}
 
     - id: shims
       if: inputs.shims == 'true'
