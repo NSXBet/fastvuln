@@ -7,7 +7,7 @@ export class FastvulnError extends Error {
 export class BinaryNotFoundError extends FastvulnError {
   override name = "BinaryNotFoundError";
   constructor(readonly bin: string, cause: unknown) {
-    super(`fastvuln: cannot run ${bin} (${cause instanceof Error ? cause.message : String(cause)}); install fastvuln or set FASTVULN_BIN`, { cause });
+    super(`fastvuln: cannot run ${bin} (${cause instanceof Error ? cause.message : String(cause)}); install fastvuln, or pass its path as new Client({ bin }) (the Bun scanner reads FASTVULN_BIN)`, { cause });
   }
 }
 

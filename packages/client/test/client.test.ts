@@ -299,6 +299,7 @@ describe("spawnRunner", () => {
   test("a missing binary is a BinaryNotFoundError that says how to fix it", async () => {
     const err = await spawnRunner("/nonexistent/fastvuln")(["check"], "[]").catch((e) => e);
     expect(err).toBeInstanceOf(BinaryNotFoundError);
+    expect(err.message).toContain("new Client({ bin })");
     expect(err.message).toContain("FASTVULN_BIN");
   });
 });
