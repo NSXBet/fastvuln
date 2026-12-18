@@ -69,6 +69,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_SOURCES` | sync, checks, hooks | default `osv,aikido`. Set `osv` to disable Aikido. |
 | `FASTVULN_OCI_REPO` | sync, `--sync`, hooks | the OCI stream to read |
 | `FASTVULN_OCI_USERNAME`, `FASTVULN_OCI_PASSWORD` | sync | credentials for a private registry |
+| `GH_TOKEN`, `GITHUB_TOKEN` | sync, `--sync`, hooks | when a ghcr.io stream refuses an anonymous pull and `FASTVULN_OCI_PASSWORD` is empty: the token to pull with, else `gh auth token` |
 | `FASTVULN_SYNC` | check, scan: `1` turns `--sync` on; hooks: `0` turns it off | sync in front of a check |
 | `FASTVULN_SYNC_TIMEOUT` | hooks | `--sync-timeout` (20s) |
 | `FASTVULN_MAX_AGE` | hooks | `--max-age` for their checks (2h) |

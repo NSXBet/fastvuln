@@ -33,7 +33,9 @@ type fakeRegistry struct {
 	served []string
 	// noHeadDigest drops Docker-Content-Digest from HEAD, as some registries do.
 	noHeadDigest bool
-	srv          *httptest.Server
+	// privatePull refuses anonymous pull tokens, as GHCR does for a private package.
+	privatePull bool
+	srv         *httptest.Server
 }
 
 const (
@@ -153,6 +155,10 @@ func (r *fakeRegistry) token(w http.ResponseWriter, req *http.Request) {
 	scope := req.URL.Query().Get("scope")
 	u, p, hasCreds := req.BasicAuth()
 	tok := pullToken
+	if r.privatePull && (!hasCreds || u != user || p != pass) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
 	if strings.HasSuffix(scope, ",push") {
 		if !hasCreds || u != user || p != pass {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -210,6 +216,36 @@ func TestAnonymousConsumer(t *testing.T) {
 	}
 	if _, err := New(anon).Verified(ctx, p.Sha256); err == nil {
 		t.Fatal("anonymous client wrote the pointer")
+	}
+}
+
+// A private stream: the anonymous token is refused, so the backend asks
+// Credentials once and pulls with what it gives.
+func TestPrivatePullAsksCredentials(t *testing.T) {
+	ctx := context.Background()
+	r := newFakeRegistry(t)
+	p, err := New(r.backend("nsxbet/fastvuln-bundle")).Publish(ctx, streamtest.Bundle(t, "lodash", streamtest.T0), stream.PublishOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.privatePull = true
+
+	anon := r.backend("nsxbet/fastvuln-bundle")
+	anon.Username, anon.Password = "", ""
+	if _, _, err := New(anon).Download(ctx); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("without Credentials: err = %v, want ErrUnauthorized", err)
+	}
+
+	asked := 0
+	be := r.backend("nsxbet/fastvuln-bundle")
+	be.Username, be.Password = "", ""
+	be.Credentials = func(context.Context) (string, string) { asked++; return user, pass }
+	got, _, err := New(be).Download(ctx)
+	if err != nil || got.Sha256 != p.Sha256 {
+		t.Fatalf("with Credentials: Download = %+v, %v", got, err)
+	}
+	if asked != 1 {
+		t.Fatalf("Credentials asked %d times, want 1", asked)
 	}
 }
 

@@ -93,7 +93,7 @@ Release archives come with `checksums.txt` but no signature and no SLSA provenan
 
 ## 7. Decide who may publish the database you trust
 
-`fastvuln sync` reads `ghcr.io/nsxbet/fastvuln-bundle:current` unless you point it elsewhere with `--oci` or `FASTVULN_OCI_REPO` (credentials in `FASTVULN_OCI_USERNAME` and `FASTVULN_OCI_PASSWORD`). Every downloaded file is checked against the SHA-256 and size the pointer names, before and after decompression, and against the manifest. A file kept from the previous database is hashed again first. A bundle with a file that fails is never installed, and the previous one keeps answering. A database from a different origin is replaced, not merged.
+`fastvuln sync` reads `ghcr.io/nsxbet/fastvuln-bundle:current` unless you point it elsewhere with `--oci` or `FASTVULN_OCI_REPO` (credentials in `FASTVULN_OCI_USERNAME` and `FASTVULN_OCI_PASSWORD`). When a ghcr.io stream refuses an anonymous pull, it retries once with `GH_TOKEN`, `GITHUB_TOKEN` or `gh auth token`, and sends that token to ghcr.io only. Every downloaded file is checked against the SHA-256 and size the pointer names, before and after decompression, and against the manifest. A file kept from the previous database is hashed again first. A bundle with a file that fails is never installed, and the previous one keeps answering. A database from a different origin is replaced, not merged.
 
 ::: warning Gap
 Consumers do not verify a signature on the bundle. Integrity comes from the digest in the pointer, so trust reduces to the registry and its write access. If that is not enough, [run your own publisher](publish.md) into a registry only your team can write.

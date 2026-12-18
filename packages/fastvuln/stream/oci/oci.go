@@ -68,6 +68,11 @@ type Backend struct {
 	// Username and Password authenticate pushes and private pulls (GHCR: the
 	// actor and a GITHUB_TOKEN with packages:write). Empty = anonymous.
 	Username, Password string
+	// Credentials, if set and Username and Password are empty, is asked once
+	// for them when the registry refuses an anonymous token: a private stream
+	// then needs no setup when the caller can find one. Empty answers keep
+	// the request anonymous.
+	Credentials func(ctx context.Context) (username, password string)
 	// Source, if set, is written as the manifest's
 	// org.opencontainers.image.source annotation, which links a GHCR package
 	// to its repository.
@@ -77,6 +82,8 @@ type Backend struct {
 
 	mu    sync.Mutex
 	auth  string                                           // Authorization header value from the last challenge
+	asked bool                                             // Credentials was called; its answer is in found
+	found [2]string                                        // username and password Credentials gave
 	sleep func(ctx context.Context, d time.Duration) error // throttle backoff; nil = real timer (tests replace it)
 }
 
@@ -480,10 +487,14 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 	scheme, params := parseChallenge(challenge)
 	switch strings.ToLower(scheme) {
 	case "basic":
-		if b.Username == "" && b.Password == "" {
+		u, p := b.Username, b.Password
+		if u == "" && p == "" {
+			u, p = b.fallback(ctx)
+		}
+		if u == "" && p == "" {
 			return fmt.Errorf("%w: %s wants a username and password", ErrUnauthorized, b)
 		}
-		b.setAuth("Basic " + basic(b.Username, b.Password))
+		b.setAuth("Basic " + basic(u, p))
 		return nil
 	case "bearer":
 	default:
@@ -501,16 +512,17 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 		q.Set("scope", s)
 	}
 	realm.RawQuery = q.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm.String(), nil)
+	resp, err := b.tokenRequest(ctx, realm.String(), b.Username, b.Password)
 	if err != nil {
 		return err
 	}
-	if b.Username != "" || b.Password != "" {
-		req.Header.Set("Authorization", "Basic "+basic(b.Username, b.Password))
-	}
-	resp, err := b.client().Do(req)
-	if err != nil {
-		return fmt.Errorf("oci: token: %w", err)
+	if (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && b.Username == "" && b.Password == "" {
+		if u, p := b.fallback(ctx); u != "" || p != "" {
+			drain(resp)
+			if resp, err = b.tokenRequest(ctx, realm.String(), u, p); err != nil {
+				return err
+			}
+		}
 	}
 	defer drain(resp)
 	if resp.StatusCode != http.StatusOK {
@@ -532,6 +544,35 @@ func (b *Backend) authenticate(ctx context.Context, challenge string) error {
 	}
 	b.setAuth("Bearer " + t)
 	return nil
+}
+
+func (b *Backend) tokenRequest(ctx context.Context, realm, user, pass string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, realm, nil)
+	if err != nil {
+		return nil, err
+	}
+	if user != "" || pass != "" {
+		req.Header.Set("Authorization", "Basic "+basic(user, pass))
+	}
+	resp, err := b.client().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("oci: token: %w", err)
+	}
+	return resp, nil
+}
+
+// fallback asks Credentials once and remembers the answer.
+func (b *Backend) fallback(ctx context.Context) (string, string) {
+	if b.Credentials == nil {
+		return "", ""
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.asked {
+		b.found[0], b.found[1] = b.Credentials(ctx)
+		b.asked = true
+	}
+	return b.found[0], b.found[1]
 }
 
 func (b *Backend) setAuth(v string) {

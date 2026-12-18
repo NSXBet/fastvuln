@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
@@ -89,18 +91,40 @@ func (f refreshFlags) sync(ctx context.Context, l *cmdLog, db *localSources, max
 	return rep, nil
 }
 
-// store is the OCI stream --oci names, with credentials from the
-// environment; nil means the SDK default.
+// store is the OCI stream --oci names, else the default stream, with
+// credentials from the environment. A ghcr.io stream that refuses an
+// anonymous pull falls back to a GitHub token.
 func (f ociFlags) store() (*stream.Store, error) {
-	if *f.ref == "" {
-		return nil, nil
+	ref := *f.ref
+	if ref == "" {
+		ref = fastvuln.DefaultStream
 	}
-	be, err := oci.Parse(*f.ref)
+	be, err := oci.Parse(ref)
 	if err != nil {
 		return nil, err
 	}
 	be.Username, be.Password = os.Getenv("FASTVULN_OCI_USERNAME"), os.Getenv("FASTVULN_OCI_PASSWORD")
+	if be.Registry == "https://ghcr.io" { // a GitHub token goes to GitHub's registry only
+		be.Credentials = githubToken
+	}
 	return oci.New(be), nil
+}
+
+// githubToken is $GH_TOKEN, else $GITHUB_TOKEN, else the gh CLI's login. GHCR
+// takes any username with a token that has read:packages.
+func githubToken(ctx context.Context) (string, string) {
+	for _, k := range []string{"GH_TOKEN", "GITHUB_TOKEN"} {
+		if t := os.Getenv(k); t != "" {
+			return "fastvuln", t
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", "github.com").Output()
+	if t := strings.TrimSpace(string(out)); err == nil && t != "" {
+		return "fastvuln", t
+	}
+	return "", ""
 }
 
 func envBool(name string) bool {
