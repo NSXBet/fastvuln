@@ -867,6 +867,9 @@ func planNpm(bin string, args []string, cfg *installproxy.NpmInstallSettings) (*
 		if len(pkgs) == 0 {
 			return nil, errors.New("npm global install requires an explicit package to pre-check")
 		}
+		if cfg != nil && cfg.ConfigHidden {
+			return nil, errors.New("cannot verify npm's user or global config path: npm redacts a UUID-like segment in it that matches more than one directory")
+		}
 		plan.resolve = func(ctx context.Context, env []string) ([]fastvuln.Query, error) {
 			dir, err := os.MkdirTemp("", "fastvuln-npm-")
 			if err != nil {

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -19,6 +20,7 @@ type NpmInstallSettings struct {
 	Global, LockDisabled, SaveDisabled, LockOnly bool
 	ProjectConfig, UserConfig, GlobalConfig      string
 	Cache, Prefix                                string // "" when npm's redaction hides them
+	ConfigHidden                                 bool   // npm redacted the user or global config path past recovery
 	values                                       map[string]json.RawMessage
 }
 
@@ -61,8 +63,10 @@ var (
 	npmUUIDPattern   = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 )
 
-// unredactNpmPath recovers a path npm printed redacted: each redacted
-// segment must match exactly one existing directory entry, else it fails.
+// unredactNpmPath recovers a path npm printed redacted. Each redacted
+// segment is matched against the entries of its directory; when several
+// match, only a candidate whose whole path exists counts, and it must be the
+// only one. Otherwise it fails.
 func unredactNpmPath(p string) (string, bool) {
 	if !strings.Contains(p, "***") {
 		return p, true
@@ -70,31 +74,38 @@ func unredactNpmPath(p string) (string, bool) {
 	if !filepath.IsAbs(p) {
 		return "", false
 	}
-	out := filepath.VolumeName(p) + string(filepath.Separator)
-	for _, seg := range strings.Split(p[len(out):], string(filepath.Separator)) {
-		if strings.Contains(seg, "***") {
-			entries, err := os.ReadDir(out)
-			if err != nil {
-				return "", false
-			}
-			match := ""
-			for _, e := range entries {
-				name := npmUUIDPattern.ReplaceAllString(npmSecretPattern.ReplaceAllString(e.Name(), "npm_***"), "***")
-				if name == seg {
-					if match != "" {
-						return "", false
-					}
-					match = e.Name()
-				}
-			}
-			if match == "" {
-				return "", false
-			}
-			seg = match
-		}
-		out = filepath.Join(out, seg)
+	root := filepath.VolumeName(p) + string(filepath.Separator)
+	found := unredactFrom(root, strings.Split(p[len(root):], string(filepath.Separator)))
+	if len(found) != 1 {
+		return "", false
 	}
-	return out, true
+	return found[0], true
+}
+
+// unredactFrom returns the paths under dir that segs can name. With more
+// than one candidate it keeps only those that exist.
+func unredactFrom(dir string, segs []string) []string {
+	for i, seg := range segs {
+		if !strings.Contains(seg, "***") {
+			dir = filepath.Join(dir, seg)
+			continue
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return nil
+		}
+		var found []string
+		for _, e := range entries {
+			if npmUUIDPattern.ReplaceAllString(npmSecretPattern.ReplaceAllString(e.Name(), "npm_***"), "***") == seg {
+				found = append(found, unredactFrom(filepath.Join(dir, e.Name()), segs[i+1:])...)
+			}
+		}
+		if len(found) > 1 {
+			found = slices.DeleteFunc(found, func(c string) bool { _, err := os.Lstat(c); return err != nil })
+		}
+		return found
+	}
+	return []string{dir}
 }
 
 func runNpmInstallProbe(ctx context.Context, env Env, dir, npm string, args, query []string, flags ...string) ([]byte, error) {
@@ -184,12 +195,16 @@ func parseNpmInstallSettings(out []byte) (NpmInstallSettings, error) {
 		json.Unmarshal(s.values["save"], &save) != nil || save == nil {
 		return NpmInstallSettings{}, bad
 	}
-	// These are only needed to replay a global config from scratch.
-	if raw := s.values["userconfig"]; raw != nil && (json.Unmarshal(raw, &s.UserConfig) != nil || !unredact(&s.UserConfig)) {
+	// These are only needed to replay a global config from scratch, which
+	// refuses when npm's redaction hid one (ConfigHidden).
+	if raw := s.values["userconfig"]; raw != nil && json.Unmarshal(raw, &s.UserConfig) != nil {
 		return NpmInstallSettings{}, bad
 	}
-	if raw := s.values["globalconfig"]; raw != nil && (json.Unmarshal(raw, &s.GlobalConfig) != nil || !unredact(&s.GlobalConfig)) {
+	if raw := s.values["globalconfig"]; raw != nil && json.Unmarshal(raw, &s.GlobalConfig) != nil {
 		return NpmInstallSettings{}, bad
+	}
+	if !unredact(&s.UserConfig) || !unredact(&s.GlobalConfig) {
+		s.UserConfig, s.GlobalConfig, s.ConfigHidden = "", "", true
 	}
 	// Only the npx runner uses these, and it refuses an empty one.
 	if json.Unmarshal(s.values["cache"], &s.Cache) != nil || !unredact(&s.Cache) {

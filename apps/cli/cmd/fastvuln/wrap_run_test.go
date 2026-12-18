@@ -2,10 +2,10 @@ package main
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
