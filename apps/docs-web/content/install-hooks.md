@@ -248,8 +248,8 @@ wrapper or use its PATH shim:
 fastvuln npx --yes cowsay hello
 fastvuln npm exec --package=cowsay -- cowsay hello
 fastvuln npm create vite@latest
-fastvuln uvx ruff check
-fastvuln uv run --no-project --with ruff ruff check
+fastvuln uvx pycowsay hello
+fastvuln uv run --no-project --with pycowsay pycowsay hello
 ```
 
 With npm's `--package` (or npx's `-p`), those specs are dependencies and
@@ -415,7 +415,7 @@ The wrappers above read what a command says it will install. The install proxy l
 ```sh
 export FASTVULN_PROXY=1
 fastvuln npx cowsay hello
-fastvuln uvx ruff check
+fastvuln uvx pycowsay hello
 fastvuln npm install express
 ```
 

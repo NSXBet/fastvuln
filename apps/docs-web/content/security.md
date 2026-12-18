@@ -94,7 +94,7 @@ gh attestation verify fastvuln_X.Y.Z_linux_amd64.tar.gz \
   --repo NSXBet/fastvuln
 ```
 
-Add `--bundle fastvuln_X.Y.Z_provenance.sigstore.json` to check it offline. The GitHub Action runs this check before it runs the binary. While the repository is private, npm packages carry no npm provenance; the GitHub attestation covers the same tarballs.
+Add `--bundle fastvuln_X.Y.Z_provenance.sigstore.json` to check it against that file instead of fetching the attestation from GitHub; a fully offline check also needs `--custom-trusted-root` with the output of `gh attestation trusted-root`. The GitHub Action runs this check before it runs the binary. While the repository is private, npm packages carry no npm provenance; the GitHub attestation covers the same tarballs.
 
 ## 7. Decide who may publish the database you trust
 

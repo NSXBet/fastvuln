@@ -41,7 +41,7 @@ Two timestamps tell different stories:
 
 | Field | Set by | Stops moving when |
 |---|---|---|
-| `verified_at` | the publisher, when it confirms the live bundle is current (every run, at most every 5 minutes) | the publisher stopped |
+| `verified_at` | the publisher, when it confirms the live bundle is current (every run, every 10 minutes) | the publisher stopped |
 | `checked_at` | your machine, when it last reached the stream | your machine cannot reach the stream |
 
 `--max-age` (2 hours by default) compares against `verified_at`, so a laptop that synced an hour ago from a healthy publisher is fresh, and a CI runner that synced a minute ago from a publisher stalled since yesterday is not. How the database stays inside that window, at install and in the background, is in [Keep the database fresh](freshness.md).

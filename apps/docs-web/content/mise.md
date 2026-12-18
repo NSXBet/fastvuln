@@ -12,7 +12,7 @@ icon: brand:mise
 
 Two parts make it work:
 
-- **Shims.** `fastvuln shims install` makes a directory with `npm`, `pip`, `pip3` and `uv`. Each is a link to the fastvuln binary. Started under one of those names, fastvuln checks what is about to be installed, then runs the real tool. A directory on `PATH` covers a shell, a script, a `mise run` task and `mise exec`. An alias would cover only the shell.
+- **Shims.** `fastvuln shims install` makes a directory with `npm`, `npx`, `pip`, `pip3`, `uv` and `uvx`, plus `bun`, `pnpm`, `yarn` and `poetry`; those four run the real tool without a wrapper check, because their install check is the native hook. Each is a link to the fastvuln binary. Started under one of those names, fastvuln checks what is about to be installed, then runs the real tool. A directory on `PATH` covers a shell, a script, a `mise run` task and `mise exec`. An alias would cover only the shell.
 - **Native hooks.** Bun, pnpm and Poetry have their own hooks. Those are set up once, not per command.
 
 ## Install fastvuln with mise
@@ -25,6 +25,8 @@ Two parts make it work:
 ```
 
 `github:OWNER/REPO` is the mise backend for tools published as GitHub release archives. The old `ubi:` backend is gone: mise removed it after 2026.11.14.
+
+While the repository is private, the `github:` backend needs `GITHUB_TOKEN` (or `GH_TOKEN`) with read access to it. mise hides a release for its first 24 hours (`minimum_release_age`), so `latest` resolves to the previous release, or to nothing for a while after the first one. A pinned `github:` version installs on its first day. The `npm:` line is refused until the `fastvuln` package is 30 days old (mise's low-download package-age rule) unless the tool sets `allow_low_downloads = true`.
 
 ## A complete `mise.toml`
 

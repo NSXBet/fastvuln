@@ -13,6 +13,10 @@ the local database, after a sync when one is due.
 
 ## Setup
 
+::: warning Not on npm yet
+`@nsxbet/fastvuln-bun-scanner` is not published to the npm registry yet, so step 2 cannot install it from there.
+:::
+
 1. Install `fastvuln` and sync the database once. The scanner keeps it current from then on: it syncs in front of each check when the database is due. For installs that never wait on a download, add the [background sync](freshness.md#sync-in-the-background) too.
 
    ```sh

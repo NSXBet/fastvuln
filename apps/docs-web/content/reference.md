@@ -17,7 +17,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln sync` | download or refresh the local database from a stream, or build it from OSV |
 | `fastvuln check <ecosystem> <package> <version>` | check one version |
 | `fastvuln check --stdin` | check a JSON array of `{"ecosystem","name","version"}` |
-| `fastvuln check --serve` | answer one JSON array of queries per input line with one report per output line, until end of input (what the pnpm hook runs) |
+| `fastvuln check --serve` | answer one JSON array of queries per input line with one report per output line, until end of input; the first line, before any input, is the report of zero queries (what the pnpm hook runs) |
 | `fastvuln scan [dir or lockfile]` | check every lockfile under a directory, or one lockfile |
 | `fastvuln policy list\|check` | list active and expired [exceptions](install-hooks.md#exceptions) or validate the policy files |
 | `fastvuln status` | health, data age, last sync and last error class for OSV and Aikido ([Sources](sources.md)) |
@@ -35,8 +35,8 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 
 | Flag | Commands | Default | Meaning |
 |---|---|---|---|
-| `--cache-dir` | all | `$FASTVULN_CACHE_DIR`, else the user cache dir + `/fastvuln` | local database root |
-| `--name` | all | `osv` | local database name; one name holds one stream |
+| `--cache-dir` | all but `policy`, `hook` and `shims` | `$FASTVULN_CACHE_DIR`, else the user cache dir + `/fastvuln` | local database root |
+| `--name` | all but `policy`, `hook` and `shims` | `osv` | local database name; one name holds one stream |
 | `--max-age` | check, scan, status | `2h` | a database not confirmed current within this is stale: no finding exits `2` |
 | `--strict` | check, scan | off | any unknown verdict or skipped entry exits `2` |
 | `--json` | every command but the package manager wrappers | off | print the result as JSON on stdout: the report (`check`, `scan`), the database state (`sync`, `status`), the summary (`stats`), the log's lines (`trace`), or the command result (`policy`, `service`, `hook`, `shims`, `version`). Messages for people stay on stderr |
@@ -46,7 +46,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--sync` | check, scan | `$FASTVULN_SYNC` | sync first when due: no database, a stale one (at most once a minute), or a last poll older than `--sync-after` |
 | `--sync-after` | check, scan | `10m` | with `--sync`: poll the stream when the last poll is older than this |
 | `--sync-timeout` | check, scan | `20s` | with `--sync`: give up the sync and answer from the installed database |
-| `--oci` | sync, check, scan, service | `$FASTVULN_OCI_REPO`, else the public stream | the OCI stream to sync from |
+| `--oci` | sync, check, scan, service | `$FASTVULN_OCI_REPO`, else `ghcr.io/nsxbet/fastvuln-bundle:current` | the OCI stream to sync from |
 | `--trigger` | sync, check, scan | `$FASTVULN_TRIGGER`, else `cli` | who runs the command, mapped to a known trigger or `other` |
 | `--min-interval` | sync | `1h` | skip the request when the last sync was more recent; `0` always asks |
 | `--force` | sync | off | download every file again, even if unchanged |

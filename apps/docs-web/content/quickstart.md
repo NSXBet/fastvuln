@@ -78,7 +78,7 @@ npm lodash@4.17.20: vulnerable
   vuln medium GHSA-xxjr-mmjv-4gpg (aka CVE-2025-13465)
 ```
 
-A reported malicious package is its own kind, listed first. Each line is the kind, the severity and the advisory id; malware records carry no severity score, hence `unknown`:
+A reported malicious package is its own kind, listed first. Each line is the kind, the severity, the advisory id and its osv.dev link (left out of these samples); malware records carry no severity score, hence `unknown`:
 
 ```text
 $ fastvuln check npm flatmap-stream 0.1.1
@@ -97,7 +97,7 @@ fastvuln scan .            # every lockfile under the directory
 fastvuln scan bun.lock     # or one lockfile
 ```
 
-`scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock` and pinned lines of `requirements.txt`. A lockfile it cannot parse is reported and makes the exit code `2`; the rest of the tree is still read.
+`scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock` and pinned lines of `requirements.txt`. A lockfile it cannot parse is reported and makes the exit code `2`, unless a finding elsewhere makes it `1`; the rest of the tree is still read.
 
 ## Protect installs
 
