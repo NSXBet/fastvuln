@@ -59,7 +59,7 @@ jobs:
             echo "Nothing released yet."
           elif git ls-remote --exit-code --tags origin "refs/tags/${version}" >/dev/null; then
             echo "${version} is already tagged."
-            [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ] && echo "tag=${version}" >> "$GITHUB_OUTPUT"
+            if [ "${GITHUB_RUN_ATTEMPT}" -gt 1 ]; then echo "tag=${version}" >> "$GITHUB_OUTPUT"; fi
           else
             echo "${version} is to be released."
             echo "tag=${version}" >> "$GITHUB_OUTPUT"
