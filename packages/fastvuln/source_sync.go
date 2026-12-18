@@ -20,9 +20,11 @@ import (
 
 const (
 	// MaxSourceDownloadBytes bounds bytes read from a feed before decoding.
-	MaxSourceDownloadBytes = 16 << 20
+	// Aikido's npm and PyPI pair is 12 MB (2026-12).
+	MaxSourceDownloadBytes = 64 << 20
 	// MaxSourceRecords bounds the number of records a feed can add to a build.
-	MaxSourceRecords = 100_000
+	// Aikido's pair holds about 165,000 MALWARE rows (2026-12).
+	MaxSourceRecords = 500_000
 	// DefaultSourceRecordChangeFactor tolerates normal churn while rejecting
 	// a feed that looks truncated or unexpectedly inflated.
 	DefaultSourceRecordChangeFactor = 2

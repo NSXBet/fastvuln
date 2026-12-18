@@ -40,7 +40,7 @@ database already separates stream names under the cache root (ADR-0013).
 - Sync refuses to replace a database of another source or one whose
   installed state cannot be read unless the caller explicitly opts in
   with `--replace-source` or the SDK equivalent.
-- A local feed is limited to 16 MiB of response data and 100,000 records.
+- A local feed is limited to 64 MiB of response data and 500,000 records (raised from 16 MiB and 100,000 in 2026-12, when the Aikido pair outgrew them).
   The builder rejects empty feeds and bounds package names, version
   strings, records per package and distinct IDs per package. Empty
   intervals are rejected before counting records. After the
@@ -91,7 +91,7 @@ so neither raw body needs to be kept on disk. Only `MALWARE` rows
 enter the index. Wildcards cover all known exact releases for drift
 comparison. Updates may add at most 50 wildcard blocks relative to a
 verified installed snapshot. Without a verified baseline, the pair's
-16 MiB and 100,000-row limits bound the first install, since each
+64 MiB and 500,000-row limits bound the first install, since each
 wildcard block requires a row and there is no prior coverage to compare.
 
 OSV remains mandatory. A verified optional snapshot can contribute
