@@ -212,6 +212,11 @@ func UnpackFiles(files map[string][]byte) (*Manifest, map[string]*shardData, err
 	return manifest, shards, nil
 }
 
+// ErrOlderFormat means a bundle was written in an older format than this
+// build reads, as a live stream is right after a format bump. Its message
+// keeps "older format": the build-full workflow matches on it.
+var ErrOlderFormat = errors.New("bundle in an older format than this build reads")
+
 // ManifestPath is the path of the manifest in a bundle.
 const ManifestPath = "manifest.json"
 
@@ -222,6 +227,9 @@ func ParseManifest(body []byte) (*Manifest, error) {
 	var m Manifest
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("bundle: unmarshal manifest: %w", err)
+	}
+	if m.FormatVersion < BundleFormatVersion {
+		return nil, fmt.Errorf("bundle: format version %d, want %d: %w", m.FormatVersion, BundleFormatVersion, ErrOlderFormat)
 	}
 	if m.FormatVersion != BundleFormatVersion {
 		return nil, fmt.Errorf("bundle: format version %d, want %d", m.FormatVersion, BundleFormatVersion)

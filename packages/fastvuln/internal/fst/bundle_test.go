@@ -3,9 +3,12 @@ package fst
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,4 +124,17 @@ func rewriteTar(t *testing.T, in []byte, target, mode string) []byte {
 	}
 	_ = tw.Close()
 	return out.Bytes()
+}
+
+// A bundle of an older format is ErrOlderFormat, and says "older format",
+// which the build-full workflow matches on to publish over it after a bump.
+func TestParseManifestOlderFormat(t *testing.T) {
+	_, err := ParseManifest([]byte(fmt.Sprintf(`{"format_version": %d}`, BundleFormatVersion-1)))
+	if !errors.Is(err, ErrOlderFormat) || !strings.Contains(err.Error(), "older format") {
+		t.Errorf("older format: %v", err)
+	}
+	_, err = ParseManifest([]byte(fmt.Sprintf(`{"format_version": %d}`, BundleFormatVersion+1)))
+	if err == nil || errors.Is(err, ErrOlderFormat) {
+		t.Errorf("newer format: %v", err)
+	}
 }

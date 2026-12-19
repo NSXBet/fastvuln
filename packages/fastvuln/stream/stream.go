@@ -470,7 +470,7 @@ func (s *Store) fetchFiles(ctx context.Context, p *Pointer) ([]fst.File, error) 
 	}
 	manifest, err := fst.ParseManifest(body) // Manifest parsed it once already
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", s.Backend, err)
+		return nil, manifestErr(s.Backend, err)
 	}
 	refs := manifest.Files()
 	files := make([]fst.File, 0, 1+len(refs))
@@ -579,7 +579,7 @@ func (r *Reader) Manifest(ctx context.Context) ([]byte, error) {
 	}
 	m, err := fst.ParseManifest(buf.Bytes())
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", r.store.Backend, err)
+		return nil, manifestErr(r.store.Backend, err)
 	}
 	for _, ref := range m.Files() {
 		f := r.files[ref.Path]
@@ -694,4 +694,13 @@ func isSha256(s string) bool {
 		}
 	}
 	return true
+}
+
+// manifestErr reports a bundle in an older format as ErrOutdatedStream, so a
+// publisher replaces it after a format bump instead of failing on it.
+func manifestErr(backend Backend, err error) error {
+	if errors.Is(err, fst.ErrOlderFormat) {
+		return fmt.Errorf("%s: %w: %w", backend, ErrOutdatedStream, err)
+	}
+	return fmt.Errorf("%s: %w", backend, err)
 }
