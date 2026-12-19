@@ -23,16 +23,23 @@ binaries=$(git ls-files -z | xargs -0 file -N --mime-encoding | awk -F': ' '$2 =
 urls=$(grep -n 'https\{0,1\}://' bun.lock || true)
 [ -z "$urls" ] || report "bun.lock names a registry; reinstall with NPM_CONFIG_REGISTRY=https://registry.npmjs.org/ BUN_CONFIG_REGISTRY=https://registry.npmjs.org/ bun install" "$urls"
 
+# Each check below blanks the allowed forms out of a line, then looks for
+# what is left, so an allowed form never hides a real one on the same line.
+
 # E-mail addresses: only GitHub noreply and reserved example domains
 # (RFC 2606: example.*, .example, .test, .invalid, .localhost).
-mails=$(git grep -n -I -E '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}' -- . ':!*.svg' ':!bun.lock' |
-  grep -v -E '@users\.noreply\.github\.com|noreply@github\.com|@([A-Za-z0-9-]+\.)*(example\.(com|org|net)|[A-Za-z0-9-]+\.(example|test|invalid|localhost))\b' || true)
+mail='[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+mail_ok='[A-Za-z0-9._%+-]*@(users\.noreply\.github\.com|github\.com|([A-Za-z0-9-]+\.)*(example\.(com|org|net)|[A-Za-z0-9-]+\.(example|test|invalid|localhost)))([^A-Za-z0-9.-]|$)'
+mails=$(git grep -n -I -E "$mail" -- . ':!*.svg' ':!bun.lock' |
+  sed -E "s/$mail_ok/ /g" | grep -E "$mail" || true)
 [ -z "$mails" ] || report "e-mail addresses in tracked files" "$mails"
 
-# Paths from someone's machine. Placeholder homes (u, me, user, runner) and
-# elided paths (/var/folders/...) are examples, not a machine.
-paths=$(git grep -n -I -E '/Users/[A-Za-z]|/home/[a-z]|[A-Z]:\\Users\\|/private/tmp/|/var/folders/' -- . ':!scripts/public-check.sh' |
-  grep -v -E '/home/(u|me|user|runner|linuxbrew)(/|"|$)|/Users/(u|me|user|runner)(/|"|$)|[A-Z]:\\Users\\u\\|/var/folders/\.\.\.' || true)
+# Paths from someone's machine. Placeholder homes (u, me, user, runner,
+# linuxbrew) and elided paths (/var/folders/...) are examples, not a machine.
+path='/Users/[A-Za-z]|/home/[a-z]|[A-Z]:\\Users\\|/private/tmp/|/var/folders/'
+path_ok='/(home|Users)/(u|me|user|runner|linuxbrew)([^A-Za-z0-9_.-]|$)|[A-Z]:\\Users\\u\\|/var/folders/\.\.\.'
+paths=$(git grep -n -I -E "$path" -- . ':!scripts/public-check.sh' |
+  sed -E "s#$path_ok# #g" | grep -E "$path" || true)
 [ -z "$paths" ] || report "local machine paths in tracked files" "$paths"
 
 [ "$fail" -eq 0 ] && echo "public-check: ok"
