@@ -15,14 +15,17 @@ import (
 	"time"
 )
 
-// BundleFormatVersion 4: each shard carries advisories.meta (kind, severity,
+// BundleFormatVersion 5: fst.bin is a MARISA trie of the package names plus
+// the end offset of each ranges row, the rows in trie key-ID order.
+//
+// v4: each shard carries advisories.meta (kind, severity,
 // aliases per advisories.dict entry) and secondary rows carry their
 // advisory's metadata, so lookups can report what matched (ADR-0012).
 //
 // v3 had no metadata; v2 sized advisories.dict by AdvisoryCount, which
 // diverges from the dictionary after the first compaction. Older bundles are
 // refused rather than read — rebuild them with build-full.
-const BundleFormatVersion = 4
+const BundleFormatVersion = 5
 
 // Manifest is the JSON sidecar that catalogs the bundle.
 type Manifest struct {

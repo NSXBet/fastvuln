@@ -4,6 +4,7 @@ go 1.26.12
 
 require (
 	github.com/BurntSushi/toml v1.5.0
+	github.com/NSXBet/go-marisa-trie/packages/marisa v0.0.0-20261219010259-6bba6a3f99c9
 	github.com/aws/aws-sdk-go-v2 v1.41.6
 	github.com/aws/aws-sdk-go-v2/config v1.32.16
 	github.com/aws/aws-sdk-go-v2/credentials v1.19.15
@@ -19,7 +20,6 @@ require (
 )
 
 require (
-	github.com/NSXBet/go-marisa-trie v0.0.0-20261219001415-06c70cea3f3d // indirect
 	github.com/anchore/go-lzo v0.1.0 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.9 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.18.22 // indirect

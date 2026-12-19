@@ -319,7 +319,7 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 		ends = append(ends, uint64(blob.Len()))
 	}
 
-	fstBytes, err := ix.encode(ends)
+	fstBytes, err := encodePkgIndex(ix, ends)
 	if err != nil {
 		return nil, err
 	}

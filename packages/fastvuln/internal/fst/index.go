@@ -5,174 +5,194 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
+	"math/bits"
 
-	marisa "github.com/NSXBet/go-marisa-trie"
+	"github.com/NSXBet/go-marisa-trie/packages/marisa"
 )
 
-// pkgIndex maps a package name to its row in ranges.bin. fst.bin holds a
-// MARISA trie followed by one little-endian uint32 offset per key ID plus a
-// final end offset. The builder writes the rows in key-ID order, so row i is
-// ranges.bin[off[i]:off[i+1]].
+// pkgIndex maps a package name to its row in ranges.bin. The builder writes
+// the rows in trie key-ID order, so row i is ranges.bin[end(i-1):end(i)].
+//
+// fst.bin layout, little-endian, every section 8-byte aligned so the trie is
+// used in place:
+//
+//	u64 trie bytes | MARISA trie (padded to 8)
+//	u64 rows | u64 width | anchors: u64 per block of indexBlock rows (the end
+//	of the row before the block) | packed: per row, its end minus the
+//	block's anchor, in width bits
 type pkgIndex struct {
-	trie marisa.Trie
-	offs []byte
+	trie    *marisa.Trie
+	rows    int
+	width   uint
+	anchors []byte // u64 each
+	packed  []byte // u64 words
 }
 
-// buildPkgIndex builds the trie over pkgs and returns it with the package of
-// each key ID, the order the ranges rows must be written in.
-func buildPkgIndex(pkgs []string) (*pkgIndex, []string, error) {
-	var ks marisa.Keyset
-	for _, p := range pkgs {
-		ks.PushBackString(p)
-	}
-	ix := &pkgIndex{}
-	if err := ix.trie.Build(&ks, 0); err != nil {
+const indexBlock = 64
+
+// buildPkgIndex builds the trie over pkgs and returns the package of each
+// key ID, the order the ranges rows must be written in.
+func buildPkgIndex(pkgs []string) (*marisa.Trie, []string, error) {
+	t, err := marisa.BuildStrings(pkgs, nil)
+	if err != nil {
 		return nil, nil, fmt.Errorf("fst: marisa build: %w", err)
 	}
-	order := make([]string, ix.trie.NumKeys())
-	for i := 0; i < ks.Size(); i++ {
-		k := ks.Key(i)
-		order[k.ID()] = k.String()
+	order := make([]string, t.Len())
+	for id, k := range t.All() {
+		order[id] = string(k)
 	}
-	return ix, order, nil
+	return t, order, nil
 }
 
-// encode appends the offsets (len(ends) = NumKeys, the end of each row) to
-// the serialised trie.
-func (ix *pkgIndex) encode(ends []uint64) ([]byte, error) {
-	if len(ends) != ix.trie.NumKeys() {
-		return nil, fmt.Errorf("fst: %d row ends for %d keys", len(ends), ix.trie.NumKeys())
+// encodePkgIndex serialises t and the end offset of each row (by key ID).
+func encodePkgIndex(t *marisa.Trie, ends []uint64) ([]byte, error) {
+	if len(ends) != t.Len() {
+		return nil, fmt.Errorf("fst: %d row ends for %d keys", len(ends), t.Len())
 	}
-	var buf sliceWriter
-	if err := ix.trie.Write(&buf); err != nil {
-		return nil, fmt.Errorf("fst: marisa write: %w", err)
+	out := make([]byte, 8)
+	out, err := t.AppendBinary(out)
+	if err != nil {
+		return nil, err
 	}
-	out := binary.LittleEndian.AppendUint32(buf, 0)
-	for _, e := range ends {
-		if e > math.MaxUint32 {
-			return nil, fmt.Errorf("fst: ranges blob exceeds %d bytes", uint64(math.MaxUint32))
+	binary.LittleEndian.PutUint64(out, uint64(len(out)-8))
+	for len(out)%8 != 0 {
+		out = append(out, 0)
+	}
+	var width uint
+	anchors := make([]uint64, 0, len(ends)/indexBlock+1)
+	prev := uint64(0)
+	for i, e := range ends {
+		if e < prev {
+			return nil, errors.New("fst: row ends go backwards")
 		}
-		out = binary.LittleEndian.AppendUint32(out, uint32(e))
+		prev = e
+		if i%indexBlock == 0 {
+			a := uint64(0)
+			if i > 0 {
+				a = ends[i-1]
+			}
+			anchors = append(anchors, a)
+		}
+		width = max(width, uint(bits.Len64(e-anchors[len(anchors)-1])))
+	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(len(ends)))
+	out = binary.LittleEndian.AppendUint64(out, uint64(width))
+	for _, a := range anchors {
+		out = binary.LittleEndian.AppendUint64(out, a)
+	}
+	words := make([]uint64, (len(ends)*int(width)+63)/64+1)
+	for i, e := range ends {
+		x := e - anchors[i/indexBlock]
+		p := uint(i) * width
+		words[p>>6] |= x << (p & 63)
+		if p&63+width > 64 {
+			words[p>>6+1] |= x >> (64 - p&63)
+		}
+	}
+	for _, w := range words {
+		out = binary.LittleEndian.AppendUint64(out, w)
 	}
 	return out, nil
 }
 
-type sliceWriter []byte
-
-func (w *sliceWriter) Write(p []byte) (int, error) { *w = append(*w, p...); return len(p), nil }
-
-// loadPkgIndex maps b without copying it when b is 8-byte aligned.
-func loadPkgIndex(b []byte) (ix *pkgIndex, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			ix, err = nil, fmt.Errorf("fst: damaged index: %v", r)
-		}
-	}()
-	ix = &pkgIndex{}
-	if err := ix.trie.Map(b); err != nil {
-		return nil, fmt.Errorf("fst: marisa map: %w", err)
+// loadPkgIndex uses b in place. marisa.Load checks the trie; the offsets
+// are checked here, so lookups cannot fail on a damaged index.
+func loadPkgIndex(b []byte) (*pkgIndex, error) {
+	bad := func(what string) error { return fmt.Errorf("fst: damaged index: %s", what) }
+	if len(b) < 8 {
+		return nil, bad("too short")
 	}
-	n := ix.trie.IOSize()
-	want := n + 4*(ix.trie.NumKeys()+1)
-	if want != len(b) {
-		return nil, fmt.Errorf("fst: index is %d bytes, want %d", len(b), want)
+	n := binary.LittleEndian.Uint64(b)
+	if n > uint64(len(b)-8) {
+		return nil, bad("trie length")
 	}
-	ix.offs = b[n:]
-	prev := uint32(0)
-	for i := 0; i <= ix.trie.NumKeys(); i++ {
-		o := binary.LittleEndian.Uint32(ix.offs[4*i:])
-		if o < prev {
-			return nil, errors.New("fst: index offsets go backwards")
+	t, err := marisa.Load(b[8 : 8+n])
+	if err != nil {
+		return nil, fmt.Errorf("fst: damaged index: %w", err)
+	}
+	rest := b[(8+n+7)&^7:]
+	if len(rest) < 16 {
+		return nil, bad("no offsets")
+	}
+	ix := &pkgIndex{trie: t, rows: int(binary.LittleEndian.Uint64(rest)), width: uint(binary.LittleEndian.Uint64(rest[8:]))}
+	if ix.rows != t.Len() || ix.width > 64 {
+		return nil, bad("offsets header")
+	}
+	nAnchors := (ix.rows + indexBlock - 1) / indexBlock
+	nWords := (ix.rows*int(ix.width)+63)/64 + 1
+	if len(rest) != 16+8*(nAnchors+nWords) {
+		return nil, bad("offsets size")
+	}
+	ix.anchors = rest[16 : 16+8*nAnchors]
+	ix.packed = rest[16+8*nAnchors:]
+	prev := uint64(0)
+	for i := 0; i < ix.rows; i++ {
+		e, ok := ix.end(i)
+		if !ok || e < prev {
+			return nil, bad("offsets go backwards")
 		}
-		prev = o
+		prev = e
 	}
 	return ix, nil
 }
 
-// row returns the ranges.bin span of key ID id.
-func (ix *pkgIndex) row(id int) (off, length uint64) {
-	a := binary.LittleEndian.Uint32(ix.offs[4*id:])
-	b := binary.LittleEndian.Uint32(ix.offs[4*id+4:])
-	return uint64(a), uint64(b - a)
+func (ix *pkgIndex) end(i int) (uint64, bool) {
+	a := binary.LittleEndian.Uint64(ix.anchors[8*(i/indexBlock):])
+	var x uint64
+	if ix.width > 0 {
+		p := uint(i) * ix.width
+		x = binary.LittleEndian.Uint64(ix.packed[8*(p>>6):]) >> (p & 63)
+		if p&63+ix.width > 64 {
+			x |= binary.LittleEndian.Uint64(ix.packed[8*(p>>6+1):]) << (64 - p&63)
+		}
+		if ix.width < 64 {
+			x &= 1<<ix.width - 1
+		}
+	}
+	e := a + x
+	return e, e >= a
 }
 
-// Get returns the row of pkg, packed as the vellum value was
-// (offset<<24 | length), so callers keep their bounds checks.
+// row returns the ranges.bin span of key ID id.
+func (ix *pkgIndex) row(id int) (off, length uint64) {
+	start := uint64(0)
+	if id > 0 {
+		start, _ = ix.end(id - 1)
+	}
+	end, _ := ix.end(id)
+	return start, end - start
+}
+
+// Get returns the row of pkg packed as the old FST value (offset<<24 |
+// length), which callers bounds-check against ranges.bin.
 func (ix *pkgIndex) Get(pkg []byte) (uint64, bool) {
-	var a marisa.Agent
-	a.SetQueryBytes(pkg)
-	if !ix.trie.Lookup(&a) {
+	id, ok := ix.trie.Lookup(pkg)
+	if !ok {
 		return 0, false
 	}
-	off, n := ix.row(int(a.Key().ID()))
-	if n > maxRowLen {
-		return math.MaxUint64, true // out of the blob: callers answer Unknown
+	off, n := ix.row(id)
+	if n > maxRowLen || off > maxBlobOffset {
+		return math.MaxUint64, true // outside the blob: callers answer Unknown
 	}
 	return off<<24 | n, true
 }
 
 // each calls fn for every package in byte order.
 func (ix *pkgIndex) each(fn func(pkg string, off, length uint64) error) error {
-	type kv struct {
-		pkg string
-		id  int
-	}
-	all := make([]kv, 0, ix.trie.NumKeys())
-	var a marisa.Agent
-	a.SetQuery("")
-	for ix.trie.PredictiveSearch(&a) {
-		all = append(all, kv{a.Key().String(), int(a.Key().ID())})
-	}
-	slices.SortFunc(all, func(x, y kv) int {
-		switch {
-		case x.pkg < y.pkg:
-			return -1
-		case x.pkg > y.pkg:
-			return 1
-		}
-		return 0
-	})
-	for _, e := range all {
-		off, n := ix.row(e.id)
-		if err := fn(e.pkg, off, n); err != nil {
+	for id, k := range ix.trie.All() {
+		off, n := ix.row(id)
+		if err := fn(string(k), off, n); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// foldMatches returns every key equal to name under ASCII case folding,
-// walking only prefixes the trie holds.
+// foldMatches returns every key equal to name under ASCII case folding.
 func (ix *pkgIndex) foldMatches(name string) []string {
 	var out []string
-	var a marisa.Agent
-	has := func(prefix []byte) bool {
-		a.SetQueryBytes(prefix)
-		return ix.trie.PredictiveSearch(&a)
+	for _, k := range ix.trie.EqualFold([]byte(name)) {
+		out = append(out, string(k))
 	}
-	var walk func(prefix []byte)
-	walk = func(prefix []byte) {
-		i := len(prefix)
-		if i == len(name) {
-			a.SetQueryBytes(prefix)
-			if ix.trie.Lookup(&a) {
-				out = append(out, string(prefix))
-			}
-			return
-		}
-		c := foldASCII(name[i])
-		cands := []byte{c}
-		if c >= 'a' && c <= 'z' {
-			cands = append(cands, c-('a'-'A'))
-		}
-		for _, b := range cands {
-			next := append(prefix[:i:i], b)
-			if has(next) {
-				walk(next)
-			}
-		}
-	}
-	walk(make([]byte, 0, len(name)))
 	return out
 }
