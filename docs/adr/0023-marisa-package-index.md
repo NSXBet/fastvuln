@@ -41,12 +41,20 @@ cannot read.
 
 ## Alternatives considered
 
-| Index | fst.bin, npm + PyPI + Go | zstd-19 | Check, npm median |
-|---|---|---|---|
-| vellum FST (format 4) | 4.03 MB | 2.06 MB | 125 ns |
-| MARISA, `Levels: 1`, default cache (256) | 2.37 MB | 1.44 MB | 145 ns |
-| **MARISA, `Levels: 1, CacheDivisor: 16`** | **TBD** | **TBD** | **TBD** |
-| MARISA + Elias-Fano row ends | 11% smaller than the row above | | row read 7 ns becomes 26 ns |
+Measured on the same machine and the same OSV mirror. The three ecosystems
+are the ones production publishes. "Check" is the median ns per
+`Engine.Check` over 408,292 npm queries, interleaved runs. "Open" is
+`vulndb.OpenDir` on a synced npm + PyPI + Go database.
+
+| Index | fst.bin, npm + PyPI + Go | zstd-19 | Check, npm median | Open |
+|---|---|---|---|---|
+| vellum FST (format 4) | 4.03 MB | 2.06 MB | 112–124 ns | 0.7 ms |
+| MARISA, `Levels: 1`, default cache (1/256) | 2.37 MB | 1.44 MB | 145 ns (vellum 125 ns in that run) | |
+| **MARISA, `Levels: 1, CacheDivisor: 16`** | **2.76 MB** | **1.64 MB** | **111–114 ns** | **6.6 ms** |
+
+The Elias-Fano row was measured on all ten shards: it made `fst.bin`
+11% smaller than MARISA with plain row ends, and a row read went from
+7 ns to 26 ns.
 
 - **Keep vellum.** It has no cost to switch, but the index stays the larger
   one.
@@ -55,6 +63,8 @@ cannot read.
 - **Elias-Fano for the row ends** (`pkg/eliasfano`) saves another 11% of
   `fst.bin`. Reading a row costs 26 ns instead of 7 ns. It was built and
   reverted: the saving does not pay for the CPU on every check.
+- **The default cache (1/256)** is 0.4 MB smaller. Check is about 15%
+  slower.
 
 Answers are identical. A parity harness compared base and change on the
 whole OSV mirror (10 ecosystems) and hashed the outputs:
@@ -65,12 +75,17 @@ whole OSV mirror (10 ecosystems) and hashed the outputs:
 
 ## Consequences
 
-- A full download is about 0.6 MB smaller for the three published
-  ecosystems, roughly 11% of the stream. Clients collect it once a day, when
-  `fst.bin` changes.
-- `Load` checks the whole trie, and opening the index reads every row end.
-  Opening npm, PyPI and Go goes from about 1 ms to about TBD ms. That matters
-  only on the per-command hook path.
+- A full download is 0.42 MB smaller for the three published ecosystems
+  (zstd-19), about 8% of the stream. Clients collect it once a day, when
+  `fst.bin` changes. On disk and in memory the index is 1.27 MB smaller.
+- Check costs the same as with vellum.
+- Opening the database is slower. `marisa.Load` checks the whole trie, so a
+  damaged or hostile file is refused instead of giving wrong answers.
+  Opening npm, PyPI and Go goes from 0.7 ms to 6.6 ms. One
+  `fastvuln check` command goes from 15 ms to 23 ms, end to end. This
+  matters only where a process opens the database per command, as the hook
+  does. A long-running `Engine` pays it once. Row ends are checked when a
+  row is read, not at open.
 - Every client pinned to v0.1.x stops syncing once the stream is republished
   in format 5. After `DefaultMaxAge` it exits 2 until the pin is bumped.
   Release and republish follow [`docs/releasing.md`](../releasing.md): run the
