@@ -17,7 +17,7 @@ func TestFacadeDeps(t *testing.T) {
 		"github.com/BurntSushi/toml", // exception policy (ADR-0020)
 		"github.com/NSXBet/fastvuln/packages/fastvuln",
 		"github.com/NSXBet/fbr-collections/pkg/", // package-name index (MARISA trie)
-		"github.com/blevesearch/",
+		"github.com/blevesearch/mmap-go",
 		"github.com/bits-and-blooms/bitset",
 		"github.com/google/osv-scalibr/semantic",
 		"github.com/klauspost/compress", // zstd: the files of a stream are stored compressed (ADR-0016)
@@ -45,6 +45,30 @@ func TestFacadeDeps(t *testing.T) {
 			}
 			if !ok {
 				t.Errorf("%s depends on %s", pkg, dep)
+			}
+		}
+	}
+}
+
+// TestVellumOnlyInBench keeps the old FST index (ADR-0004) out of everything
+// but the benchmarks that compare against it: the package-name index is a
+// MARISA trie (ADR-0023).
+func TestVellumOnlyInBench(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go list")
+	}
+	out, err := exec.Command("go", "list", "-f", `{{.ImportPath}} {{join .Deps " "}}`, "./...").Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Fields(line)
+		if strings.Contains(f[0], "/bench/") {
+			continue
+		}
+		for _, dep := range f[1:] {
+			if strings.HasPrefix(dep, "github.com/blevesearch/vellum") {
+				t.Errorf("%s depends on %s", f[0], dep)
 			}
 		}
 	}
