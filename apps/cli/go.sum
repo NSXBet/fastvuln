@@ -1,7 +1,7 @@
 github.com/BurntSushi/toml v1.5.0 h1:W5quZX/G/csjUnuI8SUYlsHs9M38FC7znL0lIO+DvMg=
 github.com/BurntSushi/toml v1.5.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
-github.com/NSXBet/fbr-collections/pkg/marisa v0.0.0-20261219053318-507fdf3643bd h1:aPRnnwjtyZJJG3O8jPxFD5Ad6BFWA3p8/gjHRBwMCnM=
-github.com/NSXBet/fbr-collections/pkg/marisa v0.0.0-20261219053318-507fdf3643bd/go.mod h1:l34vaBkvy1+a5P2SMlwu9SWncP4kk+X8cC9djG/WWBg=
+github.com/NSXBet/fbr-collections/pkg/marisa v0.1.0 h1:UUqkswSr6dMCZIQWrXHcjHs1CtT735mAkAe7boYGZuI=
+github.com/NSXBet/fbr-collections/pkg/marisa v0.1.0/go.mod h1:l34vaBkvy1+a5P2SMlwu9SWncP4kk+X8cC9djG/WWBg=
 github.com/alecthomas/assert v1.0.0 h1:3XmGh/PSuLzDbK3W2gUbRXwgW5lqPkuqvRgeQ30FI5o=
 github.com/alecthomas/assert v1.0.0/go.mod h1:va/d2JC+M7F6s+80kl/R3G7FUiW6JzUO+hPhLyJ36ZY=
 github.com/alecthomas/colour v0.1.0 h1:nOE9rJm6dsZ66RGWYSFrXw461ZIt9A6+nHgL7FRrDUk=
