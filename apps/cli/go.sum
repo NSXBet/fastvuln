@@ -1,5 +1,7 @@
 github.com/BurntSushi/toml v1.5.0 h1:W5quZX/G/csjUnuI8SUYlsHs9M38FC7znL0lIO+DvMg=
 github.com/BurntSushi/toml v1.5.0/go.mod h1:ukJfTF/6rtPPRCnwkur4qwRxa8vTRFBF0uk2lLoLwho=
+github.com/NSXBet/fastvuln/packages/fastvuln v0.2.0 h1:D/jWcxBmaEHO1SxkO3KyOlfWDuRJSU+kSQKA76uOHpI=
+github.com/NSXBet/fastvuln/packages/fastvuln v0.2.0/go.mod h1:gm7exs2qT8UEXJPB+pHmK7IGsV/QgnJZGdN+1KA6RaA=
 github.com/NSXBet/fbr-collections/pkg/marisa v0.1.3 h1:KVGWvP/iv8WTyD6iDrwI4JF7aHcmzNL2FsCnQ8aNspc=
 github.com/NSXBet/fbr-collections/pkg/marisa v0.1.3/go.mod h1:l34vaBkvy1+a5P2SMlwu9SWncP4kk+X8cC9djG/WWBg=
 github.com/alecthomas/assert v1.0.0 h1:3XmGh/PSuLzDbK3W2gUbRXwgW5lqPkuqvRgeQ30FI5o=
