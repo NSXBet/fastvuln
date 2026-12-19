@@ -138,3 +138,20 @@ func TestParseManifestOlderFormat(t *testing.T) {
 		t.Errorf("newer format: %v", err)
 	}
 }
+
+// A bundle dir on disk reports its format the way a bundle does.
+func TestReadDirManifestFormat(t *testing.T) {
+	for _, c := range []struct {
+		version int
+		want    error
+	}{{BundleFormatVersion - 1, ErrOlderFormat}, {BundleFormatVersion + 1, ErrNewerFormat}} {
+		dir := t.TempDir()
+		body := fmt.Sprintf(`{"format_version": %d}`, c.version)
+		if err := os.WriteFile(filepath.Join(dir, ManifestPath), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadDirManifest(dir); !errors.Is(err, c.want) {
+			t.Errorf("format %d: %v, want %v", c.version, err, c.want)
+		}
+	}
+}
