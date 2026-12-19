@@ -145,9 +145,11 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, s
 	same := cur != nil && cur.Origin == origin && checkSyncSource(cur, DefaultName, false) == nil
 	// A database this build cannot read (one in an older bundle format) is
 	// never up to date: no throttle, no conditional read, no "verified".
+	// A failure still backs off, so a stream that cannot be read yet is not
+	// asked again on every call.
 	usable := same && db.local.Readable() == nil
-	if usable && !opts.Force && !opts.Revalidate && opts.MinInterval > 0 {
-		if elapsed := now.Sub(cur.CheckedAt); elapsed >= 0 && elapsed < opts.MinInterval {
+	if same && !opts.Force && !opts.Revalidate && opts.MinInterval > 0 {
+		if elapsed := now.Sub(cur.CheckedAt); usable && elapsed >= 0 && elapsed < opts.MinInterval {
 			return &SyncResult{Outcome: SyncSkipped, State: cur}, nil
 		}
 		if elapsed := now.Sub(cur.FailedAt); !cur.FailedAt.IsZero() &&

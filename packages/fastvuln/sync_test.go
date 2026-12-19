@@ -528,6 +528,18 @@ func TestSyncReplacesAnOlderFormatWithinInterval(t *testing.T) {
 		t.Fatalf("rewrite manifest: %v (%d)", err, n)
 	}
 	now = now.Add(time.Minute)
+	// While the stream fails, an unreadable database still backs off instead
+	// of asking the stream on every call.
+	mem.failGet = errors.New("stream down")
+	if _, err := db.Sync(ctx, opts); err == nil {
+		t.Fatal("sync with the stream down succeeded")
+	}
+	polls := mem.polls
+	if _, err := db.Sync(ctx, opts); !errors.Is(err, fastvuln.ErrSyncBackoff) || mem.polls != polls {
+		t.Fatalf("sync right after a failure: %v, polls %d -> %d; want ErrSyncBackoff and no poll", err, polls, mem.polls)
+	}
+	mem.failGet = nil
+	now = now.Add(fastvuln.SyncFailureBackoff)
 	if res, err := db.Sync(ctx, opts); err != nil || res.Outcome != fastvuln.SyncInstalled {
 		t.Fatalf("sync over an older format: %+v %v", res, err)
 	}
