@@ -7,7 +7,7 @@ import (
 	"math"
 	"math/bits"
 
-	"github.com/NSXBet/go-marisa-trie/packages/marisa"
+	"github.com/NSXBet/fbr-collections/pkg/marisa"
 )
 
 // pkgIndex maps a package name to its row in ranges.bin. The builder writes

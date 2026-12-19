@@ -16,7 +16,7 @@ func TestFacadeDeps(t *testing.T) {
 	allowed := []string{
 		"github.com/BurntSushi/toml", // exception policy (ADR-0020)
 		"github.com/NSXBet/fastvuln/packages/fastvuln",
-		"github.com/NSXBet/go-marisa-trie", // package-name index (MARISA trie)
+		"github.com/NSXBet/fbr-collections/pkg/", // package-name index (MARISA trie)
 		"github.com/blevesearch/",
 		"github.com/bits-and-blooms/bitset",
 		"github.com/google/osv-scalibr/semantic",
