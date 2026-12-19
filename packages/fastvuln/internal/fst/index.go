@@ -22,6 +22,7 @@ import (
 //	block's anchor, in width bits
 type pkgIndex struct {
 	trie    *marisa.Trie
+	limit   uint64 // size of ranges.bin: no row may end past it
 	rows    int
 	width   uint
 	anchors []byte // u64 each
@@ -98,9 +99,10 @@ func encodePkgIndex(t *marisa.Trie, ends []uint64) ([]byte, error) {
 	return out, nil
 }
 
-// loadPkgIndex uses b in place. marisa.Load checks the trie; the offsets
-// are checked here against the size of ranges.bin, so no row a lookup or a
-// compaction reads can fall outside it.
+// loadPkgIndex uses b in place. marisa.Load checks the trie and this the
+// offsets' layout; each row is checked against the size of ranges.bin when it
+// is read (row), so no row a lookup or a compaction reads can fall outside it,
+// and opening a shard does not walk every row.
 func loadPkgIndex(b []byte, rangesLen int) (*pkgIndex, error) {
 	bad := func(what string) error { return fmt.Errorf("fst: damaged index: %s", what) }
 	if len(b) < 8 {
@@ -118,7 +120,7 @@ func loadPkgIndex(b []byte, rangesLen int) (*pkgIndex, error) {
 	if len(rest) < 16 {
 		return nil, bad("no offsets")
 	}
-	ix := &pkgIndex{trie: t, rows: int(binary.LittleEndian.Uint64(rest)), width: uint(binary.LittleEndian.Uint64(rest[8:]))}
+	ix := &pkgIndex{trie: t, limit: uint64(rangesLen), rows: int(binary.LittleEndian.Uint64(rest)), width: uint(binary.LittleEndian.Uint64(rest[8:]))}
 	if ix.rows != t.Len() || ix.width > 64 {
 		return nil, bad("offsets header")
 	}
@@ -129,16 +131,10 @@ func loadPkgIndex(b []byte, rangesLen int) (*pkgIndex, error) {
 	}
 	ix.anchors = rest[16 : 16+8*nAnchors]
 	ix.packed = rest[16+8*nAnchors:]
-	prev := uint64(0)
-	for i := 0; i < ix.rows; i++ {
-		e, ok := ix.end(i)
-		if !ok || e < prev {
-			return nil, bad("offsets go backwards")
+	if ix.rows > 0 {
+		if e, ok := ix.end(ix.rows - 1); !ok || e > ix.limit {
+			return nil, bad("offsets past ranges.bin")
 		}
-		prev = e
-	}
-	if prev > uint64(rangesLen) {
-		return nil, bad("offsets past ranges.bin")
 	}
 	return ix, nil
 }
@@ -160,14 +156,18 @@ func (ix *pkgIndex) end(i int) (uint64, bool) {
 	return e, e >= a
 }
 
-// row returns the ranges.bin span of key ID id.
-func (ix *pkgIndex) row(id int) (off, length uint64) {
-	start := uint64(0)
+// row returns the ranges.bin span of key ID id, or false when the index is
+// damaged there: the span goes backwards or past ranges.bin.
+func (ix *pkgIndex) row(id int) (off, length uint64, ok bool) {
+	start, okStart := uint64(0), true
 	if id > 0 {
-		start, _ = ix.end(id - 1)
+		start, okStart = ix.end(id - 1)
 	}
-	end, _ := ix.end(id)
-	return start, end - start
+	end, okEnd := ix.end(id)
+	if !okStart || !okEnd || end < start || end > ix.limit {
+		return 0, 0, false
+	}
+	return start, end - start, true
 }
 
 // Get returns the row of pkg packed as the old FST value (offset<<24 |
@@ -177,8 +177,8 @@ func (ix *pkgIndex) Get(pkg []byte) (uint64, bool) {
 	if !ok {
 		return 0, false
 	}
-	off, n := ix.row(id)
-	if n > maxRowLen || off > maxBlobOffset {
+	off, n, ok := ix.row(id)
+	if !ok || n > maxRowLen || off > maxBlobOffset {
 		return math.MaxUint64, true // outside the blob: callers answer Unknown
 	}
 	return off<<24 | n, true
@@ -187,7 +187,10 @@ func (ix *pkgIndex) Get(pkg []byte) (uint64, bool) {
 // each calls fn for every package in byte order.
 func (ix *pkgIndex) each(fn func(pkg string, off, length uint64) error) error {
 	for id, k := range ix.trie.All() {
-		off, n := ix.row(id)
+		off, n, ok := ix.row(id)
+		if !ok {
+			return fmt.Errorf("fst: damaged index: row of %q outside ranges.bin", k)
+		}
 		if err := fn(string(k), off, n); err != nil {
 			return err
 		}

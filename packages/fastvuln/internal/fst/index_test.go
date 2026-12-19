@@ -1,6 +1,7 @@
 package fst
 
 import (
+	"encoding/binary"
 	"maps"
 	"math"
 	"math/rand/v2"
@@ -35,6 +36,36 @@ func TestLoadPkgIndexChecksRangesSize(t *testing.T) {
 	}
 	if _, err := loadPkgIndex(huge, 7); err == nil {
 		t.Error("loaded rows that end at 1<<63")
+	}
+}
+
+// A row in the middle that goes backwards is not walked at load: reading it
+// answers Unknown, and a compaction walking the index stops with an error.
+func TestPkgIndexRefusesABackwardRowWhenRead(t *testing.T) {
+	trie, order, err := buildPkgIndex([]string{"a", "b", "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := encodePkgIndex(trie, []uint64{5, 5, 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Three 3-bit ends in the first packed word, the second of two words:
+	// make the second end 2, before the first.
+	w := b[len(b)-16:]
+	binary.LittleEndian.PutUint64(w, 5|2<<3|7<<6)
+	ix, err := loadPkgIndex(b, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := ix.Get([]byte(order[1])); !ok || v != math.MaxUint64 {
+		t.Errorf("Get of the backward row = %d, %v; want MaxUint64 (Unknown)", v, ok)
+	}
+	if v, ok := ix.Get([]byte(order[0])); !ok || v != 0<<24|5 {
+		t.Errorf("Get of a sound row = %d, %v", v, ok)
+	}
+	if err := ix.each(func(string, uint64, uint64) error { return nil }); err == nil {
+		t.Error("each walked a backward row")
 	}
 }
 
