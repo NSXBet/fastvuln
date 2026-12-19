@@ -6,7 +6,7 @@ with a new one rather than rewriting it.
 
 | # | Title | Status |
 |---|---|---|
-| [0001](0001-fst-engine.md) | The FST engine — and why bloom and other compact filters don't solve this problem | Accepted |
+| [0001](0001-fst-engine.md) | The FST engine — and why bloom and other compact filters don't solve this problem | Accepted; index structure superseded by ADR-0023 |
 | [0002](0002-pkg-keys-range-blob.md) | Package-name keys with per-pkg range blob | Accepted |
 | [0003](0003-osv-source-of-truth.md) | OSV as the only source of truth | Accepted |
 | [0004](0004-lsm-incremental.md) | LSM-style incremental refresh | Accepted |
@@ -27,6 +27,7 @@ with a new one rather than rewriting it.
 | [0020](0020-exceptions.md) | Scoped advisory exceptions with expiry | Proposed |
 | [0021](0021-wrapper-source-builds.md) | Restrict source builds in checked Python installs | Proposed |
 | [0022](0022-protection-contract.md) | State the install protection boundary per command | Proposed |
+| [0023](0023-marisa-package-index.md) | Index package names with a MARISA trie | Proposed |
 
 ## Template
 

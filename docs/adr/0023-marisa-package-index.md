@@ -1,0 +1,81 @@
+# ADR-0023: Index package names with a MARISA trie
+
+**Status:** Proposed. Supersedes the index structure of
+[ADR-0001](0001-fst-engine.md) and the MARISA entry of
+[ADR-0007](0007-rejected-alternatives.md).
+
+## Context
+
+Each shard's `fst.bin` maps a package name to its row in `ranges.bin`. Until
+bundle format 5 it was a [vellum](https://github.com/blevesearch/vellum) FST
+whose value packed the row as `offset:40 | len:24`. The index is the largest
+file a full sync downloads after `ranges.bin`. It is also the file that
+changes at every daily full build and every compaction.
+
+ADR-0007 rejected a MARISA trie because there was no Go implementation and
+a cgo wrapper cost too much. That is no longer true:
+[`github.com/NSXBet/fbr-collections/pkg/marisa`](https://github.com/NSXBet/fbr-collections/tree/main/pkg/marisa)
+is pure Go, MIT, and checks its whole structure at `Load`.
+
+## Decision
+
+`fst.bin` holds a MARISA trie over the shard's package names, followed by a
+table of row ends, by key ID:
+
+```
+u64 trie bytes | MARISA trie (padded to 8)
+u64 rows | u64 width | anchors: u64 per 64 rows | packed: row end minus
+the block's anchor, in width bits
+```
+
+The builder writes `ranges.bin` rows in key-ID order, so row `i` is
+`ranges.bin[end(i-1):end(i)]`. The trie has one level
+(`Options{Levels: 1, CacheDivisor: 16}`). A lookup then walks no nested trie,
+and the larger transition cache buys back the speed of vellum.
+
+The bundle format goes from 4 to 5. There is no reader for format 4: fastvuln
+has no v1 yet, and every client re-downloads the stream after a bump anyway.
+A client older than the stream fails closed: it gets `ErrNewerFormat` and
+the message "update fastvuln". It never serves an answer from a format it
+cannot read.
+
+## Alternatives considered
+
+| Index | fst.bin, npm + PyPI + Go | zstd-19 | Check, npm median |
+|---|---|---|---|
+| vellum FST (format 4) | 4.03 MB | 2.06 MB | 125 ns |
+| MARISA, `Levels: 1`, default cache (256) | 2.37 MB | 1.44 MB | 145 ns |
+| **MARISA, `Levels: 1, CacheDivisor: 16`** | **TBD** | **TBD** | **TBD** |
+| MARISA + Elias-Fano row ends | 11% smaller than the row above | | row read 7 ns becomes 26 ns |
+
+- **Keep vellum.** It has no cost to switch, but the index stays the larger
+  one.
+- **Default MARISA options** (three levels) are smaller still. Each lookup
+  then walks nested tries, at about 736 ns against 436 ns per npm lookup.
+- **Elias-Fano for the row ends** (`pkg/eliasfano`) saves another 11% of
+  `fst.bin`. Reading a row costs 26 ns instead of 7 ns. It was built and
+  reverted: the saving does not pay for the CPU on every check.
+
+Answers are identical. A parity harness compared base and change on the
+whole OSV mirror (10 ecosystems) and hashed the outputs:
+
+- `Check` over 2.35M queries;
+- `Lookup`, and every row of every shard after compaction;
+- npm alias folding.
+
+## Consequences
+
+- A full download is about 0.6 MB smaller for the three published
+  ecosystems, roughly 11% of the stream. Clients collect it once a day, when
+  `fst.bin` changes.
+- `Load` checks the whole trie, and opening the index reads every row end.
+  Opening npm, PyPI and Go goes from about 1 ms to about TBD ms. That matters
+  only on the per-command hook path.
+- Every client pinned to v0.1.x stops syncing once the stream is republished
+  in format 5. After `DefaultMaxAge` it exits 2 until the pin is bumped.
+  Release and republish follow [`docs/releasing.md`](../releasing.md): run the
+  full build first, then release the client.
+- vellum stays only in `bench/`, to compare against. `TestVellumOnlyInBench`
+  keeps it there.
+- `FuzzLoadPkgIndex` fuzzes the loader. `TestPkgIndexMatchesMap` checks the
+  index against a map.

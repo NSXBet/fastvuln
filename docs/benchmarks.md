@@ -242,8 +242,9 @@ the markdown + JSON.
 
 For byte-identical snapshots across runs:
 
-- Sort keys explicitly before `vellum.Insert` (map iteration is randomized).
-- Pin `vellum` version in `go.mod`.
+- Build the package trie from a sorted key list; `marisa.Build` breaks
+  every tie, so the same keys give the same bytes.
+- Pin `fbr-collections/pkg/marisa` in `go.mod`.
 - Round `builtAt` in the manifest to the source `modified` cursor, not wall
   clock.
 - `encoding/json` already sorts `map[string]X` keys by default.

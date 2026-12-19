@@ -19,7 +19,7 @@ sync rate limiting, lockfile extraction).
 | Package | Role | Pulls in |
 |---|---|---|
 | `fastvuln` | Facade. `Open(Options) (*DB, error)` on a local database (no I/O beyond creating its directory, so no context); `(*DB).Sync(ctx, SyncOptions) (*SyncResult, error)` from a stream, `(*DB).SyncFromOSV` from the OSV dumps; `(*DB).Check(ctx, []Query, CheckOptions) (*Report, error)` returning the schema-v1 report with `Report.ExitCode()`; `(*DB).Engine` for direct queries; `GroupFindings` | `vulndb`, `localdb`, `stream`, `stream/oci` |
-| `vulndb` | The engine's public surface: `Engine` (`Check`, `Lookup`, `Snapshot`, `Refresh`), `Open` with a `Source` for a long-running service, `OpenDir` on a local database, `Match`, `Verdict`, `Kind`, `Severity` | vellum, mmap, osv-scalibr `semantic` |
+| `vulndb` | The engine's public surface: `Engine` (`Check`, `Lookup`, `Snapshot`, `Refresh`), `Open` with a `Source` for a long-running service, `OpenDir` on a local database, `Match`, `Verdict`, `Kind`, `Severity` | MARISA trie (fbr-collections), mmap, osv-scalibr `semantic` |
 | `localdb` | The on-disk database (ADR-0013) | `vulndb` |
 | `stream` | Bundle streams: `Store`, `Pointer`, `Backend`, `Source` (a `vulndb.Source`) | the engine, to validate a bundle before publishing it |
 | `stream/oci` | OCI registry backend (GHCR) | standard library |

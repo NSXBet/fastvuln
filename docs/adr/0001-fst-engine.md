@@ -1,6 +1,8 @@
 # ADR-0001: The FST engine — and why bloom and other compact filters don't solve this problem
 
-**Status:** Accepted
+**Status:** Accepted. The index structure (vellum) is superseded by
+[ADR-0023](0023-marisa-package-index.md): package names now live in a MARISA
+trie. The packed ranges and the evaluation below are unchanged.
 
 ## Context
 

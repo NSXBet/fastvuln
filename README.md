@@ -198,8 +198,10 @@ missing, with a working and a failing sync.
 
 ## How it works
 
-The engine is a per-shard [vellum](https://github.com/blevesearch/vellum)
-FST that maps a package name to a packed list of vulnerable version ranges.
+The engine is a per-shard index, a
+[MARISA trie](https://github.com/NSXBet/fbr-collections/tree/main/pkg/marisa)
+([ADR-0023](docs/adr/0023-marisa-package-index.md)), that maps a package name
+to a packed list of vulnerable version ranges.
 Checks are exact for the queried version, and a version published after the
 build is still judged correctly. Why an FST and not a bloom filter is in
 [`docs/adr/0001-fst-engine.md`](docs/adr/0001-fst-engine.md).

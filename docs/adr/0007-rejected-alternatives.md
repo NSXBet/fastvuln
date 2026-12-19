@@ -34,6 +34,9 @@ need that.
 
 ## MARISA-trie
 
+> Reversed by [ADR-0023](0023-marisa-package-index.md): a pure-Go MARISA trie
+> now exists, so the cost below no longer applies.
+
 ~1.3–1.8 MB measured for the dictionary alone — smaller than vellum. **No Go
 binding**; would require a CGo wrapper. Rejected on operational cost (CGo
 toolchain, cross-compile complexity, dependency surface) outweighing the
