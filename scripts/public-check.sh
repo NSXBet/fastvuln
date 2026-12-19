@@ -13,8 +13,8 @@ report() { printf 'public-check: %s\n' "$1" >&2; printf '%s\n' "$2" | sed 's/^/ 
 binaries=$(git ls-files -z | xargs -0 file -N --mime-encoding | awk -F': ' '$2 == "binary" {print $1}' |
   while IFS= read -r f; do
     case "$f" in
-      */testdata/*) [ "$(wc -c <"$f")" -le 65536 ] || echo "$f (over 64 KiB)" ;;
-      *) echo "$f" ;;
+      (*/testdata/*) [ "$(wc -c <"$f")" -le 65536 ] || echo "$f (over 64 KiB)" ;;
+      (*) echo "$f" ;;
     esac
   done)
 [ -z "$binaries" ] || report "binary files are tracked; keep build outputs untracked, fixtures under testdata/ and at most 64 KiB" "$binaries"
