@@ -19,6 +19,7 @@ require (
 )
 
 require (
+	github.com/NSXBet/go-marisa-trie v0.0.0-20261219001415-06c70cea3f3d // indirect
 	github.com/anchore/go-lzo v0.1.0 // indirect
 	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.9 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.18.22 // indirect

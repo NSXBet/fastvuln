@@ -11,8 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/blevesearch/vellum"
 )
 
 // Engine is the lookup surface. Open returns a ready-to-query *Engine; refresh
@@ -46,7 +44,7 @@ type shardState struct {
 	// front costs ~16 MB and is redone on every refresh, while lookups only
 	// ever touch the versions of the packages actually queried.
 	versions  []atomic.Pointer[parsedVersion]
-	fst       *vellum.FST
+	fst       *pkgIndex
 	fstBytes  []byte
 	blob      []byte
 	verDict   *FrontCodedDict
@@ -227,10 +225,7 @@ func (e *Engine) Check(shard, pkg, version string) Verdict {
 	if s.fst == nil {
 		return VerdictUnknown
 	}
-	val, found, err := s.fst.Get(PkgKey(pkg))
-	if err != nil {
-		return VerdictUnknown
-	}
+	val, found := s.fst.Get(PkgKey(pkg))
 	if !found {
 		return VerdictNotVulnerable
 	}
@@ -354,10 +349,7 @@ func (e *Engine) lookup(shard, pkg, version string) (Verdict, []Match) {
 	if s.fst == nil {
 		return VerdictUnknown, nil
 	}
-	val, found, err := s.fst.Get(PkgKey(pkg))
-	if err != nil {
-		return VerdictUnknown, nil
-	}
+	val, found := s.fst.Get(PkgKey(pkg))
 	if !found {
 		return VerdictNotVulnerable, nil
 	}
@@ -475,7 +467,7 @@ func (s *shardState) bound(id uint64) (bound, bool) {
 
 // newShardState prepares an unpacked shard for lookups.
 func newShardState(name string, sd *shardData) (*shardState, error) {
-	f, err := vellum.Load(sd.fstBytes)
+	f, err := loadPkgIndex(sd.fstBytes)
 	if err != nil {
 		return nil, fmt.Errorf("fst: load shard %q: %w", name, err)
 	}

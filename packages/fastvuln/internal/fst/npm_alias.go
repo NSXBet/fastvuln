@@ -1,14 +1,11 @@
 package fst
 
 import (
-	"errors"
 	"slices"
-
-	"github.com/blevesearch/vellum"
 )
 
 // NpmAliases returns indexed ASCII case variants other than name itself.
-// Search prunes nonmatching branches without scanning the complete index.
+// The index walk prunes prefixes it does not hold, without a full scan.
 func (e *Engine) NpmAliases(name string) ([]string, error) {
 	st := e.state.Load()
 	if st == nil || st.shards["npm"] == nil {
@@ -18,18 +15,10 @@ func (e *Engine) NpmAliases(name string) ([]string, error) {
 	a := npmNameFold(name)
 	var aliases []string
 	if s.fst != nil {
-		it, err := s.fst.Search(a, nil, nil)
-		if err == nil {
-			defer it.Close()
-			for ; err == nil; err = it.Next() {
-				key, _ := it.Current()
-				if pkg := string(key); pkg != name {
-					aliases = append(aliases, pkg)
-				}
+		for _, pkg := range s.fst.foldMatches(name) {
+			if pkg != name {
+				aliases = append(aliases, pkg)
 			}
-		}
-		if !errors.Is(err, vellum.ErrIteratorDone) {
-			return nil, err
 		}
 	}
 	for pkg := range s.secondary {
@@ -41,8 +30,8 @@ func (e *Engine) NpmAliases(name string) ([]string, error) {
 	return slices.Compact(aliases), nil
 }
 
-// The package URL parser accepts ASCII names. Vellum's byte automaton has
-// one state per matched byte and a dead state for every other transition.
+// The package URL parser accepts ASCII names. npmNameFold matches names that
+// differ from it only in ASCII case.
 type npmNameFold string
 
 func (a npmNameFold) Start() int               { return 0 }

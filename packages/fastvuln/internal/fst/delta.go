@@ -1,10 +1,7 @@
 package fst
 
 import (
-	"errors"
 	"fmt"
-
-	"github.com/blevesearch/vellum"
 )
 
 // ApplyDeltaToResult applies a delta to a BuildShardResult (worker-facing helper).
@@ -163,7 +160,7 @@ func decodeAllBaseRanges(sd *shardData) ([]ExtractedRange, error) {
 	if sd.verDict == nil || sd.advDict == nil {
 		return nil, fmt.Errorf("fst: shard %q has an FST but no dictionaries", sd.name)
 	}
-	f, err := vellum.Load(sd.fstBytes)
+	f, err := loadPkgIndex(sd.fstBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -182,18 +179,13 @@ func decodeAllBaseRanges(sd *shardData) ([]ExtractedRange, error) {
 		metas[advID] = &m
 		return &m, nil
 	}
-	iter, err := f.Iterator(nil, nil)
-	for err == nil {
-		pkgBytes, val := iter.Current()
-		pkg := string(pkgBytes)
-		offset := val >> 24
-		length := val & 0xFFFFFF
+	err = f.each(func(pkg string, offset, length uint64) error {
 		if int(offset)+int(length) > len(sd.rangesBlob) {
-			return nil, fmt.Errorf("fst: pkg %q: row [%d,+%d) outside ranges blob (%d bytes)", pkg, offset, length, len(sd.rangesBlob))
+			return fmt.Errorf("fst: pkg %q: row [%d,+%d) outside ranges blob (%d bytes)", pkg, offset, length, len(sd.rangesBlob))
 		}
 		rows, decErr := DecodeRanges(sd.rangesBlob[offset : offset+length])
 		if decErr != nil {
-			return nil, fmt.Errorf("fst: pkg %q: %w", pkg, decErr)
+			return fmt.Errorf("fst: pkg %q: %w", pkg, decErr)
 		}
 		for _, r := range rows {
 			var intro, fixed string
@@ -205,11 +197,11 @@ func decodeAllBaseRanges(sd *shardData) ([]ExtractedRange, error) {
 			}
 			adv := sd.advDict.Lookup(int(r.AdvID))
 			if adv == "" {
-				return nil, fmt.Errorf("fst: pkg %q: advisory id %d not in dictionary", pkg, r.AdvID)
+				return fmt.Errorf("fst: pkg %q: advisory id %d not in dictionary", pkg, r.AdvID)
 			}
 			meta, err := metaFor(r.AdvID)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			result = append(result, ExtractedRange{
 				Pkg:   pkg,
@@ -220,10 +212,10 @@ func decodeAllBaseRanges(sd *shardData) ([]ExtractedRange, error) {
 				Meta:  meta,
 			})
 		}
-		err = iter.Next()
-	}
-	if !errors.Is(err, vellum.ErrIteratorDone) {
-		return nil, fmt.Errorf("fst: iterate base: %w", err)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return result, nil
 }

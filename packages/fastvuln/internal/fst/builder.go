@@ -10,8 +10,6 @@ import (
 	"sort"
 	"time"
 
-	"github.com/blevesearch/vellum"
-
 	"github.com/NSXBet/fastvuln/packages/fastvuln/events"
 )
 
@@ -276,10 +274,15 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 		byPkg[r.Pkg] = append(byPkg[r.Pkg], r)
 	}
 
+	ix, order, err := buildPkgIndex(pkgs)
+	if err != nil {
+		return nil, err
+	}
 	var blob bytes.Buffer
 	tmp := make([]byte, binary.MaxVarintLen64)
-	pkgOffsets := make(map[string][2]uint64, len(pkgs))
-	for _, p := range pkgs {
+	ends := make([]uint64, 0, len(order))
+	// Rows go in key-ID order so the index stores one end offset per key.
+	for _, p := range order {
 		rs := byPkg[p]
 		sort.Slice(rs, func(i, j int) bool {
 			ai, bi := introID(rs[i]), introID(rs[j])
@@ -313,25 +316,13 @@ func BuildShardFromRanges(shard string, ranges []ExtractedRange) (*shardData, er
 		if length > maxRowLen || off > maxBlobOffset {
 			return nil, fmt.Errorf("fst: pkg %q: ranges row [%d,+%d) does not fit the FST value (offset ≤ %d, length ≤ %d)", p, off, length, maxBlobOffset, maxRowLen)
 		}
-		pkgOffsets[p] = [2]uint64{uint64(off), uint64(length)}
+		ends = append(ends, uint64(blob.Len()))
 	}
 
-	var fstBuf bytes.Buffer
-	fb, err := vellum.New(&fstBuf, nil)
+	fstBytes, err := ix.encode(ends)
 	if err != nil {
-		return nil, fmt.Errorf("fst: vellum new: %w", err)
+		return nil, err
 	}
-	for _, p := range pkgs {
-		of := pkgOffsets[p]
-		packed := of[0]<<24 | of[1]
-		if err := fb.Insert([]byte(p), packed); err != nil {
-			return nil, fmt.Errorf("fst: vellum insert: %w", err)
-		}
-	}
-	if err := fb.Close(); err != nil {
-		return nil, fmt.Errorf("fst: vellum close: %w", err)
-	}
-	fstBytes := fstBuf.Bytes()
 
 	verBody, verAnchors := buildFrontCodedDict(versions, 8)
 	advBody, advAnchors := buildFrontCodedDict(advs, 8)
