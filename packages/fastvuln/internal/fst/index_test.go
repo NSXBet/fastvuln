@@ -39,6 +39,38 @@ func TestLoadPkgIndexChecksRangesSize(t *testing.T) {
 	}
 }
 
+// A row in the middle that ends past ranges.bin, followed by a last row
+// that ends exactly at it, answers Unknown and stops a compaction; an index
+// whose last row ends short of ranges.bin does not load.
+func TestPkgIndexRefusesAMiddleRowPastTheEnd(t *testing.T) {
+	trie, order, err := buildPkgIndex([]string{"a", "b", "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := encodePkgIndex(trie, []uint64{5, 9, 15}) // 4-bit ends
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPkgIndex(b, 16); err == nil {
+		t.Error("loaded an index whose last row ends before ranges.bin does")
+	}
+	w := b[len(b)-16:] // the first of two packed words holds all three ends
+	binary.LittleEndian.PutUint64(w, 5|9<<4|7<<8)
+	ix, err := loadPkgIndex(b, 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := ix.Get([]byte(order[1])); !ok || v != math.MaxUint64 {
+		t.Errorf("Get of the row past the end = %d, %v; want MaxUint64 (Unknown)", v, ok)
+	}
+	if v, ok := ix.Get([]byte(order[0])); !ok || v != 5 {
+		t.Errorf("Get of a sound row = %d, %v", v, ok)
+	}
+	if err := ix.each(func(string, uint64, uint64) error { return nil }); err == nil {
+		t.Error("each walked a row past the end")
+	}
+}
+
 // A row in the middle that goes backwards is not walked at load: reading it
 // answers Unknown, and a compaction walking the index stops with an error.
 func TestPkgIndexRefusesABackwardRowWhenRead(t *testing.T) {
@@ -75,7 +107,7 @@ func TestPkgIndexRefusesABackwardRowWhenRead(t *testing.T) {
 // (scoped npm, Go paths, PyPI, case variants, shared prefixes, odd bytes).
 func TestPkgIndexMatchesMap(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
-	parts := []string{"", "a", "A", "react", "React", "@types/", "github.com/", "x/", "-", ".", "_", "0", "é", "\x00", "\xff", "py", "Py", "lib"}
+	parts := []string{"", "a", "A", "react", "React", "@types/", "github.com/", "x/", "-", ".", "_", "0", "é", "É", "K", "k", "\x00", "\xff", "py", "Py", "lib"}
 	for round := 0; round < 50; round++ {
 		set := map[string]bool{}
 		for range 1 + rng.IntN(300) {
@@ -126,7 +158,7 @@ func TestPkgIndexMatchesMap(t *testing.T) {
 			}
 			var folds []string
 			for _, q := range sorted {
-				if strings.EqualFold(asciiLower(q), asciiLower(p)) {
+				if asciiLower(q) == asciiLower(p) {
 					folds = append(folds, q)
 				}
 			}

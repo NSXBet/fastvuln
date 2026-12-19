@@ -36,7 +36,7 @@ const indexBlock = 64
 func buildPkgIndex(pkgs []string) (*marisa.Trie, []string, error) {
 	// One level: a lookup walks no nested trie. A cache of a sixteenth of
 	// the nodes buys the speed of vellum back (356 against 448 ns per npm
-	// lookup with the default 256) for 0.37 MB, still 0.5 MB under vellum.
+	// lookup with the default 256) for 0.37 MB (ADR-0023).
 	t, err := marisa.BuildStrings(pkgs, &marisa.Options{Levels: 1, CacheDivisor: 16})
 	if err != nil {
 		return nil, nil, fmt.Errorf("fst: marisa build: %w", err)
@@ -131,10 +131,17 @@ func loadPkgIndex(b []byte, rangesLen int) (*pkgIndex, error) {
 	}
 	ix.anchors = rest[16 : 16+8*nAnchors]
 	ix.packed = rest[16+8*nAnchors:]
+	// The builder writes ranges.bin as exactly the rows, so the last row ends
+	// where it ends: a shorter table would leave rows nobody reads.
+	last := uint64(0)
 	if ix.rows > 0 {
-		if e, ok := ix.end(ix.rows - 1); !ok || e > ix.limit {
-			return nil, bad("offsets past ranges.bin")
+		var ok bool
+		if last, ok = ix.end(ix.rows - 1); !ok {
+			return nil, bad("offsets overflow")
 		}
+	}
+	if last != ix.limit {
+		return nil, bad("offsets do not end at the end of ranges.bin")
 	}
 	return ix, nil
 }
