@@ -33,9 +33,10 @@ const indexBlock = 64
 // buildPkgIndex builds the trie over pkgs and returns the package of each
 // key ID, the order the ranges rows must be written in.
 func buildPkgIndex(pkgs []string) (*marisa.Trie, []string, error) {
-	// One level: a lookup walks no nested trie, so it stays near vellum's
-	// speed (about 436 against 736 ns per npm lookup) for some 0.4 MB more.
-	t, err := marisa.BuildStrings(pkgs, &marisa.Options{Levels: 1})
+	// One level: a lookup walks no nested trie. A cache of a sixteenth of
+	// the nodes buys the speed of vellum back (356 against 448 ns per npm
+	// lookup with the default 256) for 0.37 MB, still 0.5 MB under vellum.
+	t, err := marisa.BuildStrings(pkgs, &marisa.Options{Levels: 1, CacheDivisor: 16})
 	if err != nil {
 		return nil, nil, fmt.Errorf("fst: marisa build: %w", err)
 	}
