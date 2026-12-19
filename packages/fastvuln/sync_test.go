@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -482,5 +483,55 @@ func TestSyncCacheIsOwnerOnly(t *testing.T) {
 		if fi.Mode().Perm() != 0o700 {
 			t.Errorf("%s: mode %v, want 0700", d, fi.Mode().Perm())
 		}
+	}
+}
+
+// After a bundle format change the database on disk is in the old format:
+// a sync within MinInterval must still replace it, not report it current.
+func TestSyncReplacesAnOlderFormatWithinInterval(t *testing.T) {
+	ctx := context.Background()
+	mem := &memStream{}
+	now := s0
+	clock := func() time.Time { return now }
+	st := &stream.Store{Backend: mem, Now: clock}
+	cache := t.TempDir()
+	db, err := fastvuln.Open(fastvuln.Options{CacheDir: cache, Now: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := fastvuln.SyncOptions{Store: st, MinInterval: fastvuln.DefaultMinInterval}
+	if _, err := st.Publish(ctx, fixture.MalwareBundle("one", s0), stream.PublishOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := db.Sync(ctx, opts); err != nil || res.Outcome != fastvuln.SyncInstalled {
+		t.Fatalf("first sync: %+v %v", res, err)
+	}
+	// Make the installed database one an older build wrote.
+	n := 0
+	err = filepath.WalkDir(cache, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.Name() != fst.ManifestPath {
+			return err
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		cur := fmt.Sprintf(`"format_version": %d`, fst.BundleFormatVersion)
+		old := fmt.Sprintf(`"format_version": %d`, fst.BundleFormatVersion-1)
+		if !bytes.Contains(b, []byte(cur)) {
+			return nil
+		}
+		n++
+		return os.WriteFile(path, bytes.Replace(b, []byte(cur), []byte(old), 1), 0o644)
+	})
+	if err != nil || n == 0 {
+		t.Fatalf("rewrite manifest: %v (%d)", err, n)
+	}
+	now = now.Add(time.Minute)
+	if res, err := db.Sync(ctx, opts); err != nil || res.Outcome != fastvuln.SyncInstalled {
+		t.Fatalf("sync over an older format: %+v %v", res, err)
+	}
+	if res, err := db.Sync(ctx, opts); err != nil || res.Outcome != fastvuln.SyncSkipped {
+		t.Fatalf("sync right after: %+v %v", res, err)
 	}
 }
