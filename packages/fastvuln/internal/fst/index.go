@@ -98,8 +98,9 @@ func encodePkgIndex(t *marisa.Trie, ends []uint64) ([]byte, error) {
 }
 
 // loadPkgIndex uses b in place. marisa.Load checks the trie; the offsets
-// are checked here, so lookups cannot fail on a damaged index.
-func loadPkgIndex(b []byte) (*pkgIndex, error) {
+// are checked here against the size of ranges.bin, so no row a lookup or a
+// compaction reads can fall outside it.
+func loadPkgIndex(b []byte, rangesLen int) (*pkgIndex, error) {
 	bad := func(what string) error { return fmt.Errorf("fst: damaged index: %s", what) }
 	if len(b) < 8 {
 		return nil, bad("too short")
@@ -134,6 +135,9 @@ func loadPkgIndex(b []byte) (*pkgIndex, error) {
 			return nil, bad("offsets go backwards")
 		}
 		prev = e
+	}
+	if prev > uint64(rangesLen) {
+		return nil, bad("offsets past ranges.bin")
 	}
 	return ix, nil
 }

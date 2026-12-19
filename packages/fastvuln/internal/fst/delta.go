@@ -160,7 +160,7 @@ func decodeAllBaseRanges(sd *shardData) ([]ExtractedRange, error) {
 	if sd.verDict == nil || sd.advDict == nil {
 		return nil, fmt.Errorf("fst: shard %q has an FST but no dictionaries", sd.name)
 	}
-	f, err := loadPkgIndex(sd.fstBytes)
+	f, err := loadPkgIndex(sd.fstBytes, len(sd.rangesBlob))
 	if err != nil {
 		return nil, err
 	}

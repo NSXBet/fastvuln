@@ -467,7 +467,7 @@ func (s *shardState) bound(id uint64) (bound, bool) {
 
 // newShardState prepares an unpacked shard for lookups.
 func newShardState(name string, sd *shardData) (*shardState, error) {
-	f, err := loadPkgIndex(sd.fstBytes)
+	f, err := loadPkgIndex(sd.fstBytes, len(sd.rangesBlob))
 	if err != nil {
 		return nil, fmt.Errorf("fst: load shard %q: %w", name, err)
 	}
