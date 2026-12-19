@@ -21,4 +21,12 @@ func TestLoadPkgIndexChecksRangesSize(t *testing.T) {
 	if _, err := loadPkgIndex(b, 6); err == nil {
 		t.Error("loaded rows that end past ranges.bin")
 	}
+	// Ends near 1<<63 would overflow int where compaction slices ranges.bin.
+	huge, err := encodePkgIndex(trie, []uint64{1 << 63, 1 << 63})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPkgIndex(huge, 7); err == nil {
+		t.Error("loaded rows that end at 1<<63")
+	}
 }

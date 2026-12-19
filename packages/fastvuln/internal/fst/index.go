@@ -183,7 +183,7 @@ func (ix *pkgIndex) Get(pkg []byte) (uint64, bool) {
 	return off<<24 | n, true
 }
 
-// each calls fn for every package, in key ID order.
+// each calls fn for every package in byte order.
 func (ix *pkgIndex) each(fn func(pkg string, off, length uint64) error) error {
 	for id, k := range ix.trie.All() {
 		off, n := ix.row(id)
