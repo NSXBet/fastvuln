@@ -134,7 +134,7 @@ func TestParseManifestOlderFormat(t *testing.T) {
 		t.Errorf("older format: %v", err)
 	}
 	_, err = ParseManifest([]byte(fmt.Sprintf(`{"format_version": %d}`, BundleFormatVersion+1)))
-	if err == nil || errors.Is(err, ErrOlderFormat) {
+	if !errors.Is(err, ErrNewerFormat) || errors.Is(err, ErrOlderFormat) || !strings.Contains(err.Error(), "update fastvuln") {
 		t.Errorf("newer format: %v", err)
 	}
 }

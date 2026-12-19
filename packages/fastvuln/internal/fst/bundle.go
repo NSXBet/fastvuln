@@ -217,6 +217,10 @@ func UnpackFiles(files map[string][]byte) (*Manifest, map[string]*shardData, err
 // keeps "older format": the build-full workflow matches on it.
 var ErrOlderFormat = errors.New("bundle in an older format than this build reads")
 
+// ErrNewerFormat means a bundle was written in a newer format than this build
+// reads: the client is out of date, not the bundle.
+var ErrNewerFormat = errors.New("bundle in a newer format than this build reads (update fastvuln)")
+
 // ManifestPath is the path of the manifest in a bundle.
 const ManifestPath = "manifest.json"
 
@@ -231,8 +235,8 @@ func ParseManifest(body []byte) (*Manifest, error) {
 	if m.FormatVersion < BundleFormatVersion {
 		return nil, fmt.Errorf("bundle: format version %d, want %d: %w", m.FormatVersion, BundleFormatVersion, ErrOlderFormat)
 	}
-	if m.FormatVersion != BundleFormatVersion {
-		return nil, fmt.Errorf("bundle: format version %d, want %d", m.FormatVersion, BundleFormatVersion)
+	if m.FormatVersion > BundleFormatVersion {
+		return nil, fmt.Errorf("bundle: format version %d, want %d: %w", m.FormatVersion, BundleFormatVersion, ErrNewerFormat)
 	}
 	if err := m.checkShardNames(); err != nil {
 		return nil, fmt.Errorf("bundle: %w", err)
