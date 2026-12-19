@@ -1,0 +1,38 @@
+name: Repository - Purge notes
+
+# git notes are not part of the published history. git-ai pushes
+# refs/notes/ai after a push whatever its config says, and each note names
+# the human author and the agent session. This deletes every refs/notes/*
+# ref shortly after each push to main and every 30 minutes.
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: purge-notes
+  cancel-in-progress: false
+
+jobs:
+  purge:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 1
+      - name: Wait for notes pushed right after the branch
+        if: github.event_name == 'push'
+        run: sleep 60
+      - name: Delete refs/notes/*
+        run: |
+          refs=$(git ls-remote origin 'refs/notes/*' | cut -f2)
+          for ref in $refs; do
+            echo "deleting $ref"
+            git push origin --delete "$ref"
+          done
+          echo "notes refs left: $(git ls-remote origin 'refs/notes/*' | wc -l)"
