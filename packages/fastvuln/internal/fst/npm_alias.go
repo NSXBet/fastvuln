@@ -34,11 +34,6 @@ func (e *Engine) NpmAliases(name string) ([]string, error) {
 // differ from it only in ASCII case.
 type npmNameFold string
 
-func (a npmNameFold) Start() int               { return 0 }
-func (a npmNameFold) IsMatch(i int) bool       { return i == len(a) }
-func (a npmNameFold) CanMatch(i int) bool      { return i >= 0 && i <= len(a) }
-func (a npmNameFold) WillAlwaysMatch(int) bool { return false }
-
 func (a npmNameFold) Accept(i int, b byte) int {
 	if i >= 0 && i < len(a) && foldASCII(a[i]) == foldASCII(b) {
 		return i + 1

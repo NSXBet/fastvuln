@@ -16,9 +16,8 @@ func TestFacadeDeps(t *testing.T) {
 	allowed := []string{
 		"github.com/BurntSushi/toml", // exception policy (ADR-0020)
 		"github.com/NSXBet/fastvuln/packages/fastvuln",
-		"github.com/NSXBet/fbr-collections/pkg/", // package-name index (MARISA trie)
+		"github.com/NSXBet/fbr-collections/pkg/marisa", // package-name index (ADR-0023)
 		"github.com/blevesearch/mmap-go",
-		"github.com/bits-and-blooms/bitset",
 		"github.com/google/osv-scalibr/semantic",
 		"github.com/klauspost/compress", // zstd: the files of a stream are stored compressed (ADR-0016)
 		"golang.org/x/mod/internal/lazyregexp",
@@ -50,7 +49,7 @@ func TestFacadeDeps(t *testing.T) {
 	}
 }
 
-// TestVellumOnlyInBench keeps the old FST index (ADR-0004) out of everything
+// TestVellumOnlyInBench keeps the old FST index (ADR-0001) out of everything
 // but the benchmarks that compare against it: the package-name index is a
 // MARISA trie (ADR-0023).
 func TestVellumOnlyInBench(t *testing.T) {
