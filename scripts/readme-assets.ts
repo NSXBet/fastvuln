@@ -490,7 +490,7 @@ const SECTIONS: [string, string, string][] = [
   ["freshness", "Keep the database fresh", "sync · service · status"],
   ["use-from-code", "Use it from code", "Go SDK · TypeScript client"],
   ["development", "Development", "mise run ci"],
-  ["how-it-works", "How it works", "FST engine · data path"],
+  ["how-it-works", "How it works", "the engine · data path"],
   ["license", "License", "MIT"],
 ];
 
@@ -614,8 +614,8 @@ const lookup: Asset = {
   w: 1200,
   h: 710,
   label:
-    "One lookup. fastvuln check npm lodash 4.17.20 asks the npm shard. Step 1: the vellum FST in fst.bin maps the package name to an offset and length " +
-    "into ranges.bin, in about 20 ns; a name it does not hold has no advisories, so the answer is clean. Step 2: ranges.bin holds the package's vulnerable ranges, " +
+    "One lookup. fastvuln check npm lodash 4.17.20 asks the npm shard. Step 1: the MARISA trie in fst.bin maps the package name to a key ID, " +
+    "and the table of row ends after it gives that ID's row in ranges.bin; a name it does not hold has no advisories, so the answer is clean. Step 2: ranges.bin holds the package's vulnerable ranges, " +
     "each with its boundaries in versions.dict and its advisory in advisories.dict. Step 3: the exact version is compared with each range, in the ecosystem's version order: inside one is vulnerable, " +
     "exit 1; inside none is clean, exit 0. Sub-microsecond per query, no I/O, no locks. Each shard is one memory-mapped bundle: manifest.json, fst.bin, ranges.bin, " +
     "versions.dict and advisories.dict.",
@@ -634,8 +634,8 @@ const lookup: Asset = {
     const sy = qy + 76;
     const sh = 150;
     const steps: [number, number, string, string, string[]][] = [
-      [48, 316, "1", "fst.bin", ["vellum FST: the package name", "to (offset:40 | len:24), ~20 ns"]],
-      [412, 316, "2", "ranges.bin[off : off+len]", ["the package's vulnerable ranges:", "bounds in versions.dict,", "advisory in advisories.dict"]],
+      [48, 316, "1", "fst.bin", ["MARISA trie: the package name", "to a key ID, then that ID's", "row end, in the same file"]],
+      [412, 316, "2", "ranges.bin row id", ["the package's vulnerable ranges:", "bounds in versions.dict,", "advisory in advisories.dict"]],
       [776, 376, "3", "compare the exact version", ["with each range, by the", "ecosystem's version order"]],
     ];
     steps.forEach(([x, wd, num, title, lines], i) => {
@@ -651,7 +651,7 @@ const lookup: Asset = {
     const vy = sy + sh + 28;
     const drop = (x: number, dash: boolean) => cv.line(`M${x} ${sy + sh}V${vy + 20}`, c.stroke, 1.6, dash);
     drop(68 + 17, true);
-    cv.text("name not in the FST", 100, vy + 8, { font: "body400", size: 16, fill: c.muted });
+    cv.text("name not in the trie", 100, vy + 8, { font: "body400", size: 16, fill: c.muted });
     verdict(cv, "0", "clean, no advisories", c.ok, 68, vy + 20, 17);
     drop(796 + 17, false);
     verdict(cv, "1", "in a range: vulnerable", c.bad, 796, vy + 20, 17);
@@ -662,7 +662,7 @@ const lookup: Asset = {
     cv.text("ONE SHARD'S BUNDLE", 48, by, { font: "mono500", size: 14, fill: c.muted, tracking: 1.2 });
     const files: [string, string][] = [
       ["manifest.json", "cursor, sizes, checksums"],
-      ["fst.bin", "name to uint64"],
+      ["fst.bin", "trie + row ends"],
       ["ranges.bin", "ranges per package"],
       ["versions.dict", "front-coded versions"],
       ["advisories.dict", "front-coded IDs"],
