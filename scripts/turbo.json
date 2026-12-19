@@ -1,0 +1,15 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "extends": ["//"],
+  "tasks": {
+    "test": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/docs/assets/**",
+        "$TURBO_ROOT$/apps/docs-web/.vitepress/theme/tokens.css",
+        "$TURBO_ROOT$/apps/docs-web/package.json"
+      ]
+    }
+  }
+}

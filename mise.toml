@@ -71,7 +71,7 @@ run = "bunx turbo run test"
 [tasks.test-ts]
 description = "Run tests and typecheck of the TypeScript packages"
 depends = ["install"]
-run = "bunx turbo run test typecheck --filter=fastvuln-client --filter=@nsxbet/fastvuln-bun-scanner --filter=docs-web"
+run = "bunx turbo run test typecheck --filter=fastvuln-client --filter=@nsxbet/fastvuln-bun-scanner --filter=docs-web --filter=fastvuln-scripts"
 
 [tasks.e2e]
 description = "Run the real package managers (Bun, pnpm, Poetry, npm, npx, pip, uv, uvx) against a local registry, index and database"
@@ -174,6 +174,11 @@ run = "go run ./examples/embed ../.."
 description = "Regenerate RAMCOMPARE.md and embed the table into README.md"
 depends = ["ram-compare"]
 run = "bash scripts/embed-bench-table.sh"
+
+[tasks.readme-assets]
+description = "Regenerate the README's SVG artwork in docs/assets from the docs site's fonts and colour tokens"
+depends = ["install"]
+run = "bun scripts/readme-assets.ts"
 
 [tasks.act-check]
 description = "Fail when act is not installed"
