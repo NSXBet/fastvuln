@@ -46,6 +46,10 @@ description = "Lint every package, through turbo"
 depends = ["install"]
 run = "bunx turbo run lint"
 
+[tasks.public-check]
+description = "Fail on what a public repository must not publish: binaries, registry URLs, e-mail addresses, local paths"
+run = "sh scripts/public-check.sh"
+
 [tasks.commitlint]
 description = "Check commit messages against Conventional Commits (FROM..TO, default origin/main..HEAD)"
 depends = ["install"]

@@ -43,3 +43,6 @@ node_modules/
 
 # Local agent worktrees and settings
 .claude/
+
+# Plans, handoffs and research notes stay out of the public repository
+/docs/plans/
