@@ -11,7 +11,7 @@ require (
 )
 
 require (
-	github.com/NSXBet/fbr-collections/pkg/marisa v0.1.2 // indirect
+	github.com/NSXBet/fbr-collections/pkg/marisa v0.1.3 // indirect
 	github.com/anchore/go-lzo v0.1.0 // indirect
 	github.com/blevesearch/mmap-go v1.2.0 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
