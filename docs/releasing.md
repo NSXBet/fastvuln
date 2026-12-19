@@ -360,6 +360,28 @@ already grants `id-token: write`. Once trusted publishing is confirmed,
 remove `NPM_PUBLIC_TOKEN` and revoke the bootstrap token.
 [Npm trusted publishing](https://docs.npmjs.com/trusted-publishers/)
 
+## Bumping the bundle format
+
+A change to `BundleFormatVersion` (for example 4 to 5, [ADR-0023](adr/0023-marisa-package-index.md)) keeps the pointer at format 2. Only the bundle's `manifest.json` changes. Released clients read exactly one bundle format, so the stream and the client move together.
+
+- **The merge is the breaking event.** `delta.yml` runs from `main` every 10 minutes, and from the merge on it cannot read the live stream. It fails at `fetch` until a full build publishes the new format. No delta publishes in that window, so `verified_at` stops moving, and clients go stale after `DefaultMaxAge` (2 h).
+- **Clients of the old format** stop syncing once the stream moves. v0.1.0 and v0.1.1 print `bundle: format version 5, want 4` and exit 2 once their database is older than `DefaultMaxAge`. They fail closed. Put that string in the release notes.
+- **A waiting full build can be cancelled.** Both workflows share the `fastvuln-publish` concurrency group, and a newer pending run cancels an older pending one. Pausing `delta.yml` avoids that.
+- **The first publish in the new format** skips the drift and shrink checks against the live stream, which it cannot read. The cursor and shard checks still apply. Compare the package and range counts in its summary with the previous run by hand.
+
+Order:
+
+1. Have the feature PR approved and the release PR ready.
+2. Record the rollback digest: `prior=$(oras resolve "$stream:current")`.
+3. Pause the delta publisher: `gh workflow disable delta.yml -R "$repo"`.
+4. Merge the feature PR.
+5. Dispatch the full build from `main` and watch it, as in [step 2](#2-republish-the-database-stream).
+6. Check the published bundle. Its `manifest.json` must show the new `format_version`. The pointer stays at `format_version: 2`, so the pointer alone does not tell the two formats apart.
+7. Run the anonymous client check of step 2, with a client built from `main`.
+8. Merge the release PR right away, then re-enable `delta.yml`.
+
+To roll back, disable both publishers, run `oras tag "$stream@$prior" current`, and revert the feature PR on `main` before re-enabling them. Clients of the new format then stop syncing until the format moves forward again.
+
 ## Cutting a release
 
 A release is three tags on one commit, the release commit:

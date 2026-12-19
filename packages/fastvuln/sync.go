@@ -143,8 +143,13 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, s
 		return nil, err
 	}
 	same := cur != nil && cur.Origin == origin && checkSyncSource(cur, DefaultName, false) == nil
+	// A database this build cannot read (one in an older bundle format) is
+	// never up to date: no throttle, no conditional read, no "verified".
+	// A failure still backs off, so a stream that cannot be read yet is not
+	// asked again on every call.
+	usable := same && db.local.Readable() == nil
 	if same && !opts.Force && !opts.Revalidate && opts.MinInterval > 0 {
-		if elapsed := now.Sub(cur.CheckedAt); elapsed >= 0 && elapsed < opts.MinInterval {
+		if elapsed := now.Sub(cur.CheckedAt); usable && elapsed >= 0 && elapsed < opts.MinInterval {
 			return &SyncResult{Outcome: SyncSkipped, State: cur}, nil
 		}
 		if elapsed := now.Sub(cur.FailedAt); !cur.FailedAt.IsZero() &&
@@ -168,7 +173,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, s
 	}
 
 	version := ""
-	if same && !opts.Force && !opts.Revalidate {
+	if usable && !opts.Force && !opts.Revalidate {
 		version = cur.PointerVersion
 	}
 	query := rec.Start(events.SpanSyncQuery)
@@ -184,7 +189,7 @@ func (db *DB) Sync(ctx context.Context, opts SyncOptions) (result *SyncResult, s
 		})
 		return &SyncResult{Outcome: SyncUnchanged, State: next}, err
 	}
-	if same && !opts.Force && !opts.Revalidate && p.Sha256 == cur.BundleSha256 {
+	if usable && !opts.Force && !opts.Revalidate && p.Sha256 == cur.BundleSha256 {
 		next, err := db.local.Update(func(s *localdb.State) {
 			s.PointerVersion = newVersion
 			if p.VerifiedAt.After(s.VerifiedAt) { // an older pointer never moves the stamp back

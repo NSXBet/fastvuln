@@ -36,7 +36,7 @@ version with a semver comparator.
 
 LSM-style: immutable base FST + mutable secondary, compacted on a threshold.
 
-- **LSM over rebuild-on-every-tick** — vellum FSTs are immutable, OSV ships
+- **LSM over rebuild-on-every-tick** — the package index is immutable, OSV ships
   `modified_id.csv` (kB scale), and the workload is read-mostly.
   → [ADR-0004: LSM incremental refresh](adr/0004-lsm-incremental.md)
 - **Shard-local FSTs, not one global FST** — prefix sharing is intra-shard;

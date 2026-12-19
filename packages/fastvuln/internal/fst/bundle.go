@@ -15,14 +15,17 @@ import (
 	"time"
 )
 
-// BundleFormatVersion 4: each shard carries advisories.meta (kind, severity,
+// BundleFormatVersion 5: fst.bin is a MARISA trie of the package names plus
+// the end offset of each ranges row, the rows in trie key-ID order.
+//
+// v4: each shard carries advisories.meta (kind, severity,
 // aliases per advisories.dict entry) and secondary rows carry their
 // advisory's metadata, so lookups can report what matched (ADR-0012).
 //
 // v3 had no metadata; v2 sized advisories.dict by AdvisoryCount, which
 // diverges from the dictionary after the first compaction. Older bundles are
 // refused rather than read — rebuild them with build-full.
-const BundleFormatVersion = 4
+const BundleFormatVersion = 5
 
 // Manifest is the JSON sidecar that catalogs the bundle.
 type Manifest struct {
@@ -209,6 +212,15 @@ func UnpackFiles(files map[string][]byte) (*Manifest, map[string]*shardData, err
 	return manifest, shards, nil
 }
 
+// ErrOlderFormat means a bundle was written in an older format than this
+// build reads, as a live stream is right after a format bump. Its message
+// keeps "older format": the build-full workflow matches on it.
+var ErrOlderFormat = errors.New("bundle in an older format than this build reads")
+
+// ErrNewerFormat means a bundle was written in a newer format than this build
+// reads: the client is out of date, not the bundle.
+var ErrNewerFormat = errors.New("bundle in a newer format than this build reads (update fastvuln)")
+
 // ManifestPath is the path of the manifest in a bundle.
 const ManifestPath = "manifest.json"
 
@@ -220,8 +232,11 @@ func ParseManifest(body []byte) (*Manifest, error) {
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("bundle: unmarshal manifest: %w", err)
 	}
-	if m.FormatVersion != BundleFormatVersion {
-		return nil, fmt.Errorf("bundle: format version %d, want %d", m.FormatVersion, BundleFormatVersion)
+	if m.FormatVersion < BundleFormatVersion {
+		return nil, fmt.Errorf("bundle: format version %d, want %d: %w", m.FormatVersion, BundleFormatVersion, ErrOlderFormat)
+	}
+	if m.FormatVersion > BundleFormatVersion {
+		return nil, fmt.Errorf("bundle: format version %d, want %d: %w", m.FormatVersion, BundleFormatVersion, ErrNewerFormat)
 	}
 	if err := m.checkShardNames(); err != nil {
 		return nil, fmt.Errorf("bundle: %w", err)

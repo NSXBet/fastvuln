@@ -3,10 +3,10 @@
 > fastvuln's engine answers the version-precise question
 > **`Check(ecosystem, package, version)`** deterministically — zero
 > false positives, zero false negatives within the snapshot cursor — from a
-> per-shard [vellum](https://github.com/blevesearch/vellum) FST that maps a
-> package name to its packed list of vulnerable version ranges. Why an FST and
-> not a bloom filter or another compact probabilistic structure is recorded in
-> [ADR-0001](adr/0001-fst-engine.md).
+> per-shard index that maps a package name to its packed list of vulnerable
+> version ranges. Why an exact index and not a bloom filter or another compact
+> probabilistic structure is recorded in [ADR-0001](adr/0001-fst-engine.md);
+> the index is a MARISA trie ([ADR-0023](adr/0023-marisa-package-index.md)).
 
 **What it gives you:** a trustworthy yes/no for a *specific version* — gating an
 install, a CI check, an admission controller — with no second lookup. It indexes

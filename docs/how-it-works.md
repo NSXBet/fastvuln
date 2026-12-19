@@ -32,8 +32,8 @@ Each shard is one mmap-able bundle:
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │  manifest.json   small header: cursor, sizes, checksums         │
-│  fst.bin         vellum FST: pkg_name → uint64                  │
-│                  value = (offset:40 | len:24) into ranges.bin   │
+│  fst.bin         MARISA trie: pkg_name → key ID                 │
+│                  + row ends by key ID into ranges.bin           │
 │  ranges.bin      per-pkg list of vulnerable ranges              │
 │  versions.dict   front-coded unique version strings             │
 │  advisories.dict front-coded advisory IDs                       │
@@ -103,7 +103,8 @@ Under the hood (`engine.go:62-83`):
 1. `Fetch` the tarball via the `BundleSource`.
 2. `UnpackBundle` → manifest + per-shard `fst.bin`, `ranges.bin`,
    `versions.dict`, `advisories.dict`, optional secondary delta layer.
-3. `vellum.Load` each shard's FST (mmap-friendly, zero-copy).
+3. `marisa.Load` each shard's trie (checked, then used in place) and its
+   row-end table.
 4. Verify the manifest references the shards the caller asked for.
 5. Install via `atomic.Pointer[engineState].Store`. Readers never block; the
    old snapshot is GC'd once no goroutine still references it.
@@ -146,7 +147,8 @@ Building those bundles (and producing deltas) is the orc's job — see
 
 
 
-Vellum FSTs are immutable, so writes can't mutate the base. The build-side
+The package index (a MARISA trie) is immutable, so writes can't mutate the
+base. The build-side
 layering is LSM-style:
 
 ```

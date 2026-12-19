@@ -3,9 +3,12 @@ package fst
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,4 +124,34 @@ func rewriteTar(t *testing.T, in []byte, target, mode string) []byte {
 	}
 	_ = tw.Close()
 	return out.Bytes()
+}
+
+// A bundle of an older format is ErrOlderFormat, and says "older format",
+// which the build-full workflow matches on to publish over it after a bump.
+func TestParseManifestOlderFormat(t *testing.T) {
+	_, err := ParseManifest([]byte(fmt.Sprintf(`{"format_version": %d}`, BundleFormatVersion-1)))
+	if !errors.Is(err, ErrOlderFormat) || !strings.Contains(err.Error(), "older format") {
+		t.Errorf("older format: %v", err)
+	}
+	_, err = ParseManifest([]byte(fmt.Sprintf(`{"format_version": %d}`, BundleFormatVersion+1)))
+	if !errors.Is(err, ErrNewerFormat) || errors.Is(err, ErrOlderFormat) || !strings.Contains(err.Error(), "update fastvuln") {
+		t.Errorf("newer format: %v", err)
+	}
+}
+
+// A bundle dir on disk reports its format the way a bundle does.
+func TestReadDirManifestFormat(t *testing.T) {
+	for _, c := range []struct {
+		version int
+		want    error
+	}{{BundleFormatVersion - 1, ErrOlderFormat}, {BundleFormatVersion + 1, ErrNewerFormat}} {
+		dir := t.TempDir()
+		body := fmt.Sprintf(`{"format_version": %d}`, c.version)
+		if err := os.WriteFile(filepath.Join(dir, ManifestPath), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadDirManifest(dir); !errors.Is(err, c.want) {
+			t.Errorf("format %d: %v, want %v", c.version, err, c.want)
+		}
+	}
 }

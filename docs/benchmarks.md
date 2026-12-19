@@ -120,9 +120,9 @@ are from interleaved runs on the same machine.
 | `advisories.meta` per shard | npm 2,508,991 B · PyPI 803,304 B · Go 406,430 B |
 | `Check` after the v4 changes | `BenchmarkCheckPyPIManyPoints` +2.6%, secondary +1.8%, same allocations |
 | Open, heap (`fst.ReadBundle`) | ~25 ms, RSS ~52 MiB, Go heap 30.7 MiB, first lookup ~13 µs |
-| Open, local DB (`fst.OpenDir`, mmap) | ~0.4 ms, RSS ~8.7 MiB, Go heap ~1.8 MiB, first lookup ~26 µs |
+| Open, local DB (`fst.OpenDir`, mmap) | ~0.4 ms, RSS ~8.7 MiB, Go heap ~1.8 MiB, first lookup ~26 µs. Bundle format 5 adds the trie check: 0.7 ms to 6.6 ms on a darwin M-series ([ADR-0023](adr/0023-marisa-package-index.md)) |
 | `fastvuln sync --from osv` (3 ecosystems, cold) | 17.4 s |
-| `fastvuln check`, one package | ~2 ms per process, open included (median of 100 runs, p95 2.3 ms; npm and PyPI synced) |
+| `fastvuln check`, one package | ~2 ms per process, open included (median of 100 runs, p95 2.3 ms; npm and PyPI synced). Format 5 adds the trie check above |
 | `fastvuln check --stdin`, 10,000 queries | ~58 ms per process, open included |
 | Lookup vs Check agreement (`bench/cmd/validate`, CHECK 8) | 0 mismatches: npm 1,618,695 · PyPI 1,243,440 · Go 105,012 |
 
@@ -242,8 +242,9 @@ the markdown + JSON.
 
 For byte-identical snapshots across runs:
 
-- Sort keys explicitly before `vellum.Insert` (map iteration is randomized).
-- Pin `vellum` version in `go.mod`.
+- Build the package trie from a sorted key list; `marisa.Build` breaks
+  every tie, so the same keys give the same bytes.
+- Pin `fbr-collections/pkg/marisa` in `go.mod`.
 - Round `builtAt` in the manifest to the source `modified` cursor, not wall
   clock.
 - `encoding/json` already sorts `map[string]X` keys by default.

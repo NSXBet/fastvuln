@@ -55,9 +55,9 @@ Measured on the full public catalog for npm, PyPI and Go (about a million versio
 | Database on disk | 24.4 MB |
 | First sync, download | 8.2 MB |
 | Sync after an update that touches 5 packages per ecosystem, download | 3.5 kB |
-| Open the local database (mmap) | ~0.4 ms, ~8.7 MiB resident |
+| Open the local database (mmap) | ~0.4 ms, ~8.7 MiB resident. Bundle format 5 checks the package trie at open: about 6 ms more for the three ecosystems |
 | Open into the heap (a service) | ~25 ms, ~31 MiB Go heap |
-| `fastvuln check`, one package | ~2 ms per process, open included (median of 100 runs, p95 2.3 ms; npm and PyPI synced) |
+| `fastvuln check`, one package | ~2 ms per process, open included (median of 100 runs, p95 2.3 ms; npm and PyPI synced), in format 4. Format 5 adds the trie check above |
 | `fastvuln check --stdin`, 10,000 queries | ~58 ms per process, open included |
 
 The method and the raw numbers are in the repository's [benchmarks](https://github.com/NSXBet/fastvuln/blob/main/docs/benchmarks.md).

@@ -517,6 +517,22 @@ func (s *Snapshot) Verify() error {
 	return fst.VerifyDir(s.dir)
 }
 
+// Readable reports whether this build reads the live database's manifest:
+// after a bundle format change the database on disk is in the old format,
+// and a sync must replace it rather than skip or confirm it.
+func (d *DB) Readable() error {
+	dir, err := d.current()
+	if err != nil {
+		return err
+	}
+	body, err := os.ReadFile(filepath.Join(dir, fst.ManifestPath))
+	if err != nil {
+		return fmt.Errorf("localdb: %w", err)
+	}
+	_, err = fst.ParseManifest(body)
+	return err
+}
+
 func manifestHash(dir string) (string, error) {
 	body, err := os.ReadFile(filepath.Join(dir, fst.ManifestPath))
 	if err != nil {

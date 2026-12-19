@@ -275,8 +275,11 @@ func ReadDirManifest(dir string) (*Manifest, error) {
 	if err := json.Unmarshal(body, &m); err != nil {
 		return nil, fmt.Errorf("bundle dir: manifest: %w", err)
 	}
+	if m.FormatVersion > BundleFormatVersion {
+		return nil, fmt.Errorf("bundle dir: format version %d, want %d: %w", m.FormatVersion, BundleFormatVersion, ErrNewerFormat)
+	}
 	if m.FormatVersion != BundleFormatVersion {
-		return nil, fmt.Errorf("bundle dir: format version %d, want %d", m.FormatVersion, BundleFormatVersion)
+		return nil, fmt.Errorf("bundle dir: format version %d, want %d: %w", m.FormatVersion, BundleFormatVersion, ErrOlderFormat)
 	}
 	if err := m.checkShardNames(); err != nil {
 		return nil, fmt.Errorf("bundle dir: %w", err)
@@ -333,8 +336,9 @@ func VerifyDir(dir string) error {
 }
 
 // OpenDir opens a bundle directory as a read-only Engine with no refresh: the
-// files are memory-mapped, so start-up costs the manifest and the dictionary
-// anchors, and pages are read as lookups touch them. shards selects the
+// files are memory-mapped. Start-up reads the manifest and the dictionary
+// anchors, and marisa.Load checks the whole package trie of each shard
+// (some 5 ms for npm); other pages are read as lookups touch them. shards selects the
 // shards to load; empty loads all of them. Files are checked against the
 // manifest's sizes, not its hashes (see VerifyDir).
 //
