@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.2.0](https://github.com/NSXBet/fastvuln/compare/v0.1.1...v0.2.0) (2026-12-19)
+
+
+### ⚠ BREAKING CHANGES
+
+* **fst:** bundle format 5. fst.bin holds a MARISA trie (github.com/NSXBet/fbr-collections/pkg/marisa) and a row-end table instead of a vellum FST. Clients up to v0.1.x cannot read a format 5 stream. See ADR-0023 and "Bumping the bundle format" in docs/releasing.md.
+
+### Features
+
+* **fst:** index package names with a MARISA trie ([20f8dc3](https://github.com/NSXBet/fastvuln/commit/20f8dc3f13b2f26fbed134006748d7e14769e4c2))
+
+
+### Bug Fixes
+
+* **action:** require v0.1.1, the first release whose attestation names its tag ([48abbf5](https://github.com/NSXBet/fastvuln/commit/48abbf53677e72b2977039b36d0c946252d07333))
+* **cli:** name the default stream in --oci help ([c69a817](https://github.com/NSXBet/fastvuln/commit/c69a8179e78db50ae276df9e56656ffba1784889))
+* **npm:** do not treat /dev/null stdin as a terminal ([4857ecd](https://github.com/NSXBet/fastvuln/commit/4857ecdb28d6bb0d0596a0fa4a1cd54875f9f6dd))
+* **npm:** judge npm install --dry-run instead of refusing it ([afaba12](https://github.com/NSXBet/fastvuln/commit/afaba120fd4e2cca4baaee4842e395890673fbb0))
+* **npm:** tell redacted UUID paths apart by what exists ([98d2061](https://github.com/NSXBet/fastvuln/commit/98d2061114470c856b14342b8c8bb1a8a90dc951))
+
 ## [0.1.1](https://github.com/NSXBet/fastvuln/compare/v0.1.0...v0.1.1) (2026-12-18)
 
 
