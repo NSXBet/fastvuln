@@ -17,11 +17,11 @@ import (
 // NpmInstallSettings comes from the same local query used for planning and
 // for proxy TLS setup. Never pass the raw listing to user diagnostics.
 type NpmInstallSettings struct {
-	Global, LockDisabled, SaveDisabled, LockOnly bool
-	ProjectConfig, UserConfig, GlobalConfig      string
-	Cache, Prefix                                string // "" when npm's redaction hides them
-	ConfigHidden                                 bool   // npm redacted the user or global config path past recovery
-	values                                       map[string]json.RawMessage
+	Global, LockDisabled, SaveDisabled, LockOnly, DryRun bool
+	ProjectConfig, UserConfig, GlobalConfig              string
+	Cache, Prefix                                        string // "" when npm's redaction hides them
+	ConfigHidden                                         bool   // npm redacted the user or global config path past recovery
+	values                                               map[string]json.RawMessage
 }
 
 func (s NpmInstallSettings) Network(dir string) (ToolConfig, error) {
@@ -174,7 +174,7 @@ func parseNpmInstallSettings(out []byte) (NpmInstallSettings, error) {
 			continue
 		}
 		switch key {
-		case "global", "location", "package-lock", "package-lock-only", "save", "userconfig", "globalconfig",
+		case "global", "location", "package-lock", "package-lock-only", "dry-run", "save", "userconfig", "globalconfig",
 			"cafile", "ca", "strict-ssl", "proxy", "https-proxy", "noproxy", "cache", "prefix":
 			var value json.RawMessage
 			dec := json.NewDecoder(bytes.NewBufferString(val))
@@ -216,6 +216,9 @@ func parseNpmInstallSettings(out []byte) (NpmInstallSettings, error) {
 	s.Global = *global || location == "global"
 	s.LockDisabled, s.SaveDisabled = !*lock, !*save
 	if raw := s.values["package-lock-only"]; raw != nil && json.Unmarshal(raw, &s.LockOnly) != nil {
+		return NpmInstallSettings{}, bad
+	}
+	if raw := s.values["dry-run"]; raw != nil && json.Unmarshal(raw, &s.DryRun) != nil {
 		return NpmInstallSettings{}, bad
 	}
 	return s, nil

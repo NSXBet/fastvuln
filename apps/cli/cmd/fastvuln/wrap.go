@@ -818,8 +818,8 @@ func requireNpmInstallSettings(cfg *installproxy.NpmInstallSettings) error {
 	return nil
 }
 
-// A no-save request applies to the real install. The preview must write a
-// lock so we can judge the resolved versions.
+// A no-save or dry-run request applies to the real install. The preview must
+// write a lock so we can judge the resolved versions; the caller restores it.
 func npmLockPreview(args []string, noSave bool) []string {
 	var preview []string
 	end := slices.Index(args, "--")
@@ -829,7 +829,7 @@ func npmLockPreview(args []string, noSave bool) []string {
 	preview = append(preview, args[:end]...)
 	preview = append(preview, "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error")
 	if noSave {
-		preview = append(preview, "--save=true")
+		preview = append(preview, "--save=true", "--dry-run=false")
 	}
 	return append(preview, args[end:]...)
 }
@@ -859,7 +859,7 @@ func planNpm(bin string, args []string, cfg *installproxy.NpmInstallSettings) (*
 	global, localArgs := npmPreviewOptions(slices.Delete(slices.Clone(args), subIndex, subIndex+1))
 	noSave := false
 	if cfg != nil {
-		global, noSave = cfg.Global, cfg.SaveDisabled
+		global, noSave = cfg.Global, cfg.SaveDisabled || cfg.DryRun
 	}
 	frozen := sub == "ci" || sub == "install-ci-test"
 	plan := &installPlan{ecosystem: "npm"}

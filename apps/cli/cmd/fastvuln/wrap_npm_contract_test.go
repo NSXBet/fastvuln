@@ -98,6 +98,43 @@ esac
 	}
 }
 
+// npm install --dry-run writes nothing, so the preview turns it off to get a
+// lock to judge, and the wrapper puts the project files back afterwards.
+func TestWrapNpmDryRunPreviewsThenRestores(t *testing.T) {
+	wrapEnv(t, cacheRoot(t, time.Now().Add(-time.Hour)))
+	npm := fakePythonTool(t, `case "$1" in
+config)
+  printf '%s\n' 'global = false' 'location = "user"' 'package-lock = true' 'save = true' 'dry-run = true';;
+prefix)
+  pwd;;
+install)
+  case " $* " in *" --dry-run=false "*) ;; *) exit 0;; esac
+  printf '%s' '{"name":"preview"}' > package.json
+  printf '%s' '{"lockfileVersion":3,"packages":{"":{"name":"preview"},"node_modules/lodash":{"version":"4.17.21"}}}' > package-lock.json;;
+ci)
+  exit 37;;
+*) exit 92;;
+esac
+`)
+	t.Setenv("PATH", filepath.Dir(npm)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if err := os.Rename(npm, filepath.Join(filepath.Dir(npm), "npm")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	manifest, lock := `{"name":"original"}`, `{"lockfileVersion":3,"packages":{"":{}}}`
+	writeContractFile(t, "package.json", manifest)
+	writeContractFile(t, "package-lock.json", lock)
+	var stderr bytes.Buffer
+	if code := wrap("npm", []string{"install", "--dry-run", "lodash"}, nil, &bytes.Buffer{}, &stderr); code != 37 {
+		t.Fatalf("want final child exit 37 after a judged preview, got %d: %s", code, &stderr)
+	}
+	for path, want := range map[string]string{"package.json": manifest, "package-lock.json": lock} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Errorf("%s = %q, %v, want %q", path, data, err, want)
+		}
+	}
+}
+
 func TestWrapNpmPreviewRollbackRejectsReplacement(t *testing.T) {
 	for _, link := range []bool{false, true} {
 		name := "different regular file"
