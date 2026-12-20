@@ -36,7 +36,7 @@ env:
   FASTVULN_ZSTD: ${{ vars.FASTVULN_ZSTD }}
   AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
   # Which shards the bundle carries. Deltas update exactly these.
-  ECOSYSTEMS: ${{ vars.FASTVULN_ECOSYSTEMS || 'npm,PyPI,Go' }}
+  ECOSYSTEMS: ${{ vars.FASTVULN_ECOSYSTEMS || 'npm,PyPI,Go,Packagist' }}
 
 jobs:
   build:

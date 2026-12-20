@@ -95,7 +95,7 @@ main() {
   say "next:"
   say "  fastvuln sync              # download the database"
   say "  fastvuln service install   # keep it fresh in the background"
-  say "  fastvuln hook install pnpm # or poetry; see the install hooks guide"
+  say "  fastvuln hook install pnpm # or poetry, composer; see the install hooks guide"
 }
 
 has() { command -v "$1" >/dev/null 2>&1; }

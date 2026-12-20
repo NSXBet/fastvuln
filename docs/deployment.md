@@ -98,9 +98,15 @@ S3 stream:
 - Each consumer's IRSA role with `s3:GetObject` on `<prefix>/*`.
 - Repo variables: `FASTVULN_S3_BUCKET`, `FASTVULN_AWS_ROLE_ARN`, and optionally
   `FASTVULN_S3_PREFIX` (default `fastvuln/v3`), `AWS_REGION` (default
-  `us-east-1`), `FASTVULN_ECOSYSTEMS` (default `npm`; e.g.
-  `npm,PyPI,Go,Maven,NuGet`).
+  `us-east-1`), `FASTVULN_ECOSYSTEMS` (default
+  `npm,PyPI,Go,Packagist`).
 - First run: dispatch `Database - Full build` once; it publishes the first pointer.
+- After adding an ecosystem to the list, dispatch `Database - Full build`:
+  deltas update only the shards the live bundle already has. That first run
+  publishes the new shard, then fails its drift check once with
+  `<ecosystem>: missing from the chain`. Dispatch it again to confirm it is
+  clean. Until it has published, checks for that ecosystem have no answer and
+  the install hooks refuse.
 - After merging a bundle **format bump**, dispatch `Database - Full build` right away:
   until a bundle in the new format is live, build-delta cannot read the live
   one and fails every run. build-full itself is not blocked — `drift` reports

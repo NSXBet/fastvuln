@@ -27,7 +27,7 @@ func syncCommand(args []string, stdout, stderr io.Writer) (code int) {
 	force := fs.Bool("force", false, "ignore --min-interval and download the bundle even if unchanged")
 	replaceSource := fs.Bool("replace-source", false, "allow replacing a database of a different or unknown source")
 	from := fs.String("from", "", "build the database on this machine from these sources instead of downloading a bundle (comma-separated; known: osv)")
-	ecosystems := fs.String("ecosystems", "npm,PyPI,Go", "with --from: ecosystems to build")
+	ecosystems := fs.String("ecosystems", "npm,PyPI,Go,Packagist", "with --from: ecosystems to build")
 	baseURL := fs.String("base-url", "", "with --from osv: OSV base URL (empty = public)")
 	verify := fs.Bool("verify", false, "check local database state, the manifest and all files, then exit")
 	jsonOut := fs.Bool("json", false, "print the database state as JSON on stdout")

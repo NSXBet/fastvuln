@@ -24,7 +24,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `fastvuln stats` | current source health and a summary of past syncs and checks from the [metrics log](freshness.md#metrics), with the time per phase |
 | `fastvuln trace` | the phases of the last commands in the [metrics log](freshness.md#reading-it) |
 | `fastvuln service install\|uninstall\|print` | the [background sync](freshness.md#sync-in-the-background): a systemd user timer or a launchd agent |
-| `fastvuln hook install\|uninstall\|print pnpm\|poetry` | a package manager's [install hook](install-hooks.md) |
+| `fastvuln hook install\|uninstall\|print pnpm\|poetry\|composer` | a package manager's [install hook](install-hooks.md) |
 | `fastvuln shims install\|uninstall\|print [--dir DIR]` | a directory of package manager [shims](install-hooks.md#shims-instead-of-aliases) to put on `PATH`, or in [mise.toml](mise.md) |
 | `fastvuln npm\|pip\|uv <args>` | run the package manager after [checking what it installs](install-hooks.md#npm-uv-and-pip) |
 | `fastvuln npx\|uvx <args>` | check the package runner’s selected versions before executing its binary. The install proxy is optional |
@@ -52,7 +52,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `--force` | sync | off | download every file again, even if unchanged |
 | `--verify` | sync | off | rehash every local file against the manifest, then exit |
 | `--from` | sync | none | `osv` builds the mandatory database locally from the public OSV dumps instead of downloading an OSV bundle |
-| `--ecosystems` | sync | `npm,PyPI,Go` | with `--from`: the ecosystems to build |
+| `--ecosystems` | sync | `npm,PyPI,Go,Packagist` | with `--from`: the ecosystems to build |
 | `--since` | stats | `24h` | the window to summarise |
 | `--events` | stats | off | print the log's lines (JSON lines), without error messages |
 | `--last` | trace | `1` | how many of the most recent commands to print. At most 100 with `--otlp` |
@@ -80,7 +80,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_PROXY` | package manager wrappers | `1`: run the command behind the [install proxy](install-hooks.md#the-install-proxy). Off by default |
 | `FASTVULN_PROXY_HOSTS` | install proxy | more registries as comma-separated `npm=host[:port]` or `pypi=host[:port]` entries |
 | `FASTVULN_PROXY_DEBUG` | install proxy | `1`: print one line per request on stderr (the method, the URL without its query, and what was decided) |
-| `FASTVULN_BIN` | Bun scanner, pnpm and Poetry hooks | the `fastvuln` binary to run (the client takes `new Client({ bin })`) |
+| `FASTVULN_BIN` | Bun scanner, pnpm, Poetry and Composer hooks | the `fastvuln` binary to run (the client takes `new Client({ bin })`) |
 | `FASTVULN_TIMEOUT_MS` | Bun scanner | stop a check after this many milliseconds (30000) |
 | `FASTVULN_TRIGGER` | sync, check, scan | default for `--trigger` |
 | `FASTVULN_NO_EVENTS` | everything | `1`: write nothing to the metrics log |
@@ -89,7 +89,7 @@ Flags go before the arguments: `fastvuln scan --strict .`, not `fastvuln scan . 
 | `FASTVULN_TIMINGS` | check, scan, sync | `1`: print the phases of the command to stderr |
 | `FASTVULN_TRACEPARENT` | metrics | reserved trace context from a direct fastvuln parent, removed from package-manager environments when metrics are enabled |
 
-"Hooks" are the Bun scanner, the pnpm and Poetry hooks and the npm, uv and pip wrappers.
+"Hooks" are the Bun scanner, the pnpm, Poetry and Composer hooks and the npm, uv and pip wrappers.
 
 ### Behind the install proxy
 
@@ -130,7 +130,7 @@ The files live in a private temporary directory. Yarn uses its own proxy variabl
 | `no_database` | the database lacks this ecosystem, or does not exist | `2` |
 | `unsupported_ecosystem` | fastvuln cannot compare versions in this ecosystem | `0` |
 | `unparseable_version` | the version is not valid in its ecosystem | `0` |
-| `unevaluable_range` | an advisory range could not be evaluated for this version | `0` |
+| `unevaluable_range` | an advisory range could not be evaluated for this version, such as a Composer branch (`dev-main`, `2.x-dev`) | `0` |
 
 Supported ecosystems: npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagist, Pub, Hex.
 

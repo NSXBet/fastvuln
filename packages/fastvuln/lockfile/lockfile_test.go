@@ -97,3 +97,38 @@ func TestExtractOneFile(t *testing.T) {
 		t.Fatal("missing root: no error")
 	}
 }
+
+func TestExtractComposer(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "composer.lock")
+	if err := os.WriteFile(lock, []byte(`{
+		"packages": [{"name": "symfony/http-kernel", "version": "v5.4.19"}],
+		"packages-dev": [{"name": "phpunit/phpunit", "version": "dev-main"}]
+	}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := lockfile.Extract(context.Background(), lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []fastvuln.Query{
+		{Ecosystem: "Packagist", Name: "phpunit/phpunit", Version: "dev-main"},
+		{Ecosystem: "Packagist", Name: "symfony/http-kernel", Version: "v5.4.19"},
+	}
+	if got := res.Queries(); !reflect.DeepEqual(got, want) || len(res.Skipped) != 0 {
+		t.Fatalf("queries %+v skipped %v, want %+v", got, res.Skipped, want)
+	}
+}
+
+func TestExtractComposerNull(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "composer.lock")
+	if err := os.WriteFile(lock, []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := lockfile.Extract(context.Background(), lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Skipped) != 1 || res.Skipped[0].Reason != fastvuln.SkipUnreadable {
+		t.Fatalf("skipped %+v, want one unreadable lockfile", res.Skipped)
+	}
+}

@@ -67,7 +67,7 @@ concurrent spans may be listed in completion order.
 **C. Privacy by construction.** The log records counts, durations, and
 outcomes, never package names, versions, paths, advisory IDs, or error
 messages. The trigger is one of `cli`, `ci`, `timer`, `install:bun`,
-`install:npm`, `install:pip`, `install:pnpm`, `install:poetry`, or
+`install:npm`, `install:pip`, `install:pnpm`, `install:poetry`, `install:composer`, or
 `install:uv`. Anything else is recorded as `other`. The recorder accepts
 only declared phase names and attribute keys. Each key has a fixed type
 and string attributes accept only the enum values for that key. A failure carries an

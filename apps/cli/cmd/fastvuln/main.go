@@ -35,7 +35,7 @@ commands:
   stats     metrics of past syncs and checks, per phase (--since 24h, --json, --events)
   trace     the phases of the last commands (--last 1, --kind check|sync, --json|--otlp)
   service   install, uninstall or print the background sync (systemd user timer, launchd agent)
-  hook      install, uninstall or print a package manager's native install hook (pnpm, poetry)
+  hook      install, uninstall or print a package manager's native install hook (pnpm, poetry, composer)
   shims     install, uninstall or print a directory of package manager shims
             for PATH (or mise.toml) instead of aliases
   npm, uv, pip

@@ -2,15 +2,17 @@
 // package versions they pin into fastvuln queries.
 //
 // Supported: package-lock.json, bun.lock, pnpm-lock.yaml, yarn.lock, go.mod,
-// uv.lock, poetry.lock and requirements.txt (pinned lines only). Parsing is
-// done by osv-scalibr's extractors, imported one by one so that a binary
+// uv.lock, poetry.lock, requirements.txt (pinned lines only) and
+// composer.lock. Parsing is done by osv-scalibr's extractors, imported one by one so that a binary
 // using this package does not carry scalibr's container, git or database
 // scanners.
 package lockfile
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -24,11 +26,13 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/packagelockjson"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/pnpmlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/yarnlock"
+	"github.com/google/osv-scalibr/extractor/filesystem/language/php/composerlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/poetrylock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/requirements"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/uvlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/simplefileapi"
 	scalibrfs "github.com/google/osv-scalibr/fs"
+	"github.com/google/osv-scalibr/inventory"
 
 	"github.com/NSXBet/fastvuln/packages/fastvuln"
 )
@@ -38,6 +42,29 @@ var errSymlink = errors.New("lockfile is a symlink")
 var extractors = []func(*cpb.PluginConfig) (filesystem.Extractor, error){
 	packagelockjson.New, bunlock.New, pnpmlock.New, yarnlock.New,
 	gomod.New, uvlock.New, poetrylock.New, requirements.New,
+	newComposer,
+}
+
+// composer rejects a lock that is the JSON value null, which the extractor
+// would dereference.
+type composer struct{ filesystem.Extractor }
+
+func newComposer(cfg *cpb.PluginConfig) (filesystem.Extractor, error) {
+	e, err := composerlock.New(cfg)
+	return composer{e}, err
+}
+
+func (c composer) Extract(ctx context.Context, input *filesystem.ScanInput) (inventory.Inventory, error) {
+	b, err := io.ReadAll(input.Reader)
+	if err != nil {
+		return inventory.Inventory{}, err
+	}
+	if bytes.HasPrefix(bytes.TrimSpace(b), []byte("null")) {
+		return inventory.Inventory{}, errors.New("composer.lock is null")
+	}
+	in := *input
+	in.Reader = bytes.NewReader(b)
+	return c.Extractor.Extract(ctx, &in)
 }
 
 // SkipDirs are never descended into: installed dependencies are covered by

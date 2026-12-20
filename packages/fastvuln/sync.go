@@ -332,7 +332,7 @@ func (db *DB) Refresh(ctx context.Context, opts RefreshOptions) (*SyncResult, er
 
 // OSVOptions configures SyncFromOSV.
 type OSVOptions struct {
-	// Ecosystems to build; empty means npm, PyPI and Go.
+	// Ecosystems to build; empty means npm, PyPI, Go and Packagist.
 	Ecosystems []string
 	// BaseURL of the OSV dumps; empty means the public bucket.
 	BaseURL string
@@ -350,7 +350,7 @@ func (db *DB) SyncFromOSV(ctx context.Context, opts OSVOptions) (result *SyncRes
 	defer func() { endSyncSource(rec, source, events.ValueOSV, result, syncErr) }()
 	ecosystems := opts.Ecosystems
 	if len(ecosystems) == 0 {
-		ecosystems = []string{"npm", "PyPI", "Go"}
+		ecosystems = []string{"npm", "PyPI", "Go", "Packagist"}
 	}
 	started := db.now().UTC()
 	build := rec.Start(events.SpanSyncBuild)
