@@ -196,7 +196,7 @@ function onKey(e: KeyboardEvent, list: keyof typeof tab, count: number) {
     <section class="hero">
       <div class="wrap hero__grid">
         <div>
-          <span class="label">Bun · pnpm · npm · uv · Poetry · pip</span>
+          <span class="label">Bun · pnpm · npm · uv · Poetry · Composer · pip</span>
           <h1>Check the version <span class="signal">before it installs.</span></h1>
           <p class="hero__lede">
             Install once, then one line per package manager: every install is checked first. Malware and high or critical
@@ -385,7 +385,7 @@ function onKey(e: KeyboardEvent, list: keyof typeof tab, count: number) {
               sync downloads a changed bundle, checks its SHA-256 and size against the pointer and every file against
               the manifest, and swaps it into the local database. The CLI syncs from OCI; S3 streams are read through
               the Go SDK. It runs in the background every 10 minutes and in front of an install when the database is
-              due. The CI gate, the install hooks (Bun, pnpm, npm, uv, Poetry, pip) and the Go SDK then answer from
+              due. The CI gate, the install hooks (Bun, pnpm, npm, uv, Poetry, Composer, pip) and the Go SDK then answer from
               that local database, and refuse one older than --max-age (2 hours).
             </desc>
             <defs>

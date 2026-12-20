@@ -1,6 +1,6 @@
 ---
 title: Install hooks
-description: Check packages before bun, pnpm, npm, uv, Poetry or pip installs them, and what each hook does not cover.
+description: Check packages before bun, pnpm, npm, uv, Poetry, Composer or pip installs them, and what each hook does not cover.
 group: How-to guides
 order: 3
 icon: package-check
@@ -20,6 +20,7 @@ explains what each layer checks and what can run before it.
 | npm | a wrapper that checks, then runs the real tool | `fastvuln npm …`, or the [shims](#shims-instead-of-aliases) |
 | uv | the same wrapper | `fastvuln uv …`, or the shims |
 | Poetry | a Poetry plugin around the installer | `fastvuln hook install poetry` |
+| Composer | a Composer plugin on `pre-operations-exec` | `fastvuln hook install composer` |
 | pip | the same wrapper | `fastvuln pip …`, or the shims |
 
 When an integration checks package versions, it syncs the database first
@@ -104,6 +105,7 @@ window. Turn it on next to fastvuln; the two do not overlap.
 | Yarn | [`npmMinimalAgeGate`](https://yarnpkg.com/configuration/yarnrc#npmMinimalAgeGate) |
 | uv | [`exclude-newer`](https://docs.astral.sh/uv/reference/settings/#exclude-newer), with a relative duration |
 | Poetry | [`solver.min-release-age`](https://python-poetry.org/docs/configuration/) |
+| Composer | [`policy.cooldown`](https://getcomposer.org/doc/06-config.md#cooldown) |
 | pip | [`--uploaded-prior-to`](https://pip.pypa.io/en/stable/cli/pip_install/) |
 
 An age gate delays a security fix by the same age: when fastvuln refuses a
@@ -606,6 +608,39 @@ operations exist, Poetry can build and install the current project
 without a dependency verdict. `poetry install --no-root` skips that root
 step. Remove the plugin with `fastvuln hook uninstall poetry`.
 
+## Composer
+
+```sh
+fastvuln hook install composer
+```
+
+This installs a plugin in Composer's global directory
+(`composer global require`) and allows that one plugin in the global
+`allow-plugins`. It needs Composer 2 and PHP 7.4 or later, and it is tested
+with Composer 2.11 and 2.2. The plugin checks every package version that
+`install`, `update`, `require`, `remove` or `create-project` is about to
+install, before Composer downloads it. After a refusal it puts
+`composer.json` and `composer.lock` back as the command found them.
+
+What it does not cover:
+
+- `--no-plugins` turns it off. Composer can also disable plugins when it runs
+  as root without `COMPOSER_ALLOW_SUPERUSER=1`.
+- Plugins the project already has installed, and `pre-install-cmd` and
+  `pre-update-cmd` scripts, run before the check.
+- `composer create-project` downloads the root package before the check. Its
+  dependencies are checked.
+- `composer update --no-install` writes a lock without a check. The next
+  `composer install` checks it.
+- `composer reinstall` and packages already in `vendor` are not checked
+  again. Packages from `path` repositories are skipped.
+- A branch such as `dev-main` often has no answer. That prints a warning, and
+  `FASTVULN_STRICT=1` refuses it.
+
+Composer has its own [dependency policies](https://getcomposer.org/doc/06-config.md#policy).
+They can run next to fastvuln. Remove the plugin with
+`fastvuln hook uninstall composer`.
+
 ## Settings
 
 The hooks, the wrappers and the Bun scanner read the same variables.
@@ -615,7 +650,7 @@ The hooks, the wrappers and the Bun scanner read the same variables.
 | `FASTVULN_FATAL_SEVERITY` | `high` | `critical`, `high`, `medium`, `low` or `none`: unsuppressed vulnerabilities at or above it refuse the install |
 | `FASTVULN_ALLOW_STALE` | off | `1` is the break-glass for a stale database: a warning instead of a refusal |
 | `FASTVULN_MAX_AGE` | `2h` | how old the publisher's `verified_at` may be |
-| `FASTVULN_STRICT` | off | `1` makes the wrappers and Bun scanner refuse unknown verdicts |
+| `FASTVULN_STRICT` | off | `1` makes the wrappers, the Bun scanner and the Composer plugin refuse unknown verdicts |
 | `FASTVULN_SYNC` | on | `0` skips the sync in front of the check |
 | `FASTVULN_SYNC_TIMEOUT` | `20s` | give up a slow sync and answer from the installed database |
 | `FASTVULN_HOOK` | on | `0` skips the hook or wrapper pre-check, not an enabled install proxy |

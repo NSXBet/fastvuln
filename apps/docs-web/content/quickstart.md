@@ -58,10 +58,10 @@ fastvuln service install   # a sync every 10 minutes
 fastvuln status            # how old the data is, and the last sync
 ```
 
-Without a stream, build the database yourself from the public OSV dumps (about 20 seconds for npm, PyPI and Go):
+Without a stream, build the database yourself from the public OSV dumps (about 20 seconds for npm, PyPI and Go; Packagist adds a little):
 
 ```sh
-fastvuln sync --from osv --ecosystems npm,PyPI,Go
+fastvuln sync --from osv --ecosystems npm,PyPI,Go,Packagist
 ```
 
 ## Check one version
@@ -97,7 +97,7 @@ fastvuln scan .            # every lockfile under the directory
 fastvuln scan bun.lock     # or one lockfile
 ```
 
-`scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock` and pinned lines of `requirements.txt`. A lockfile it cannot parse is reported and makes the exit code `2`, unless a finding elsewhere makes it `1`; the rest of the tree is still read.
+`scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock`, pinned lines of `requirements.txt` and `composer.lock`. A lockfile it cannot parse is reported and makes the exit code `2`, unless a finding elsewhere makes it `1`; the rest of the tree is still read.
 
 ## Protect installs
 
@@ -107,6 +107,7 @@ Check packages before your package manager installs them:
 fastvuln hook install pnpm     # pnpm: a global pnpmfile
 fastvuln shims install         # npm, uv and pip: shims for your PATH
 fastvuln hook install poetry   # Poetry: a plugin
+fastvuln hook install composer # Composer: a plugin
 ```
 
 Bun has its own [scanner](bun.md). `shims install` prints the line that puts the shims on your `PATH`. Each hook syncs first when the database is due, refuses malware and high or critical vulnerabilities, and refuses to install on a missing or stale database. See [Install hooks](install-hooks.md).

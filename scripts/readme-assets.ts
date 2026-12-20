@@ -401,7 +401,7 @@ type Asset = { name: string; w: number; h: number; label: string; draw: (cv: Can
 
 const BANNER_LABEL =
   "fastvuln: check the version before it installs. Exact versions, checked offline against OSV and a malware feed, at install, in CI and from your code. " +
-  "Reads package-lock.json, bun.lock, pnpm-lock.yaml and yarn.lock for npm; uv.lock, poetry.lock and pinned requirements.txt for PyPI; go.mod for Go. " +
+  "Reads package-lock.json, bun.lock, pnpm-lock.yaml and yarn.lock for npm; uv.lock, poetry.lock and pinned requirements.txt for PyPI; go.mod for Go; composer.lock for PHP. " +
   "The exit code is the verdict: 0 clean, 1 vulnerable or malicious, 2 no answer.";
 
 const banner: Asset = {
@@ -447,6 +447,7 @@ const banner: Asset = {
       [
         ["PyPI", ["uv.lock", "poetry.lock", "requirements.txt"]],
         ["Go", ["go.mod"]],
+        ["PHP", ["composer.lock"]],
       ],
     ];
     rows.forEach((groups, r) => {
@@ -485,7 +486,7 @@ const banner: Asset = {
 const SECTIONS: [string, string, string][] = [
   ["what-it-does", "What it does", "check · scan"],
   ["install", "Install", "install.sh · mise · npm · go install"],
-  ["protect-installs", "Protect installs", "Bun · pnpm · npm · uv · Poetry · pip"],
+  ["protect-installs", "Protect installs", "Bun · pnpm · npm · uv · Poetry · Composer · pip"],
   ["gate-ci", "Gate CI", "scan --strict --sync ."],
   ["freshness", "Keep the database fresh", "sync · service · status"],
   ["use-from-code", "Use it from code", "Go SDK · TypeScript client"],

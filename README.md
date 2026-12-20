@@ -1,6 +1,6 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-hero-dark.svg">
-  <img src="docs/assets/banner-hero-light.svg" alt="fastvuln: check the version before it installs. Exact versions, checked offline against OSV and a malware feed, at install, in CI and from your code. Reads package-lock.json, bun.lock, pnpm-lock.yaml and yarn.lock for npm; uv.lock, poetry.lock and pinned requirements.txt for PyPI; go.mod for Go. The exit code is the verdict: 0 clean, 1 vulnerable or malicious, 2 no answer." width="100%">
+  <img src="docs/assets/banner-hero-light.svg" alt="fastvuln: check the version before it installs. Exact versions, checked offline against OSV and a malware feed, at install, in CI and from your code. Reads package-lock.json, bun.lock, pnpm-lock.yaml and yarn.lock for npm; uv.lock, poetry.lock and pinned requirements.txt for PyPI; go.mod for Go; composer.lock for PHP. The exit code is the verdict: 0 clean, 1 vulnerable or malicious, 2 no answer." width="100%">
 </picture>
 
 <p align="center">
@@ -36,7 +36,7 @@ can sync it when due. See [Sources](apps/docs-web/content/sources.md).
 
 - It evaluates the exact version against OSV's vulnerable ranges.
 - It reads package-lock.json, bun.lock, pnpm-lock.yaml, yarn.lock, go.mod,
-  uv.lock, poetry.lock and pinned lines of requirements.txt.
+  uv.lock, poetry.lock, pinned lines of requirements.txt and composer.lock.
 - It is also a Go SDK and a TypeScript client, for tools that want it built
   in.
 
@@ -86,7 +86,7 @@ fastvuln sync
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/section-protect-installs-dark.svg">
-  <img src="docs/assets/section-protect-installs-light.svg" alt="Protect installs: fastvuln / Bun · pnpm · npm · uv · Poetry · pip" width="100%">
+  <img src="docs/assets/section-protect-installs-light.svg" alt="Protect installs: fastvuln / Bun · pnpm · npm · uv · Poetry · Composer · pip" width="100%">
 </picture>
 
 ## Protect installs
@@ -103,6 +103,7 @@ critical vulnerabilities, and a missing or stale required database.
 | npm | a wrapper: check, then run the real tool | `fastvuln npm ...` |
 | uv | the same wrapper | `fastvuln uv ...` |
 | Poetry | a Poetry plugin | `fastvuln hook install poetry` |
+| Composer | a Composer plugin | `fastvuln hook install composer` |
 | pip | the same wrapper | `fastvuln pip ...` |
 
 To use the wrappers without thinking about them, install the shims: a

@@ -51,7 +51,7 @@ A failed sync keeps the previous database answering and records the failure in t
 A query for an ecosystem the database does not hold is never looked at. It exits `2` (reason `no_database`) with or without `--strict`, and every install hook refuses the install. Make sure the stream you sync carries every ecosystem your lockfiles use: `fastvuln sync` prints the shards it installed.
 
 ::: warning Gap
-The default stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`, npm, PyPI and Go by default in the workflows). Check the shard list before you rely on another ecosystem, or run your own publisher.
+The default stream's contents are decided by its publisher (`FASTVULN_ECOSYSTEMS`, npm, PyPI, Go and Packagist by default in the workflows). Check the shard list before you rely on another ecosystem, or run your own publisher.
 :::
 
 ## 5. Put a hook in front of every install
@@ -66,8 +66,8 @@ Local install decisions use these rules when a check runs:
 - vulnerabilities at or above `FASTVULN_FATAL_SEVERITY` (default `high`) are refused, lower ones printed;
 - a missing database, one without the ecosystem, a stale one, a missing `fastvuln` or one that fails or hangs refuse the install: the hooks fail closed. `FASTVULN_ALLOW_STALE=1` is the break-glass for a publisher outage.
 
-They sync first when the database is due. Without a proxy, wrappers and
-Bun warn on unknown verdicts unless strict is enabled. Other local inputs
+They sync first when the database is due. Without a proxy, wrappers,
+Bun and Composer warn on unknown verdicts unless strict is enabled. Other local inputs
 may be skipped, even under strict mode. pnpm and Poetry do not enforce
 that switch. The strict CI scan is a separate check on its selected inputs.
 
@@ -83,7 +83,7 @@ Behind the install proxy the command, and every program it starts, trusts one mo
 
 ## 6. Pin the binary the hooks run
 
-The Bun scanner, the pnpm and Poetry hooks and `fastvuln-client` spawn `fastvuln`. Whoever controls `PATH` or the binary controls the answer. Give them an absolute path you installed and verified: `fastvuln hook install` writes the path of the binary that ran it, `FASTVULN_BIN` overrides it for the scanner and the hooks, and `new Client({ bin })` sets it in TypeScript, and keep the database directory (`FASTVULN_CACHE_DIR`) writable only by the user that syncs it.
+The Bun scanner, the pnpm, Poetry and Composer hooks and `fastvuln-client` spawn `fastvuln`. Whoever controls `PATH` or the binary controls the answer. Give them an absolute path you installed and verified: `fastvuln hook install` writes the path of the binary that ran it, `FASTVULN_BIN` overrides it for the scanner and the hooks, and `new Client({ bin })` sets it in TypeScript, and keep the database directory (`FASTVULN_CACHE_DIR`) writable only by the user that syncs it.
 
 Files are hashed when a bundle is installed; a check opens them without rehashing, which is what keeps it fast. When the database directory comes back from a CI cache, run `fastvuln sync --verify`: it rehashes every file against the manifest and exits non-zero on a mismatch. The manifest and the freshness state live in the same directory, so this catches corruption, not a writer who replaced both. Restore only caches your own trusted jobs wrote; anything else, sync from the origin with `--min-interval 0`.
 
@@ -135,7 +135,7 @@ Self-hosting the [publisher](publish.md) puts the trust boundary inside your org
 
 ## 10. Know what is not checked
 
-- **Only lockfiles.** `scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock` and pinned `requirements.txt`. It skips `node_modules`, `vendor`, virtualenvs, VCS metadata and lockfiles that are symlinks. No container images, no source, no Git dependencies, and OSV ranges given as Git commits are not evaluated.
+- **Only lockfiles.** `scan` reads `package-lock.json`, `bun.lock`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `uv.lock`, `poetry.lock`, pinned `requirements.txt` and `composer.lock`. It skips `node_modules`, `vendor`, virtualenvs, VCS metadata and lockfiles that are symlinks. No container images, no source, no Git dependencies, and OSV ranges given as Git commits are not evaluated.
 - **Ten ecosystems.** Versions are compared for npm, PyPI, Go, crates.io, Maven, NuGet, RubyGems, Packagist, Pub and Hex. Anything else, Linux distributions included, is `unknown` (exit `0` without `--strict`), even when the database holds a shard for it.
 - **Not the Go standard library.** `scan` reads `go.mod` dependencies; the `go` directive is the language version, not the toolchain you build with. Pair it with `govulncheck` for the standard library and for reachability in Go.
 - **The npm, uv and pip wrappers check a list of commands.** The [runner wrappers](install-hooks.md#package-runners) check supported `npx`, `npm exec`, registry initializer and `uvx` invocations before execution. `npm audit fix` has no pre-check, but its wrapped downloads can use the opt-in proxy. `python -m pip` bypasses the wrapper. Checked Python installs [restrict source builds](install-hooks.md#python-source-builds) by default. See [what a wrapper checks](install-hooks.md#what-a-wrapper-checks-and-what-it-lets-through).
