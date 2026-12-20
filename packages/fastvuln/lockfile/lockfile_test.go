@@ -118,3 +118,17 @@ func TestExtractComposer(t *testing.T) {
 		t.Fatalf("queries %+v skipped %v, want %+v", got, res.Skipped, want)
 	}
 }
+
+func TestExtractComposerNull(t *testing.T) {
+	lock := filepath.Join(t.TempDir(), "composer.lock")
+	if err := os.WriteFile(lock, []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := lockfile.Extract(context.Background(), lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Skipped) != 1 || res.Skipped[0].Reason != fastvuln.SkipUnreadable {
+		t.Fatalf("skipped %+v, want one unreadable lockfile", res.Skipped)
+	}
+}
