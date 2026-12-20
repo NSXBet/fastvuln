@@ -138,6 +138,33 @@ written once, untimed, then opened). The mmap open is
 what makes one `fastvuln check` process per install cheap: the bundle pages
 stay in the OS page cache, not in each process's heap.
 
+## The CLI on the published stream (format 5, four ecosystems)
+
+Measured 2026-12-20 with the database `fastvuln sync` installs from
+`ghcr.io/nsxbet/fastvuln-bundle:current`: npm, PyPI, Go and Packagist in
+bundle format 5 (the MARISA index, [ADR-0023](adr/0023-marisa-package-index.md)),
+plus the Aikido malware list for npm and PyPI. The Linux `fastvuln` binary
+built from `main` at 776720f ran in the `python:3.13-slim` container on an
+Apple M-series Mac (Docker's Linux VM, 12 CPUs), with `FASTVULN_SYNC=0` so no
+run touched the network.
+
+| What | Runs | Median | p95 |
+|---|---:|---:|---:|
+| `fastvuln check npm lodash 4.17.20` | 100 (after 5 warm-up) | 12.0 ms | 15.3 ms |
+| `fastvuln check --stdin --json`, 10,000 npm queries in one JSON array | 20 (after 5 warm-up) | 30.6 ms | 33.1 ms |
+
+| What | Result |
+|---|---|
+| Database on disk (`osv/db-*`) | 28 MB: npm 8.1 MB, PyPI 13 MB, Packagist 5.9 MB, Go 0.7 MB |
+| Version ranges | npm 281,199 · PyPI 1,520,646 · Packagist 748,274 · Go 17,179 |
+| Peak resident memory, one `fastvuln check` | 19.9 MiB (`ru_maxrss` of the child) |
+| First sync from the stream, download | 9.6 MB in 21 files |
+
+Each time is the wall clock of one process, from start to exit, measured by
+a Python loop around `subprocess.run`. On the same Mac, natively, one check
+took 22.1 ms (median of 100). A one-package run is mostly opening the
+shards: format 5 checks the package trie at open (ADR-0023).
+
 ## What a sync downloads (ADR-0016)
 
 `go run ./bench/cmd/syncbytes` publishes a bundle to a stream in memory with

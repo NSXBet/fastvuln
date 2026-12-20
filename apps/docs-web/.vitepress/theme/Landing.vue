@@ -95,6 +95,7 @@ fastvuln blocked the install:
     icon: composerMark,
     body: `${P}<span class="c">fastvuln hook install composer</span>
 <span class="dim"># once per machine: a Composer plugin</span>
+<span class="dim"># Composer 2.9+ blocks known advisories too; this is with audit.block-insecure off</span>
 ${P}<span class="c">composer require phpmailer/phpmailer:5.2.17</span>
 fastvuln blocked the install:
   <span class="warn">critical</span> vulnerability in phpmailer/phpmailer@v5.2.17: GHSA-5f37-gxvh-23v6

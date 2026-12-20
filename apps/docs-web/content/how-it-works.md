@@ -66,6 +66,6 @@ Measured earlier, with npm, PyPI and Go and bundle format 4, on one Linux x86-64
 | Sync after an update that touches 5 packages per ecosystem, download | 3.5 kB |
 | Open into the heap (a service) | ~25 ms, ~31 MiB Go heap |
 
-The method and the raw numbers are in the repository's [benchmarks](https://github.com/NSXBet/fastvuln/blob/main/docs/benchmarks.md).
+The method and the raw numbers are in the repository's [benchmarks](https://github.com/NSXBet/fastvuln/blob/main/docs/benchmarks.md#the-cli-on-the-published-stream-format-5-four-ecosystems).
 
 Building npm, PyPI, Go and Packagist straight from the OSV dumps takes about 20 seconds on a laptop. The design decisions behind all of this are recorded in the repository's [ADRs](https://github.com/NSXBet/fastvuln/tree/main/docs/adr).
