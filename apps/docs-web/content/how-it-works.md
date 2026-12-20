@@ -48,18 +48,24 @@ Two timestamps tell different stories:
 
 ## Size
 
-Measured on the full public catalog for npm, PyPI and Go (about a million version ranges), bundle format v4, on one Linux x86-64 machine:
+Measured on 2026-12-20 with the published stream: npm, PyPI, Go and Packagist (about 1.8 million version ranges), bundle format 5, in a Linux container on an Apple M-series machine. The Aikido malware list was synced too, so each check also opens it:
 
 | What | Result |
 |---|---|
-| Database on disk | 24.4 MB |
-| First sync, download | 8.2 MB |
+| Database on disk | 28 MB |
+| First sync, download | 9.6 MB |
+| `fastvuln check`, one package | ~12 ms per process, open included (median of 100 runs, p95 15.3 ms), ~20 MiB peak resident |
+| `fastvuln check --stdin`, 10,000 queries | ~31 ms per process, open included (median of 20 runs) |
+
+Opening a shard checks its package trie, so no query on it can panic or loop. That check is most of the time of a one-package run. A long-running service pays it once.
+
+Measured earlier, with npm, PyPI and Go and bundle format 4, on one Linux x86-64 machine:
+
+| What | Result |
+|---|---|
 | Sync after an update that touches 5 packages per ecosystem, download | 3.5 kB |
-| Open the local database (mmap) | ~0.4 ms, ~8.7 MiB resident. Bundle format 5 checks the package trie at open: about 6 ms more for the three ecosystems |
 | Open into the heap (a service) | ~25 ms, ~31 MiB Go heap |
-| `fastvuln check`, one package | ~2 ms per process, open included (median of 100 runs, p95 2.3 ms; npm and PyPI synced), in format 4. Format 5 adds the trie check above |
-| `fastvuln check --stdin`, 10,000 queries | ~58 ms per process, open included |
 
 The method and the raw numbers are in the repository's [benchmarks](https://github.com/NSXBet/fastvuln/blob/main/docs/benchmarks.md).
 
-Building npm, PyPI and Go straight from the OSV dumps takes about 20 seconds on a laptop. The design decisions behind all of this are recorded in the repository's [ADRs](https://github.com/NSXBet/fastvuln/tree/main/docs/adr).
+Building npm, PyPI, Go and Packagist straight from the OSV dumps takes about 20 seconds on a laptop. The design decisions behind all of this are recorded in the repository's [ADRs](https://github.com/NSXBet/fastvuln/tree/main/docs/adr).
