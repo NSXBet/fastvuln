@@ -27,6 +27,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/bits"
 	"net/http"
 	"net/url"
 	"os"
@@ -37,7 +38,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/blevesearch/vellum"
+	"github.com/NSXBet/fbr-collections/pkg/marisa"
 )
 
 const osvBaseURL = "https://osv-vulnerabilities.storage.googleapis.com"
@@ -405,7 +406,7 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 	case "fst_ranges":
 		rb = buildRangesIndex(dir, eco)
 		entries = rb.totalRanges
-		notes = fmt.Sprintf("the engine: FST(pkg)→packed ranges blob + front-coded dicts; %d pkgs, %d versions, %d advisories",
+		notes = fmt.Sprintf("the engine: MARISA trie(pkg)→packed ranges blob + front-coded dicts; %d pkgs, %d versions, %d advisories",
 			rb.numPkgs, rb.numVersions, rb.numAdvisories)
 	default:
 		die("unknown mode %q", mode)
@@ -460,7 +461,7 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 // buildRangesResult holds the artifacts of the range-aware index for one shard.
 type buildRangesResult struct {
 	fstBytes       []byte
-	fst            *vellum.FST
+	fst            *marisa.Trie
 	blob           []byte
 	verDictBody    []byte
 	verDictAnchors []uint32
@@ -588,11 +589,17 @@ func buildRangesIndex(dir, eco string) buildRangesResult {
 		byPkg[r.pkg] = append(byPkg[r.pkg], r)
 	}
 
+	// The engine's fst.bin (internal/fst/index.go): a MARISA trie over the
+	// names, rows of ranges.bin in key-ID order, and the end of each row.
+	fst, err := marisa.BuildStrings(pkgs, &marisa.Options{Levels: 1, CacheDivisor: 16})
+	if err != nil {
+		die("marisa build: %v", err)
+	}
 	var blob bytes.Buffer
 	tmp := make([]byte, binary.MaxVarintLen64)
-	pkgOffsets := make(map[string][2]uint32, len(pkgs))
-	for _, p := range pkgs {
-		rs := byPkg[p]
+	ends := make([]uint64, 0, len(pkgs))
+	for _, k := range fst.All() {
+		rs := byPkg[string(k)]
 		sort.Slice(rs, func(i, j int) bool {
 			ai, bi := verID[rs[i].intro], verID[rs[j].intro]
 			if ai != bi {
@@ -607,7 +614,6 @@ func buildRangesIndex(dir, eco string) buildRangesResult {
 			}
 			return advID[rs[i].adv] < advID[rs[j].adv]
 		})
-		off := uint32(blob.Len())
 		n := binary.PutUvarint(tmp, uint64(len(rs)))
 		blob.Write(tmp[:n])
 		for _, r := range rs {
@@ -619,29 +625,13 @@ func buildRangesIndex(dir, eco string) buildRangesResult {
 			n = binary.PutUvarint(tmp, uint64(advID[r.adv]))
 			blob.Write(tmp[:n])
 		}
-		length := uint32(blob.Len()) - off
-		pkgOffsets[p] = [2]uint32{off, length}
+		ends = append(ends, uint64(blob.Len()))
 	}
-
-	var fstBuf bytes.Buffer
-	fb, err := vellum.New(&fstBuf, nil)
+	fstBytes := encodePkgIndex(fst, ends)
+	// Hold the trie the way the engine does: loaded in place from fst.bin.
+	fst, err = marisa.Load(fstBytes[8 : 8+binary.LittleEndian.Uint64(fstBytes)])
 	if err != nil {
-		die("vellum new: %v", err)
-	}
-	for _, p := range pkgs {
-		of := pkgOffsets[p]
-		packed := uint64(of[0])<<24 | uint64(of[1]&0xFFFFFF)
-		if err := fb.Insert([]byte(p), packed); err != nil {
-			die("vellum insert: %v", err)
-		}
-	}
-	if err := fb.Close(); err != nil {
-		die("vellum close: %v", err)
-	}
-	fstBytes := fstBuf.Bytes()
-	fst, err := vellum.Load(fstBytes)
-	if err != nil {
-		die("vellum load: %v", err)
+		die("marisa load: %v", err)
 	}
 
 	verBody, verAnchors := buildFrontCoded(versions, 8)
@@ -983,4 +973,49 @@ func renderMultiShardMarkdown(shards []shardRun, rangesAgg modeResult) []byte {
 func die(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, "ramcompare: "+format+"\n", args...)
 	os.Exit(1)
+}
+
+// encodePkgIndex is internal/fst's fst.bin encoder: the trie, padded to 8
+// bytes, then the end of each row, packed per block of 64 rows.
+func encodePkgIndex(t *marisa.Trie, ends []uint64) []byte {
+	const block = 64
+	out := make([]byte, 8)
+	out, err := t.AppendBinary(out)
+	if err != nil {
+		die("marisa encode: %v", err)
+	}
+	binary.LittleEndian.PutUint64(out, uint64(len(out)-8))
+	for len(out)%8 != 0 {
+		out = append(out, 0)
+	}
+	var width uint
+	anchors := make([]uint64, 0, len(ends)/block+1)
+	for i, e := range ends {
+		if i%block == 0 {
+			a := uint64(0)
+			if i > 0 {
+				a = ends[i-1]
+			}
+			anchors = append(anchors, a)
+		}
+		width = max(width, uint(bits.Len64(e-anchors[len(anchors)-1])))
+	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(len(ends)))
+	out = binary.LittleEndian.AppendUint64(out, uint64(width))
+	for _, a := range anchors {
+		out = binary.LittleEndian.AppendUint64(out, a)
+	}
+	words := make([]uint64, (len(ends)*int(width)+63)/64+1)
+	for i, e := range ends {
+		x := e - anchors[i/block]
+		p := uint(i) * width
+		words[p>>6] |= x << (p & 63)
+		if p&63+width > 64 {
+			words[p>>6+1] |= x >> (64 - p&63)
+		}
+	}
+	for _, w := range words {
+		out = binary.LittleEndian.AppendUint64(out, w)
+	}
+	return out
 }
