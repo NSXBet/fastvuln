@@ -18,6 +18,8 @@ func PkgKey(pkg string) []byte {
 //     pip requests /simple/pyyaml/ for an advisory filed against "PyYAML".
 //   - NuGet: package IDs are case-insensitive, and the v3 flat container
 //     serves them lowercased ("newtonsoft.json" for "Newtonsoft.Json").
+//   - Packagist: Composer names are case-insensitive. composer.lock says
+//     "wwbn/avideo" for advisories filed against "WWBN/AVideo".
 //
 // Every other ecosystem is matched exactly (npm, Go module paths and Maven
 // coordinates are case-sensitive).
@@ -25,7 +27,7 @@ func NormalizePkg(shard, name string) string {
 	switch shard {
 	case "PyPI":
 		return normalizePEP503(name)
-	case "NuGet":
+	case "NuGet", "Packagist":
 		return strings.ToLower(name)
 	}
 	return name

@@ -178,7 +178,9 @@ func main() {
 		}
 		for _, v := range queries {
 			diffQueries = append(diffQueries, pkgVer{pkg, v})
-			if engine.Check(*eco, pkg, v) == fst.VerdictUnknown {
+			// A Composer branch is unknown by design, not for an unevaluable bound.
+			branch := *eco == "Packagist" && fst.IsComposerBranch(v)
+			if !branch && engine.Check(*eco, pkg, v) == fst.VerdictUnknown {
 				rep.DiffUnknown++
 			}
 			eng := engine.IsKnownVulnerable(*eco, pkg, v)

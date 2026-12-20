@@ -2,8 +2,8 @@
 // package versions they pin into fastvuln queries.
 //
 // Supported: package-lock.json, bun.lock, pnpm-lock.yaml, yarn.lock, go.mod,
-// uv.lock, poetry.lock and requirements.txt (pinned lines only). Parsing is
-// done by osv-scalibr's extractors, imported one by one so that a binary
+// uv.lock, poetry.lock, requirements.txt (pinned lines only) and
+// composer.lock. Parsing is done by osv-scalibr's extractors, imported one by one so that a binary
 // using this package does not carry scalibr's container, git or database
 // scanners.
 package lockfile
@@ -24,6 +24,7 @@ import (
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/packagelockjson"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/pnpmlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/javascript/yarnlock"
+	"github.com/google/osv-scalibr/extractor/filesystem/language/php/composerlock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/poetrylock"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/requirements"
 	"github.com/google/osv-scalibr/extractor/filesystem/language/python/uvlock"
@@ -38,6 +39,7 @@ var errSymlink = errors.New("lockfile is a symlink")
 var extractors = []func(*cpb.PluginConfig) (filesystem.Extractor, error){
 	packagelockjson.New, bunlock.New, pnpmlock.New, yarnlock.New,
 	gomod.New, uvlock.New, poetrylock.New, requirements.New,
+	composerlock.New,
 }
 
 // SkipDirs are never descended into: installed dependencies are covered by

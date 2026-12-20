@@ -33,6 +33,9 @@ func (a semverVersion) Equal(o CanonicalVersion) bool {
 // Compare never sees two different concrete types.
 type semanticVersion struct {
 	v semantic.Version
+	// branch marks a Composer branch (dev-main, 2.x-dev): it moves, so it has
+	// no place in the version order. See evalRange.
+	branch bool
 }
 
 func (a semanticVersion) cmp(o CanonicalVersion) (int, bool) {
@@ -90,11 +93,37 @@ func ParseVersion(shard, raw string) (CanonicalVersion, bool) {
 	if !semanticShards[shard] || raw == "" {
 		return nil, false
 	}
+	branch := false
+	if shard == "Packagist" {
+		if branch = IsComposerBranch(raw); !branch {
+			raw = padComposerVersion(raw)
+		}
+	}
 	v, err := semantic.Parse(raw, shard)
 	if err != nil {
 		return nil, false
 	}
-	return semanticVersion{v}, true
+	return semanticVersion{v, branch}, true
+}
+
+// IsComposerBranch reports whether a Packagist version names a branch, not a
+// release.
+func IsComposerBranch(raw string) bool {
+	raw = strings.ToLower(raw)
+	return strings.HasPrefix(raw, "dev-") || strings.HasSuffix(raw, ".x-dev")
+}
+
+var composerRelease = regexp.MustCompile(`^[vV]?\d+(?:\.\d+)*`)
+
+// padComposerVersion fills the release to four components, as Composer does:
+// to Composer 3.0 is 3.0.0, but the semantic package sorts it below, outside
+// a range introduced at 3.0.0.
+func padComposerVersion(raw string) string {
+	release := composerRelease.FindString(raw)
+	if release == "" {
+		return raw
+	}
+	return release + strings.Repeat(".0", max(0, 3-strings.Count(release, "."))) + raw[len(release):]
 }
 
 var semverLike = regexp.MustCompile(`^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$`)

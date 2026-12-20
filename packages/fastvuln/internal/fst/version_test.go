@@ -96,6 +96,9 @@ func TestParseVersion_EcosystemOrdering(t *testing.T) {
 		{"NuGet", "12.0.3", "13.0.1"},
 		{"RubyGems", "1.0.a", "1.0"},
 		{"Packagist", "1.0.0-beta1", "1.0.0"},
+		{"Packagist", "1.0-RC1", "1.0.0"},
+		{"Packagist", "2.4.6", "2.4.6-p1"},
+		{"Packagist", "2.4.6-p1", "2.4.6-p11"},
 		{"Pub", "1.0.0-dev", "1.0.0"},
 		{"Hex", "1.0.0-rc.1", "1.0.0"},
 	}
@@ -118,12 +121,39 @@ func TestParseVersion_EcosystemEquality(t *testing.T) {
 		{"PyPI", "1.0RC1", "1.0rc1"},
 		{"Maven", "1.0", "1.0.0"},
 		{"NuGet", "1.0.0", "1.0.0.0"},
+		{"Packagist", "v3.0", "3.0.0"},
+		{"Packagist", "3.0-beta1", "3.0.0.0-beta1"},
 	}
 	for _, c := range cases {
 		a, _ := ParseVersion(c.shard, c.a)
 		b, _ := ParseVersion(c.shard, c.b)
 		if a == nil || b == nil || !a.Equal(b) {
 			t.Errorf("%s: want %q == %q", c.shard, c.a, c.b)
+		}
+	}
+}
+
+// A Composer branch is vulnerable when every version is, and otherwise
+// undecided: never clean, never matched by how its name happens to sort.
+func TestComposerBranch(t *testing.T) {
+	for _, branch := range []string{"dev-main", "2.x-dev", "2.1.X-dev"} {
+		qv, ok := ParseVersion("Packagist", branch)
+		if !ok {
+			t.Fatalf("%s does not parse", branch)
+		}
+		for _, c := range []struct {
+			intro, fixed        string
+			contains, evaluable bool
+		}{
+			{"0", "", true, true},
+			{"0", "3.0.0", false, false},
+			{"2.0.0", "2.5.0", false, false},
+			{"2.0.0", "", false, false},
+		} {
+			contains, evaluable := rangeContains("Packagist", qv, c.intro, c.fixed, KindFixedExclusive)
+			if contains != c.contains || evaluable != c.evaluable {
+				t.Errorf("%s in [%s, %s): contains %v evaluable %v", branch, c.intro, c.fixed, contains, evaluable)
+			}
 		}
 	}
 }

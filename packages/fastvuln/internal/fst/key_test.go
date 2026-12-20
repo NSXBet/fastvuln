@@ -9,6 +9,7 @@ func TestNormalizePkg(t *testing.T) {
 		{"PyPI", "Foo__Bar-._Baz", "foo-bar-baz"},
 		{"PyPI", "django", "django"},
 		{"NuGet", "Newtonsoft.Json", "newtonsoft.json"},
+		{"Packagist", "WWBN/AVideo", "wwbn/avideo"},
 		{"npm", "JSONStream", "JSONStream"},
 		{"Go", "github.com/BurntSushi/toml", "github.com/BurntSushi/toml"},
 		{"Maven", "org.Example:Foo", "org.Example:Foo"},
@@ -27,6 +28,7 @@ func TestLookupMatchesAnySpellingOfTheName(t *testing.T) {
 		{"PyPI", "PyYAML", "pyyaml", "5.3"},
 		{"PyPI", "zope.interface", "Zope_Interface", "5.3"},
 		{"NuGet", "Newtonsoft.Json", "newtonsoft.json", "5.3"},
+		{"Packagist", "WWBN/AVideo", "wwbn/avideo", "5.3"},
 	}
 	for _, c := range cases {
 		r := parseRecord(t, `{"id":"X","affected":[{"package":{"ecosystem":"`+c.shard+`","name":"`+c.advName+`"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"6.0"}]}]}]}`)

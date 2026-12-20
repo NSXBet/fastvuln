@@ -130,6 +130,11 @@ func evalRange(qv CanonicalVersion, intro, fixed bound, kind uint8) (contains, e
 	if (!intro.unbounded && intro.v == nil) || (!fixed.unbounded && fixed.v == nil) {
 		return false, false
 	}
+	// A branch is inside a range that covers every version; whether it is
+	// inside any other cannot be told from its name.
+	if s, ok := qv.(semanticVersion); ok && s.branch && !(intro.unbounded && fixed.unbounded) {
+		return false, false
+	}
 	if !intro.unbounded && qv.Less(intro.v) {
 		return false, true
 	}

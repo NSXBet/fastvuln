@@ -19,7 +19,7 @@ jobs:
       matrix:
         # The ecosystems with the most advisories. A shard whose comparator
         # is broken still builds and loads fine; only this run catches it.
-        ecosystem: [npm, PyPI, Go, Maven, NuGet]
+        ecosystem: [npm, PyPI, Go, Maven, NuGet, Packagist]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
