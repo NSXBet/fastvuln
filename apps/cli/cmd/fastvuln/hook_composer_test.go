@@ -178,8 +178,12 @@ func TestComposerHook(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(dir, "vendor")); err != nil {
 		t.Fatal(err)
 	}
+	matching := strings.Replace(manifest, `"e2e/lib":"1.1.0"`, `"e2e/lib":"1.0.0"`, 1)
+	if err := os.WriteFile(filepath.Join(dir, "composer.json"), []byte(matching), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	answer("fresh", "vulnerable", finding("vulnerability", "critical"))
-	if out, ok := composer(dir, nil, "install"); ok || read(dir, "vendor/e2e/lib/composer.json") != "" {
+	if out, ok := composer(dir, nil, "install"); ok || !strings.Contains(out, "critical vulnerability in e2e/lib") || read(dir, "vendor/e2e/lib/composer.json") != "" {
 		t.Errorf("install from the lock was not refused:\n%s", out)
 	}
 
@@ -200,6 +204,17 @@ func TestComposerHook(t *testing.T) {
 	uninstall()
 	if out, ok := composer(dir, nil, "update"); !ok {
 		t.Errorf("update after uninstall:\n%s", out)
+	}
+}
+
+func TestComposerHookWithoutComposer(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	var log strings.Builder
+	for _, action := range []string{"install", "uninstall"} {
+		if code := hookComposer(action, "/bin/fastvuln", dir, &log, &log); code != 1 {
+			t.Errorf("%s without composer: exit %d, want 1", action, code)
+		}
 	}
 }
 
