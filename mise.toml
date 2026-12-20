@@ -89,6 +89,23 @@ run = [
   "cd apps/cli && GOPROXY=off GONOPROXY=none GOPRIVATE='' GOSUMDB=off GOTOOLCHAIN=local FASTVULN_REQUIRE_CLIENTS=all go test -mod=readonly -count=1 -run '^(TestClientsEnforceTheNameConstraints|TestRealNodeAndBunRootsDoNotWidenToTheSystem|TestPoetryUsesRequestsRuntimeBundleForBothTLSHops)$' ./internal/installproxy/",
 ]
 
+[tasks.test-composer]
+description = "Run the Composer hook test in the official Composer images, without network (needs Docker)"
+dir = "apps/cli"
+run = '''
+set -e
+out="$(mktemp -d)"
+trap 'rm -rf "$out"' EXIT
+CGO_ENABLED=0 GOOS=linux go test -c -o "$out/hook.test" ./cmd/fastvuln
+for image in \
+  composer:2.11.4@sha256:d301f89c4b4af25be5c735b80cac42e3caaa06c638006b10fa81ab39c4d92646 \
+  composer:2.2.34@sha256:63e21e57103c699b52c8afc455422424b47ae2a7320874c90228116d0dfa4ec4
+do
+  docker pull -q "$image"
+  docker run --rm --network none -e FASTVULN_REQUIRE_COMPOSER=1 -v "$out:/t:ro" "$image" /t/hook.test -test.run Composer
+done
+'''
+
 [tasks.test-property]
 description = "Run the property tests"
 dir = "packages/fastvuln"

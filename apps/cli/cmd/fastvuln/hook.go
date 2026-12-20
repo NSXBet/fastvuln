@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"embed"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -17,15 +18,15 @@ import (
 
 // Native install hooks: the package manager calls fastvuln before it
 // fetches anything. Bun has its security scanner (@nsxbet/fastvuln-bun-scanner);
-// pnpm gets a global pnpmfile and Poetry a plugin, both written here from
-// files embedded in the binary, with the binary's path filled in.
+// pnpm gets a global pnpmfile, Poetry and Composer a plugin, all written here
+// from files embedded in the binary, with the binary's path filled in.
 
-//go:embed hooks/pnpmfile.cjs hooks/poetry/fastvuln_poetry.py hooks/poetry/pyproject.toml
+//go:embed hooks/pnpmfile.cjs hooks/poetry/fastvuln_poetry.py hooks/poetry/pyproject.toml hooks/composer/FastvulnPlugin.php hooks/composer/composer.json
 var hookFiles embed.FS
 
 func hook(args []string, stdout, stderr io.Writer) int {
-	if len(args) < 2 || (args[0] != "install" && args[0] != "uninstall" && args[0] != "print") || (args[1] != "pnpm" && args[1] != "poetry") {
-		fmt.Fprintln(stderr, "usage: fastvuln hook <install|uninstall|print> <pnpm|poetry> [--force]")
+	if len(args) < 2 || (args[0] != "install" && args[0] != "uninstall" && args[0] != "print") || (args[1] != "pnpm" && args[1] != "poetry" && args[1] != "composer") {
+		fmt.Fprintln(stderr, "usage: fastvuln hook <install|uninstall|print> <pnpm|poetry|composer> [--force]")
 		return 2
 	}
 	action, target := args[0], args[1]
@@ -54,11 +55,15 @@ func hook(args []string, stdout, stderr io.Writer) int {
 		out = &content
 	}
 	var code int
-	if target == "pnpm" {
+	switch target {
+	case "pnpm":
 		code = hookPnpm(action, bin, dir, *force, out, stderr)
-	} else {
+	case "poetry":
 		path = filepath.Join(dir, "poetry-plugin")
 		code = hookPoetry(action, bin, dir, out, stderr)
+	case "composer":
+		path = filepath.Join(dir, "composer-plugin")
+		code = hookComposer(action, bin, dir, out, stderr)
 	}
 	if *jsonOut && code == 0 {
 		writeJSON(stdout, hookResult{Action: action, Target: target, Path: path, Bin: bin, Content: content.String()})
@@ -262,6 +267,71 @@ func hookPoetry(action, bin, dir string, stdout, stderr io.Writer) int {
 	return 0
 }
 
+const composerPackage = "nsxbet/fastvuln-composer"
+
+func hookComposer(action, bin, dir string, stdout, stderr io.Writer) int {
+	plugin, err := renderHook("hooks/composer/FastvulnPlugin.php", bin, phpString)
+	if err != nil {
+		fmt.Fprintf(stderr, "hook: %v\n", err)
+		return 1
+	}
+	if action == "print" {
+		fmt.Fprint(stdout, plugin)
+		return 0
+	}
+	pkgDir := filepath.Join(dir, "composer-plugin")
+	if _, err := exec.LookPath("composer"); err != nil && action == "install" {
+		fmt.Fprintln(stderr, "hook: composer is not on PATH")
+		return 1
+	}
+	installed := commandOutput("composer", "global", "show", "--no-interaction", composerPackage) != ""
+	var steps [][]string
+	if action == "uninstall" {
+		if installed {
+			steps = [][]string{
+				{"remove", composerPackage},
+				{"config", "--unset", "repositories.fastvuln"},
+				{"config", "--unset", "allow-plugins." + composerPackage},
+			}
+		}
+	} else {
+		manifest, _ := hookFiles.ReadFile("hooks/composer/composer.json")
+		repo, err := json.Marshal(map[string]any{"type": "path", "url": pkgDir, "options": map[string]bool{"symlink": false}})
+		if err == nil {
+			err = writeFiles(map[string]string{
+				filepath.Join(pkgDir, "FastvulnPlugin.php"): plugin,
+				filepath.Join(pkgDir, "composer.json"):      string(manifest),
+			})
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "hook: %v\n", err)
+			return 1
+		}
+		steps = [][]string{
+			{"config", "repositories.fastvuln", string(repo)},
+			{"config", "allow-plugins." + composerPackage, "true"},
+			{"require", composerPackage + ":1.0.0"},
+		}
+		if installed {
+			// Same version, maybe a new binary path: Composer sees no change.
+			steps = append(steps, []string{"reinstall", composerPackage})
+		}
+	}
+	for _, step := range steps {
+		if err := run(stderr, "composer", append([]string{"global", "--no-interaction"}, step...)...); err != nil {
+			fmt.Fprintf(stderr, "hook: %v\n", err)
+			return 1
+		}
+	}
+	if action == "uninstall" {
+		_ = os.RemoveAll(pkgDir)
+		fmt.Fprintln(stderr, "removed the Composer plugin")
+		return 0
+	}
+	fmt.Fprintln(stderr, "Composer now checks every package with fastvuln before installing it")
+	return 0
+}
+
 // renderHook fills the binary path into an embedded hook, quoted for the
 // string literal it lands in.
 func renderHook(name, bin string, quote func(string) string) (string, error) {
@@ -283,6 +353,9 @@ func renderHook(name, bin string, quote func(string) string) (string, error) {
 // jsString and pyString escape s for a double-quoted string literal.
 func jsString(s string) string { return strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) }
 func pyString(s string) string { return jsString(s) }
+
+// phpString also escapes $, which starts a variable in a PHP string.
+func phpString(s string) string { return strings.ReplaceAll(jsString(s), "$", `\$`) }
 
 func writeFiles(files map[string]string) error {
 	for path, content := range files {

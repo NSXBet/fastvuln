@@ -114,6 +114,15 @@ jobs:
           E2E_RUNCHECK_PYTHON_313: ${{ steps.python313.outputs.python-path }}
           E2E_RUNCHECK_PYTHON_314: ${{ steps.python314.outputs.python-path }}
 
+  # The Composer plugin in real Composers, against a loopback registry.
+  composer-hook:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
+      - run: mise run bootstrap
+      - run: mise run test-composer
+
   # Both bundle stores and the publish → fetch → delta → verified pipeline
   # against real servers: LocalStack's S3 emulation (the conditional-request
   # error codes and 304 handling are the SDK's, not a fake's; MinIO passes the
