@@ -121,7 +121,7 @@ runs:
     # when that branch is not the default branch.
     - id: cache
       if: steps.resolve.outputs.cache-scope != ''
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/fastvuln-db/osv
         key: fastvuln-db-v3-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.cache-scope }}-${{ steps.resolve.outputs.day }}
@@ -166,7 +166,7 @@ runs:
     # Runs after a failed gate too: a finding is an answer, not a broken
     # cache. Not after a failed sync, which may have left nothing to keep.
     - if: always() && steps.cache.outputs.cache-primary-key != '' && steps.db.outputs.synced == 'true' && steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/fastvuln-db/osv
         key: ${{ steps.cache.outputs.cache-primary-key }}

@@ -34,7 +34,7 @@ jobs:
         run: |
           echo "::error::run Release - Publish on a vX.Y.Z tag (gh workflow run release.yml --ref vX.Y.Z), not on ${GITHUB_REF}"
           exit 1
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
@@ -114,7 +114,7 @@ jobs:
           cp "${BUNDLE}" "dist/fastvuln_${VERSION}_provenance.sigstore.json"
           gh release upload "${TAG}" "dist/fastvuln_${VERSION}_provenance.sigstore.json" --clobber -R "${GITHUB_REPOSITORY}"
 
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.22.3
           registry-url: https://registry.npmjs.org
