@@ -57,7 +57,7 @@ Measured on 2026-12-20 with the published stream: npm, PyPI, Go and Packagist (a
 | `fastvuln check`, one package | ~12 ms per process, open included (median of 100 runs, p95 15.3 ms), ~20 MiB peak resident |
 | `fastvuln check --stdin`, 10,000 queries | ~31 ms per process, open included (median of 20 runs) |
 
-Opening a shard checks its package trie, so no query on it can panic or loop. That check is most of the time of a one-package run. A long-running service pays it once.
+Opening a shard checks its package trie, so no query on it can panic or loop. For npm, PyPI and Go that check took opening from 0.7 ms to 6.6 ms on an Apple M-series machine. A long-running service pays it once.
 
 Measured earlier, with npm, PyPI and Go and bundle format 4, on one Linux x86-64 machine:
 

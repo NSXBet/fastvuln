@@ -162,8 +162,9 @@ run touched the network.
 
 Each time is the wall clock of one process, from start to exit, measured by
 a Python loop around `subprocess.run`. On the same Mac, natively, one check
-took 22.1 ms (median of 100). A one-package run is mostly opening the
-shards: format 5 checks the package trie at open (ADR-0023).
+took 22.1 ms (median of 100). Opening was not timed apart in these runs.
+Format 5 checks the package trie at open: ADR-0023 measured opening npm,
+PyPI and Go at 0.7 ms before and 6.6 ms after, on a darwin M-series.
 
 ## What a sync downloads (ADR-0016)
 
