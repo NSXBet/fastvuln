@@ -616,8 +616,8 @@ fastvuln hook install composer
 
 This installs a plugin in Composer's global directory
 (`composer global require`) and allows that one plugin in the global
-`allow-plugins`. It needs Composer 2 and PHP 7.4 or later, and it is tested
-with Composer 2.11 and 2.2. The plugin checks every package version that
+`allow-plugins`. It needs Composer 2.2 and PHP 7.4 or later, and it is tested
+with Composer 2.2 and 2.11. The plugin checks every package version that
 `install`, `update`, `require`, `remove` or `create-project` is about to
 install, before Composer downloads it. After a refusal it puts
 `composer.json` and `composer.lock` back as the command found them.

@@ -280,7 +280,8 @@ func hookComposer(action, bin, dir string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	pkgDir := filepath.Join(dir, "composer-plugin")
-	if _, err := exec.LookPath("composer"); err != nil && action == "install" {
+	_, missing := exec.LookPath("composer")
+	if missing != nil && action == "install" {
 		fmt.Fprintln(stderr, "hook: composer is not on PATH")
 		return 1
 	}
@@ -288,11 +289,13 @@ func hookComposer(action, bin, dir string, stdout, stderr io.Writer) int {
 	var steps [][]string
 	if action == "uninstall" {
 		if installed {
-			steps = [][]string{
-				{"remove", composerPackage},
-				{"config", "--unset", "repositories.fastvuln"},
-				{"config", "--unset", "allow-plugins." + composerPackage},
-			}
+			steps = append(steps, []string{"remove", composerPackage})
+		}
+		if missing == nil {
+			// Also after an install that stopped halfway: the settings come first.
+			steps = append(steps,
+				[]string{"config", "--unset", "repositories.fastvuln"},
+				[]string{"config", "--unset", "allow-plugins." + composerPackage})
 		}
 	} else {
 		manifest, _ := hookFiles.ReadFile("hooks/composer/composer.json")

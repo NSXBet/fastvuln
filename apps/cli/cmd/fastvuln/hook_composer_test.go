@@ -92,8 +92,9 @@ func TestComposerHook(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(parts...))
 		return string(b)
 	}
-	answer := func(database, verdict, extra string) {
-		report := `{"database":{"status":"` + database + `"},"results":[{"ecosystem":"Packagist","name":"e2e/lib","version":"1.0.0","verdict":"` + verdict + `"` + extra + `}]}`
+	const extraClean = `,{"ecosystem":"Packagist","name":"e2e/extra","version":"1.0.0","verdict":"not_vulnerable"}`
+	answer := func(database, verdict, extra string, more ...string) {
+		report := `{"database":{"status":"` + database + `"},"results":[{"ecosystem":"Packagist","name":"e2e/lib","version":"1.0.0","verdict":"` + verdict + `"` + extra + `}` + strings.Join(more, "") + `]}`
 		if err := os.WriteFile(filepath.Join(root, "report"), []byte(report), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -146,9 +147,15 @@ func TestComposerHook(t *testing.T) {
 		t.Errorf("args %s", args)
 	}
 
+	answer("fresh", "not_vulnerable", "", extraClean)
+	dir := project(t, "1.0.0")
+	if out, ok := composer(dir, nil, "require", "e2e/extra:1.0.0"); !ok || read(dir, "vendor/e2e/extra/composer.json") == "" {
+		t.Errorf("a clean batch of two was refused:\n%s", out)
+	}
+
 	// Refused commands on a project that has a lock leave it as it was.
 	answer("fresh", "not_vulnerable", "")
-	dir := project(t, "1.0.0")
+	dir = project(t, "1.0.0")
 	if out, ok := composer(dir, nil, "update"); !ok {
 		t.Fatal(out)
 	}
@@ -157,26 +164,40 @@ func TestComposerHook(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "composer.json"), []byte(manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	answer("fresh", "vulnerable", finding("vulnerability", "critical"))
-	for _, args := range [][]string{{"update"}, {"require", "e2e/extra:1.0.0", "-W"}} {
+	for _, args := range [][]string{{"update"}, {"require", "e2e/lib:1.1.0", "e2e/extra:1.0.0"}} {
+		more := ""
+		if args[0] == "require" {
+			more = extraClean
+		}
+		answer("fresh", "vulnerable", finding("vulnerability", "critical"), more)
 		out, ok := composer(dir, nil, args...)
-		if ok || read(dir, "composer.lock") != lock || read(dir, "composer.json") != manifest || !strings.Contains(read(dir, "vendor/e2e/lib/composer.json"), "1.0.0") {
+		if ok || !strings.Contains(out, "critical vulnerability in e2e/lib") || read(dir, "composer.lock") != lock || read(dir, "composer.json") != manifest || !strings.Contains(read(dir, "vendor/e2e/lib/composer.json"), "1.0.0") {
 			t.Errorf("composer %v: ok %v, or it changed the project:\n%s", args, ok, out)
 		}
 	}
 	if err := os.RemoveAll(filepath.Join(dir, "vendor")); err != nil {
 		t.Fatal(err)
 	}
+	answer("fresh", "vulnerable", finding("vulnerability", "critical"))
 	if out, ok := composer(dir, nil, "install"); ok || read(dir, "vendor/e2e/lib/composer.json") != "" {
 		t.Errorf("install from the lock was not refused:\n%s", out)
 	}
 
-	if code := hookComposer("uninstall", stub, filepath.Join(root, "config"), &log, &log); code != 0 {
-		t.Fatalf("hook uninstall: %d\n%s", code, log.String())
+	uninstall := func() {
+		t.Helper()
+		if code := hookComposer("uninstall", stub, filepath.Join(root, "config"), &log, &log); code != 0 {
+			t.Fatalf("hook uninstall: %d\n%s", code, log.String())
+		}
+		if global := read(home, "composer.json"); strings.Contains(global, "fastvuln") {
+			t.Errorf("uninstall left %s", global)
+		}
 	}
-	if global := read(home, "composer.json"); strings.Contains(global, "fastvuln") {
-		t.Errorf("uninstall left %s", global)
+	uninstall()
+	// What an install that failed at its last step leaves behind.
+	if out, ok := composer(root, nil, "global", "config", "allow-plugins."+composerPackage, "true"); !ok {
+		t.Fatal(out)
 	}
+	uninstall()
 	if out, ok := composer(dir, nil, "update"); !ok {
 		t.Errorf("update after uninstall:\n%s", out)
 	}
