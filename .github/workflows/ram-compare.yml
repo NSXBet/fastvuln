@@ -37,7 +37,7 @@ jobs:
         run: rm -f packages/fastvuln/bench/RAMCOMPARE.md packages/fastvuln/bench/RAMCOMPARE-ALL.md packages/fastvuln/bench/ramcompare-npm.json packages/fastvuln/bench/ramcompare-all.json
 
       # `-ecosystem all` keeps both the downloaded zip AND its extracted copy on
-      # disk for every shard, because `fst_ranges_aggregate` re-reads all of them
+      # disk for every shard, because `marisa_ranges_aggregate` re-reads all of them
       # in one process afterwards. Measured peak: 2.71 GB of zips + 18.80 GB
       # extracted (4 KiB blocks; 2.31M small files) = ~21.5 GB. A stock
       # GitHub-hosted Ubuntu runner gives this repo only 14 GB free, so the run died

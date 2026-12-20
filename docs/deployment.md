@@ -127,12 +127,12 @@ MinIO too.
 
 ## Cost envelope
 
-Measured `fst_ranges` numbers (see [`benchmarks.md`](benchmarks.md)):
+Measured `marisa_ranges` numbers (see [`benchmarks.md`](benchmarks.md)):
 
 | Actor | Bandwidth | RAM |
 |---|---|---|
 | build-full, npm | ~220 MB OSV zip (measured 2026-10-29) + bundle upload | not measured (the zip is held in memory) |
 | build-delta, steady state | modified_id.csv (8.3 MB for npm, 2026-10-29) + changed records | not measured |
 | Pod, per refresh | one conditional GET of a ~1 KB pointer (S3) or one HEAD of the tag (OCI) | — |
-| Pod, per bundle change | every file of the bundle, compressed (npm+PyPI+Go: 8.2 MB, or 5.4 MB published with `zstd -19`; measured 2026-12-09) | npm ≈ 8.5 MB heap |
+| Pod, per bundle change | every file of the bundle, compressed (npm+PyPI+Go: 8.2 MB, or 5.4 MB published with `zstd -19`; measured 2026-12-09) | npm ≈ 8 MB heap |
 | `fastvuln sync`, per bundle change | the files that changed: 3.5 kB after a delta of 5 packages per shard, the base files of a shard after its compaction or a full build that changed it | — |
