@@ -279,11 +279,12 @@ representation (reproduce with `mise run ram-compare`):
 <!-- BENCH_TABLE_START -->
 | Representation | Entries | HeapAlloc | HeapInuse | Serialized | Bytes/entry | Build (ms) | Notes |
 |---|---:|---:|---:|---:|---:|---:|---|
-| `baseline` | — | 0.28 MB | 0.63 MB | — | — | 0 | go runtime overhead with the dataset on disk but nothing loaded (floor) |
-| `fst_ranges` | 281199 ranges | 7.97 MB | 8.48 MB | 5.67 MB | 29.7 | 27210 | the engine: MARISA trie(pkg)→packed ranges blob + front-coded dicts; 229664 pkgs, 11028 versions, 234595 advisories |
-| `slice_ranges` | 281199 ranges | 30.12 MB | 32.59 MB | — | 112.3 | 26628 | every vulnerable range in a flat []struct (full coverage, no lookup index) |
-| `map_ranges` | 281199 ranges | 56.78 MB | 62.34 MB | — | 211.7 | 26935 | every vulnerable range in map[pkg][]struct (full coverage, naive Go map) |
-| `rawjson` | 234596 records | 414.68 MB | 530.23 MB | 380.85 MB | 1853.5 | 25799 | every OSV record body in []byte — the full catalog held as-is (worst case) |
+| `baseline` | — | 0.27 MB | 0.66 MB | — | — | 0 | go runtime overhead with the dataset on disk but nothing loaded (floor) |
+| `marisa_ranges` | 281199 ranges | 7.97 MB | 8.44 MB | 5.67 MB | 29.7 | 28246 | the engine: MARISA trie(pkg)→packed ranges blob + front-coded dicts; 229664 pkgs, 11028 versions, 234595 advisories |
+| `fst_ranges` | 281199 ranges | 8.51 MB | 8.95 MB | 6.82 MB | 31.7 | 28419 | the engine before ADR-0023: vellum FST(pkg)→the same ranges blob and dicts |
+| `slice_ranges` | 281199 ranges | 30.12 MB | 32.49 MB | — | 112.3 | 27669 | every vulnerable range in a flat []struct (full coverage, no lookup index) |
+| `map_ranges` | 281199 ranges | 56.78 MB | 62.23 MB | — | 211.7 | 27468 | every vulnerable range in map[pkg][]struct (full coverage, naive Go map) |
+| `rawjson` | 234596 records | 414.68 MB | 530.23 MB | 380.85 MB | 1853.5 | 26479 | every OSV record body in []byte — the full catalog held as-is (worst case) |
 <!-- BENCH_TABLE_END -->
 
 | If you want... | Read |

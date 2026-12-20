@@ -9,7 +9,7 @@
 //
 //	go run ./bench/cmd/ramcompare -mode list                 # available modes
 //	go run ./bench/cmd/ramcompare -mode all -ecosystem npm   # every mode, one shard
-//	go run ./bench/cmd/ramcompare -mode fst_ranges -ecosystem npm
+//	go run ./bench/cmd/ramcompare -mode marisa_ranges -ecosystem npm
 //	go run ./bench/cmd/ramcompare -ecosystem all             # every shard, the engine
 //	BENCH_CACHE=/tmp/osvcache go run ./bench/cmd/ramcompare ...
 //
@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/NSXBet/fbr-collections/pkg/marisa"
+	"github.com/blevesearch/vellum"
 )
 
 const osvBaseURL = "https://osv-vulnerabilities.storage.googleapis.com"
@@ -79,10 +80,10 @@ type modeResult struct {
 	Timestamp        string  `json:"timestamp"`
 }
 
-// All modes cover 100% of the shard's advisories. fst_ranges is the engine that
-// ships; the others are reference points (the same full range set held naively,
-// and the raw OSV dump held as-is).
-var allModes = []string{"baseline", "fst_ranges", "slice_ranges", "map_ranges", "rawjson"}
+// All modes cover 100% of the shard's advisories. marisa_ranges is the engine that
+// ships; the others are reference points (the vellum FST it replaced, the same
+// full range set held naively, and the raw OSV dump held as-is).
+var allModes = []string{"baseline", "marisa_ranges", "fst_ranges", "slice_ranges", "map_ranges", "rawjson"}
 
 func main() {
 	mode := flag.String("mode", "all", "mode to run (or 'all', or 'list')")
@@ -101,7 +102,7 @@ func main() {
 	}
 
 	// Multi-shard driver discovers shards from the ecosystem index and measures
-	// the engine (fst_ranges) per shard plus the all-shards-in-one-process
+	// the engine (marisa_ranges) per shard plus the all-shards-in-one-process
 	// aggregate — the realistic production footprint.
 	if *eco == "all" && !*subprocess {
 		runMultiShard(*cacheDir, *outPath, *mdPath, nil)
@@ -116,7 +117,7 @@ func main() {
 		return
 	}
 
-	if *subprocess && *mode == "fst_ranges_aggregate" {
+	if *subprocess && *mode == "marisa_ranges_aggregate" {
 		runRangesAggregate(*cacheDir, *eco)
 		return
 	}
@@ -197,7 +198,7 @@ func parseEcosystems(b []byte) []string {
 	return out
 }
 
-// runMultiShard downloads every ecosystem, measures the engine (fst_ranges) per
+// runMultiShard downloads every ecosystem, measures the engine (marisa_ranges) per
 // shard, and runs one aggregate subprocess that loads every shard's engine into
 // a single process — the realistic production memory footprint. When `only` is
 // non-nil it restricts to that subset (case-insensitive).
@@ -237,9 +238,9 @@ func runMultiShard(cache, outPath, mdPath string, only []string) {
 			fmt.Fprintf(os.Stderr, "  skip %s: %v\n", eco, err)
 			continue
 		}
-		r, err := runChild("fst_ranges", eco, cache)
+		r, err := runChild("marisa_ranges", eco, cache)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "  %s/fst_ranges failed: %v\n", eco, err)
+			fmt.Fprintf(os.Stderr, "  %s/marisa_ranges failed: %v\n", eco, err)
 			continue
 		}
 		shards = append(shards, shardRun{Ecosystem: eco, ZipBytes: r.DatasetSizeBytes, Engine: r})
@@ -251,12 +252,12 @@ func runMultiShard(cache, outPath, mdPath string, only []string) {
 	if only != nil {
 		scopeArg = strings.Join(only, ",")
 	}
-	fmt.Fprintln(os.Stderr, "Running fst_ranges_aggregate (every shard's engine in one process)...")
-	rangesAgg, err := runChild("fst_ranges_aggregate", scopeArg, cache)
+	fmt.Fprintln(os.Stderr, "Running marisa_ranges_aggregate (every shard's engine in one process)...")
+	rangesAgg, err := runChild("marisa_ranges_aggregate", scopeArg, cache)
 	if err != nil {
 		die("ranges aggregate: %v", err)
 	}
-	fmt.Fprintf(os.Stderr, "  fst_ranges_aggregate HeapAlloc=%.2f MB HeapInuse=%.2f MB serialized=%.2f MB ranges=%d\n",
+	fmt.Fprintf(os.Stderr, "  marisa_ranges_aggregate HeapAlloc=%.2f MB HeapInuse=%.2f MB serialized=%.2f MB ranges=%d\n",
 		rangesAgg.HeapAllocMB, rangesAgg.HeapInuseMB, rangesAgg.SerializedMB, rangesAgg.Entries)
 
 	if outPath != "" {
@@ -310,7 +311,7 @@ func runRangesAggregate(cache, scope string) {
 			continue
 		}
 		totalZip += dirSize(dir)
-		rb := buildRangesIndex(dir, eco)
+		rb := buildRangesIndex(dir, eco, false)
 		if rb.totalRanges == 0 {
 			continue
 		}
@@ -332,7 +333,7 @@ func runRangesAggregate(cache, scope string) {
 		aggEco = scope
 	}
 	r := modeResult{
-		Mode:             "fst_ranges_aggregate",
+		Mode:             "marisa_ranges_aggregate",
 		Ecosystem:        aggEco,
 		Entries:          totalRanges,
 		HeapAllocMB:      float64(m.HeapAlloc) / (1 << 20),
@@ -403,11 +404,15 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 		}
 		entries = len(raw)
 		notes = "every vulnerable range in map[pkg][]struct (full coverage, naive Go map)"
-	case "fst_ranges":
-		rb = buildRangesIndex(dir, eco)
+	case "marisa_ranges":
+		rb = buildRangesIndex(dir, eco, false)
 		entries = rb.totalRanges
 		notes = fmt.Sprintf("the engine: MARISA trie(pkg)→packed ranges blob + front-coded dicts; %d pkgs, %d versions, %d advisories",
 			rb.numPkgs, rb.numVersions, rb.numAdvisories)
+	case "fst_ranges":
+		rb = buildRangesIndex(dir, eco, true)
+		entries = rb.totalRanges
+		notes = "the engine before ADR-0023: vellum FST(pkg)→the same ranges blob and dicts"
 	default:
 		die("unknown mode %q", mode)
 	}
@@ -425,7 +430,7 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 		for _, b := range rawJSONBuf {
 			serialized += len(b)
 		}
-	case "fst_ranges":
+	case "marisa_ranges", "fst_ranges":
 		serialized = len(rb.fstBytes) + len(rb.blob) +
 			len(rb.verDictBody) + 4*len(rb.verDictAnchors) +
 			len(rb.advDictBody) + 4*len(rb.advDictAnchors)
@@ -462,6 +467,7 @@ func runSingleMode(mode, eco, dir string, totalBytes int64) {
 type buildRangesResult struct {
 	fstBytes       []byte
 	fst            *marisa.Trie
+	vfst           *vellum.FST // fst_ranges only
 	blob           []byte
 	verDictBody    []byte
 	verDictAnchors []uint32
@@ -551,11 +557,12 @@ func extractRanges(dir, eco string) (ranges []extractedRange, advisoriesWithRang
 	return ranges, advisoriesWithRanges, advisoriesTotalForEco
 }
 
-// buildRangesIndex constructs the engine's index for one shard: an FST over
-// package names with values packed as (offset:40 | len:24) into a concatenated
-// per-package range blob, plus front-coded version and advisory dictionaries
+// buildRangesIndex constructs the engine's index for one shard: a MARISA trie
+// over package names with the end of each row of a concatenated per-package
+// range blob (or, with useVellum, the vellum FST it replaced, with values
+// packed as offset<<24 | len), plus front-coded version and advisory dictionaries
 // that the range tuples reference by uvarint ID.
-func buildRangesIndex(dir, eco string) buildRangesResult {
+func buildRangesIndex(dir, eco string, useVellum bool) buildRangesResult {
 	raw, _, _ := extractRanges(dir, eco)
 
 	versionSet := make(map[string]struct{})
@@ -595,11 +602,19 @@ func buildRangesIndex(dir, eco string) buildRangesResult {
 	if err != nil {
 		die("marisa build: %v", err)
 	}
+	order := make([]string, 0, len(pkgs))
+	if useVellum {
+		order = pkgs
+	} else {
+		for _, k := range fst.All() {
+			order = append(order, string(k))
+		}
+	}
 	var blob bytes.Buffer
 	tmp := make([]byte, binary.MaxVarintLen64)
 	ends := make([]uint64, 0, len(pkgs))
-	for _, k := range fst.All() {
-		rs := byPkg[string(k)]
+	for _, p := range order {
+		rs := byPkg[p]
 		sort.Slice(rs, func(i, j int) bool {
 			ai, bi := verID[rs[i].intro], verID[rs[j].intro]
 			if ai != bi {
@@ -627,11 +642,18 @@ func buildRangesIndex(dir, eco string) buildRangesResult {
 		}
 		ends = append(ends, uint64(blob.Len()))
 	}
-	fstBytes := encodePkgIndex(fst, ends)
-	// Hold the trie the way the engine does: loaded in place from fst.bin.
-	fst, err = marisa.Load(fstBytes[8 : 8+binary.LittleEndian.Uint64(fstBytes)])
-	if err != nil {
-		die("marisa load: %v", err)
+	var fstBytes []byte
+	var vfst *vellum.FST
+	if useVellum {
+		fst = nil
+		fstBytes, vfst = buildVellum(order, ends)
+	} else {
+		fstBytes = encodePkgIndex(fst, ends)
+		// Hold the trie the way the engine does: loaded in place from fst.bin.
+		fst, err = marisa.Load(fstBytes[8 : 8+binary.LittleEndian.Uint64(fstBytes)])
+		if err != nil {
+			die("marisa load: %v", err)
+		}
 	}
 
 	verBody, verAnchors := buildFrontCoded(versions, 8)
@@ -640,6 +662,7 @@ func buildRangesIndex(dir, eco string) buildRangesResult {
 	return buildRangesResult{
 		fstBytes:       fstBytes,
 		fst:            fst,
+		vfst:           vfst,
 		blob:           blob.Bytes(),
 		verDictBody:    verBody,
 		verDictAnchors: verAnchors,
@@ -827,9 +850,9 @@ func renderMarkdown(eco string, results []modeResult) []byte {
 	fmt.Fprintln(&b, "> Every representation below holds the **complete** set of vulnerable"+
 		" version ranges for the shard — 100% of advisories, every CVE, range-only"+
 		" and enumerated alike. They are all deterministic and registry-free; the"+
-		" only thing that differs is **in-memory size**. `fst_ranges` is the engine"+
-		" that ships (see [`docs/adr/0001-fst-engine.md`](../docs/adr/0001-fst-engine.md));"+
-		" the rest are reference points — the same range set held naively in a"+
+		" only thing that differs is **in-memory size**. `marisa_ranges` is the engine"+
+		" that ships ([ADR-0023](../../../docs/adr/0023-marisa-package-index.md)) and"+
+		" `fst_ranges` the vellum FST it replaced; the rest are reference points — the same range set held naively in a"+
 		" Go slice/map, and the raw OSV dump held as-is.")
 	fmt.Fprintln(&b)
 	if len(results) > 0 {
@@ -868,7 +891,7 @@ func renderMarkdown(eco string, results []modeResult) []byte {
 	fmt.Fprintln(&b, "mise run ram-compare                                     # all modes, npm shard")
 	fmt.Fprintln(&b, "RAMCOMPARE_ECO=PyPI mise run ram-compare                 # different shard")
 	fmt.Fprintln(&b, "mise run ram-compare-all                                 # every OSV shard, the engine")
-	fmt.Fprintln(&b, "go run ./bench/cmd/ramcompare -mode fst_ranges -ecosystem npm")
+	fmt.Fprintln(&b, "go run ./bench/cmd/ramcompare -mode marisa_ranges -ecosystem npm")
 	fmt.Fprintln(&b, "```")
 	fmt.Fprintln(&b)
 	fmt.Fprintln(&b, "CI: `.github/workflows/ram-compare.yml` runs weekly and on-demand,"+
@@ -890,7 +913,7 @@ func renderMultiShardMarkdown(shards []shardRun, rangesAgg modeResult) []byte {
 	var b strings.Builder
 	fmt.Fprintln(&b, "# RAM comparison — all OSV ecosystems, full catalog (auto-generated)")
 	fmt.Fprintln(&b)
-	fmt.Fprintln(&b, "> The engine (`fst_ranges`) per shard — full advisory coverage, every CVE —"+
+	fmt.Fprintln(&b, "> The engine (`marisa_ranges`) per shard — full advisory coverage, every CVE —"+
 		" and the realistic production footprint: every shard loaded into one Go"+
 		" process. For the single-shard layout comparison see"+
 		" [`bench/RAMCOMPARE.md`](RAMCOMPARE.md). Rationale in"+
@@ -957,7 +980,7 @@ func renderMultiShardMarkdown(shards []shardRun, rangesAgg modeResult) []byte {
 	fmt.Fprintf(&b, "| **TOTAL (sum of per-shard)** | **%d** | **%.2f MB** | **%.2f MB** | **%.1f MB** |\n",
 		totalRanges, totalHeap, totalSer, float64(totalDataset)/(1<<20))
 	fmt.Fprintln(&b)
-	fmt.Fprintf(&b, "_Loading every shard in **one** process is cheaper than the per-shard sum above: **%.2f MB HeapAlloc** for all %d shards together (`fst_ranges_aggregate`)._\n",
+	fmt.Fprintf(&b, "_Loading every shard in **one** process is cheaper than the per-shard sum above: **%.2f MB HeapAlloc** for all %d shards together (`marisa_ranges_aggregate`)._\n",
 		rangesAgg.HeapAllocMB, len(shards))
 
 	fmt.Fprintln(&b)
@@ -1018,4 +1041,29 @@ func encodePkgIndex(t *marisa.Trie, ends []uint64) []byte {
 		out = binary.LittleEndian.AppendUint64(out, w)
 	}
 	return out
+}
+
+// buildVellum is the index fst.bin held before ADR-0023: a vellum FST from
+// each name, in byte order, to its row packed as offset<<24 | length.
+func buildVellum(pkgs []string, ends []uint64) ([]byte, *vellum.FST) {
+	var buf bytes.Buffer
+	b, err := vellum.New(&buf, nil)
+	if err != nil {
+		die("vellum new: %v", err)
+	}
+	prev := uint64(0)
+	for i, p := range pkgs {
+		if err := b.Insert([]byte(p), prev<<24|(ends[i]-prev)&0xFFFFFF); err != nil {
+			die("vellum insert: %v", err)
+		}
+		prev = ends[i]
+	}
+	if err := b.Close(); err != nil {
+		die("vellum close: %v", err)
+	}
+	f, err := vellum.Load(buf.Bytes())
+	if err != nil {
+		die("vellum load: %v", err)
+	}
+	return buf.Bytes(), f
 }
