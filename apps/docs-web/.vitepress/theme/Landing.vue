@@ -8,6 +8,7 @@
 import check from "lucide-static/icons/check.svg?raw";
 import copy from "lucide-static/icons/copy.svg?raw";
 import bunMark from "./brands/bun.svg?raw";
+import composerMark from "./brands/composer.svg?raw";
 import curlMark from "./brands/curl.svg?raw";
 import actionsMark from "./brands/github-actions.svg?raw";
 import goMark from "./brands/go.svg?raw";
@@ -87,6 +88,18 @@ fastvuln blocked the install:
 ${P}<span class="c">poetry add wheel==0.37.1</span>
 fastvuln blocked the install:
   <span class="warn">high</span> vulnerability in wheel==0.37.1: GHSA-qwmp-2cf2-g9g6`,
+  },
+  {
+    id: "composer",
+    label: "Composer",
+    icon: composerMark,
+    body: `${P}<span class="c">fastvuln hook install composer</span>
+<span class="dim"># once per machine: a Composer plugin</span>
+<span class="dim"># Composer 2.9+ blocks known advisories too; this is with audit.block-insecure off</span>
+${P}<span class="c">composer require phpmailer/phpmailer:5.2.17</span>
+fastvuln blocked the install:
+  <span class="warn">critical</span> vulnerability in phpmailer/phpmailer@v5.2.17: GHSA-5f37-gxvh-23v6
+<span class="dim"># composer.json and composer.lock are put back</span>`,
   },
   {
     id: "pip",
@@ -337,17 +350,17 @@ function onKey(e: KeyboardEvent, list: keyof typeof tab, count: number) {
         </div>
         <div class="facts">
           <div class="fact">
-            <span class="num">2 ms</span>
+            <span class="num">12 ms</span>
             <h3>One package, one CLI run</h3>
             <p>
-              From process start to exit on one Linux x86-64 machine, with npm and PyPI synced. 10,000 packages take
-              about 58 ms. <a :href="withBase('/how-it-works')">How it was measured</a>.
+              From process start to exit on Linux, with npm, PyPI, Go and PHP synced. 10,000 packages take about
+              31 ms. <a :href="withBase('/how-it-works')">How it was measured</a>.
             </p>
           </div>
           <div class="fact">
-            <span class="num">0.4 ms</span>
-            <h3>To open npm, PyPI and Go</h3>
-            <p>About a million version ranges, memory-mapped from a 24 MB database, about 9 MiB resident.</p>
+            <span class="num">28 MB</span>
+            <h3>npm, PyPI, Go and PHP on disk</h3>
+            <p>About 1.8 million version ranges, memory-mapped. One check peaks at about 20 MiB resident.</p>
           </div>
           <div class="fact">
             <h3>The exact version, not the name</h3>
