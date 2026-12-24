@@ -3,10 +3,10 @@ module github.com/NSXBet/fastvuln/apps/cli
 go 1.26.12
 
 require (
-	github.com/BurntSushi/toml v1.5.0
+	github.com/BurntSushi/toml v1.6.0
 	github.com/NSXBet/fastvuln/packages/fastvuln v0.0.0
-	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
-	golang.org/x/mod v0.42.0
+	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
+	golang.org/x/mod v0.44.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
