@@ -34,7 +34,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: nsx-actions/mise-action@1648a7812b9aeae629881980618f079932869151 # v4.0.1
       - run: mise run bootstrap
       - run: go build -o fastvuln-build ./packages/fastvuln/cmd/fastvuln-build
@@ -42,7 +42,7 @@ jobs:
       # ---- where the chain continues from ----
       - name: Download latest bundle (POC mode)
         if: env.STORE == 'artifact'
-        uses: nsx-actions/dawidd6_action-download-artifact@bf251b5aa9c2f7eeb574a96ee720e24f801b7c11 # v6
+        uses: nsx-actions/dawidd6_action-download-artifact@07ab29fd4a977ae4d2b275087cf67563dfdf0295 # v9
         with:
           # workflow_search broadens the lookup to any workflow in the repo;
           # search_artifacts makes the action iterate past successful runs
@@ -114,7 +114,7 @@ jobs:
       # ---- POC mode ----
       - name: Upload bundle (POC mode, only if changed)
         if: env.STORE == 'artifact' && steps.gate.outputs.any_changes == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fastvuln-bundle
           path: bundle.tar.gz
