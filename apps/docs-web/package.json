@@ -11,14 +11,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@fontsource/inter": "5.3.0",
-    "@fontsource/jetbrains-mono": "5.3.0",
-    "@fontsource/space-grotesk": "5.3.0"
+    "@fontsource/inter": "5.3.2",
+    "@fontsource/jetbrains-mono": "5.3.1",
+    "@fontsource/space-grotesk": "5.3.1"
   },
   "devDependencies": {
-    "lucide-static": "1.85.0",
-    "vite-plus": "1.8.0",
+    "lucide-static": "1.93.0",
+    "vite-plus": "1.11.0",
     "vitepress": "2.0.0-alpha.21",
-    "vue": "3.5.46"
+    "vue": "3.5.47"
   }
 }
