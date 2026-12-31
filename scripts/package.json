@@ -8,6 +8,6 @@
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "opentype.js": "2.0.1"
+    "opentype.js": "2.0.2"
   }
 }
